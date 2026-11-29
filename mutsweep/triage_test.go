@@ -1,0 +1,326 @@
+package main
+
+import (
+	"bytes"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// copyFixture puts testdata/triage/<pkg> in a module of its own under a temp dir
+// and returns the package directory.
+func copyFixture(t *testing.T, pkg string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, rel := range []string{"go.mod", pkg} {
+		src := filepath.Join("testdata", "triage", rel)
+		err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			r, _ := filepath.Rel(filepath.Join("testdata", "triage"), p)
+			if d.IsDir() {
+				return os.MkdirAll(filepath.Join(root, r), 0o755)
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(root, r), b, 0o644)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(root, pkg)
+}
+
+// sweepFixture sweeps the fixture's one guard and returns what it printed.
+func sweepFixture(t *testing.T, pkg string) (stdout, stderr string, code int) {
+	t.Helper()
+	t.Setenv(recordsEnv, t.TempDir())
+	dir := copyFixture(t, pkg)
+	cfg := config{dir: dir, runIn: dir, timeout: 3 * time.Minute, mutate: buildMutate(t)}
+	guards, _, err := collect(cfg)
+	if err != nil || len(guards) != 1 {
+		t.Fatalf("guards %v, err %v", guards, err)
+	}
+	var out, errOut bytes.Buffer
+	code = sweep(cfg, guards, []string{"go", "test", "-count", "1", "./..."}, &out, &errOut)
+	return out.String(), errOut.String(), code
+}
+
+// The positive control: the pattern of the pflag survivors, a `len(x) == 0`
+// early return in front of a path that allocates. The suite stays green without
+// the guard, and the triage says the guard has a cost, naming the test.
+func TestTriageSaysAllocsDifferWhereAGuardSavesAnAllocation(t *testing.T) {
+	out, errOut, code := sweepFixture(t, "costly")
+	if code != 1 || !strings.Contains(out, "SURVIVED") {
+		t.Fatalf("the fixture's guard must survive (exit %d):\n%s", code, out)
+	}
+	for _, want := range []string{
+		"NOT equivalent: allocs differ in TestNamesOfNothingIsEmpty",
+		"[+1]",
+		"testing.AllocsPerRun",
+		"refused practice",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the triage lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "TestNamesAreSorted (") {
+		t.Errorf("a test that does not reach the guard is named:\n%s", out)
+	}
+	if !strings.Contains(errOut, "NOT equivalent") {
+		t.Errorf("the closing list does not repeat the triage:\n%s", errOut)
+	}
+}
+
+// The negative control: a redundant guard that costs nothing. The honest answer
+// is what was measured, never the word the rule forbids.
+func TestTriageSaysNoDifferenceWhereAGuardCostsNothing(t *testing.T) {
+	out, _, code := sweepFixture(t, "free")
+	if code != 1 || !strings.Contains(out, "SURVIVED") {
+		t.Fatalf("the fixture's guard must survive (exit %d):\n%s", code, out)
+	}
+	if !strings.Contains(out, "no difference measured by per-test heap allocations") {
+		t.Errorf("no measurement is reported:\n%s", out)
+	}
+	if !strings.Contains(out, "TestSumOfNothingIsZero") {
+		t.Errorf("the tests it ran are not named:\n%s", out)
+	}
+	for _, bad := range []string{"equivalent", "Equivalent"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a mutant must never be called %q without a proof:\n%s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "system calls") || !strings.Contains(out, "refused practice") {
+		t.Errorf("it does not say what else could be measured:\n%s", out)
+	}
+}
+
+// The record carries the triage, and the push gate prints it with the rule.
+func TestTheGateShowsTheTriageAndRefusesRemoval(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	rec := record{SHA256: committedKey(t, work, "g.go"), Guards: 2, Lines: []int{10},
+		Needed: []entry{{Line: 10, Verdict: survived, Cond: "n > 100", Triage: "NOT equivalent: allocs differ in TestX (0 → 1)"}}}
+	if err := storeRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errText := hookOn(t, work, "gitpush")
+	if code != 2 {
+		t.Fatalf("exit %d, want 2: %s", code, errText)
+	}
+	errOut := struct{ String func() string }{func() string { return errText }}
+	for _, want := range []string{"triage: NOT equivalent: allocs differ in TestX", "refused", "testing.AllocsPerRun", "another observable"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, errOut.String())
+		}
+	}
+}
+
+func TestMeasuringCostsAreFlooredNotWrapped(t *testing.T) {
+	if got := (cost{1, 5}).minus(cost{3, 2}); got != (cost{0, 3}) {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestDescribeNamesAChangeInPackageInit(t *testing.T) {
+	a := &measured{per: map[string]cost{"TestA": {}}}
+	b := &measured{per: map[string]cost{"TestA": {}}, empty: cost{2, 32}}
+	if got := describe(a, b, []string{"TestA"}); !strings.Contains(got, "(package init and the framework)") {
+		t.Errorf("%s", got)
+	}
+}
+
+func TestDescribeShortensLongLists(t *testing.T) {
+	var tests []string
+	per, per2 := map[string]cost{}, map[string]cost{}
+	for _, n := range []string{"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"} {
+		tests = append(tests, n)
+		per[n], per2[n] = cost{}, cost{1, 8}
+	}
+	same := describe(&measured{per: per}, &measured{per: per}, tests)
+	if !strings.Contains(same, "… 2 more") {
+		t.Errorf("%s", same)
+	}
+	diff := describe(&measured{per: per}, &measured{per: per2}, tests)
+	if !strings.Contains(diff, "… 5 more") || strings.Contains(diff, "T4 (") {
+		t.Errorf("%s", diff)
+	}
+}
+
+func TestReadMarker(t *testing.T) {
+	if c, ok := readMarker("x\n" + allocMarker + " 4 96\n"); !ok || c != (cost{4, 96}) {
+		t.Errorf("%v %v", c, ok)
+	}
+	if _, ok := readMarker("PASS\n"); ok {
+		t.Error("read a cost where there was none")
+	}
+}
+
+// Every way a triage cannot run says so, and none of them says anything about the
+// code.
+func TestATriageThatCannotRunSaysSo(t *testing.T) {
+	good := func(t *testing.T) (string, result) {
+		dir := copyFixture(t, "free")
+		gs, _, err := collect(config{dir: dir})
+		if err != nil || len(gs) != 1 {
+			t.Fatal(err)
+		}
+		return dir, result{guard: gs[0], mfrom: gs[0].from, mto: gs[0].to}
+	}
+	run := func(dir string, r result) string {
+		tr := newTriager(config{dir: dir, runIn: dir, timeout: time.Minute})
+		defer tr.close()
+		return tr.triage(r)
+	}
+	t.Run("file unreadable", func(t *testing.T) {
+		dir, r := good(t)
+		r.file = "gone.go"
+		if got := run(dir, r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "gone.go") {
+			t.Error(got)
+		}
+	})
+	t.Run("file is a directory", func(t *testing.T) {
+		dir, r := good(t)
+		os.Mkdir(filepath.Join(dir, "d.go"), 0o755)
+		r.file = "d.go"
+		if got := run(dir, r); !strings.Contains(got, "is a directory") {
+			t.Error(got)
+		}
+	})
+	t.Run("windows needs .exe", func(t *testing.T) {
+		if exeSuffixOn("windows") != ".exe" || exeSuffixOn("linux") != "" {
+			t.Error("wrong suffix")
+		}
+	})
+	t.Run("no scratch directory can be made", func(t *testing.T) {
+		dir, r := good(t)
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
+		if got := run(dir, r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "absent") {
+			t.Error(got)
+		}
+	})
+	t.Run("the injected file cannot be written", func(t *testing.T) {
+		dir, r := good(t)
+		tr := newTriager(config{dir: dir, runIn: dir, timeout: time.Minute})
+		tr.scratch = filepath.Join(t.TempDir(), "absent")
+		if got := tr.triage(r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "inject_test.go") {
+			t.Error(got)
+		}
+	})
+	t.Run("the mutated file cannot be written", func(t *testing.T) {
+		dir, r := good(t)
+		tr := newTriager(config{dir: dir, runIn: dir, timeout: time.Minute})
+		defer tr.close()
+		tr.scratch = t.TempDir()
+		os.Mkdir(filepath.Join(tr.scratch, "mutated.go"), 0o755)
+		if got := tr.triage(r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "mutated.go") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test binary that dies listing", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "die_test.go"), []byte("package free\n\nimport \"os\"\n\nfunc init() {\n\tfor _, a := range os.Args {\n\t\tif a == \"^(Test|Example|Fuzz)\" {\n\t\t\tos.Exit(3)\n\t\t}\n\t}\n}\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "cannot list its tests") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test binary that dies on the empty selection", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "die_test.go"), []byte("package free\n\nimport \"os\"\n\nfunc init() {\n\tfor _, a := range os.Args {\n\t\tif a == \"^$\" {\n\t\t\tos.Exit(3)\n\t\t}\n\t}\n}\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Error(got)
+		}
+	})
+	t.Run("mutation not unique", func(t *testing.T) {
+		dir, r := good(t)
+		r.mfrom = "return"
+		if got := run(dir, r); !strings.Contains(got, "exactly once") {
+			t.Error(got)
+		}
+	})
+	t.Run("no package clause", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, r.file), []byte(r.mfrom), 0o644)
+		if got := run(dir, r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "expected 'package'") {
+			t.Error(got)
+		}
+	})
+	t.Run("own TestMain", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "m_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "its own TestMain") {
+			t.Error(got)
+		}
+	})
+	t.Run("a broken test file is not a TestMain", func(t *testing.T) {
+		dir, _ := good(t)
+		os.WriteFile(filepath.Join(dir, "bad_test.go"), []byte("not go"), 0o644)
+		if hasTestMain(dir) {
+			t.Error("found a TestMain in a file that does not parse")
+		}
+	})
+	t.Run("unmutated package does not build", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "broken_test.go"), []byte("package free\n\nvar x int = \"s\"\n"), 0o644)
+		got := run(dir, r)
+		if !strings.Contains(got, "the unmutated package: does not build") {
+			t.Error(got)
+		}
+		// asked twice, it does not rebuild and says the same
+		tr := newTriager(config{dir: dir, runIn: dir, timeout: time.Minute})
+		defer tr.close()
+		first, second := tr.triage(r), tr.triage(r)
+		if first != second {
+			t.Errorf("%q then %q", first, second)
+		}
+	})
+	t.Run("mutant does not build", func(t *testing.T) {
+		dir, r := good(t)
+		r.mto = "this is not go"
+		if got := run(dir, r); !strings.Contains(got, "the mutant: does not build") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test that fails alone", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "order_test.go"), []byte("package free\n\nimport \"testing\"\n\nvar seen bool\n\nfunc TestFirst(t *testing.T) { seen = true }\n\nfunc TestSecond(t *testing.T) {\n\tif !seen {\n\t\tt.Fatal(\"needs TestFirst\")\n\t}\n}\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test that exits before the line is printed", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "exit_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestExit(t *testing.T) { os.Exit(0) }\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "printed no allocation line") {
+			t.Error(got)
+		}
+	})
+	t.Run("no go.mod to build in", func(t *testing.T) {
+		dir, r := good(t)
+		os.Remove(filepath.Join(filepath.Dir(dir), "go.mod"))
+		if got := run(dir, r); !strings.Contains(got, "does not build") {
+			t.Error(got)
+		}
+	})
+	t.Run("a binary that cannot list", func(t *testing.T) {
+		tr := newTriager(config{timeout: time.Minute})
+		tr.scratch = t.TempDir()
+		if _, _, err := tr.measure(t.TempDir(), "x", map[string]string{}, nil); err == nil {
+			t.Error("measured an empty directory")
+		}
+	})
+	t.Run("scratch cannot be written", func(t *testing.T) {
+		tr := newTriager(config{timeout: time.Minute})
+		tr.scratch = filepath.Join(t.TempDir(), "absent")
+		if _, _, err := tr.measure(t.TempDir(), "x", map[string]string{}, nil); err == nil {
+			t.Error("wrote into a directory that is not there")
+		}
+	})
+}

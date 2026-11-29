@@ -83,6 +83,14 @@
 //	timeout against the slowest mutant that FINISHED, and names the -only
 //	command to re-ask about the hung ones.
 //
+// # TRIAGE OF A SURVIVOR
+//
+// Each survivor is measured (triage.go): per-test heap allocations under the
+// original and under the mutant. "NOT equivalent: allocs differ in <test>" means
+// the guard has a cost a test can assert with testing.AllocsPerRun; "no
+// difference measured" says only what was measured. No mutant is ever called
+// equivalent, and removing the guard to quiet the gate is refused practice.
+//
 // # THE FILE THE BUILD LEAVES OUT
 //
 // There is one way a sweep can report a clean package it never compiled, and it

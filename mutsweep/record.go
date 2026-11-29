@@ -63,6 +63,8 @@ type entry struct {
 	Line    int     `json:"line"`
 	Verdict verdict `json:"verdict"`
 	Cond    string  `json:"cond"`
+	// Triage is what measuring the survivor said (triage.go), shown by the gate.
+	Triage string `json:"triage,omitempty"`
 }
 
 // record is what one file's sweeps established.
@@ -220,7 +222,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 			rec := record{SHA256: key, File: p, Guards: len(rs), At: now}
 			for _, r := range rs {
 				if needsReading(r.verdict) {
-					rec.Needed = append(rec.Needed, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond})
+					rec.Needed = append(rec.Needed, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond, Triage: r.triage})
 				}
 			}
 			if err := storeRecord(rec); err != nil {
@@ -278,7 +280,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		}
 		for _, r := range rs {
 			if needsReading(r.verdict) {
-				kept = append(kept, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond})
+				kept = append(kept, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond, Triage: r.triage})
 			}
 		}
 		rec.Needed, rec.At = kept, now

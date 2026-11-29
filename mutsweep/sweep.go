@@ -39,6 +39,11 @@ type result struct {
 	// compileFail: the mutant did not compile (as opposed to any other reason for
 	// noBuild), the one case worth retrying with the other mutation.
 	compileFail bool
+	// mfrom and mto are the mutation that was actually run (the retry's, when the
+	// deletion did not compile), which is what triage must apply again.
+	mfrom, mto string
+	// triage is what measuring a survivor said (triage.go); empty for the others.
+	triage string
 }
 
 // marginOverBaseline is how much longer than the unmutated suite the timeout has
@@ -83,6 +88,8 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	snap := takeSnapshot(cfg, guards)
 
 	results := make([]result, 0, len(guards))
+	tri := newTriager(cfg)
+	defer tri.close()
 	for i, g := range guards {
 		var r result
 		// Before each mutant: the disk filled in the MIDDLE of a sweep, at #72 of 493.
@@ -93,6 +100,10 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		}
 		fmt.Fprintf(stdout, "[%d/%d] %-12s %s:%d  %s  %s\n",
 			i+1, len(guards), r.verdict, g.file, g.line, trim(g.cond, 60), r.note)
+		if r.verdict == survived {
+			r.triage = tri.triage(r)
+			fmt.Fprintf(stdout, "    triage: %s\n", r.triage)
+		}
 		if r.verdict == envFail || r.verdict == restoreFail {
 			// Never "not a mutant", never on to the next one, never a record.
 			return abort(r, i+1, len(guards), snap, stderr)
@@ -298,7 +309,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	out, err := runBounded(ctx, c)
 	took := time.Since(start)
 
-	r := result{guard: g, took: took}
+	r := result{guard: g, took: took, mfrom: g.from, mto: g.to}
 
 	// The file must be back, whatever happened. mutate restores it, and depending on
 	// another process having managed that is a hope: the window where a source file
@@ -402,6 +413,9 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "\nwhat nothing holds:")
 	for _, r := range needed {
 		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
+		if r.triage != "" {
+			fmt.Fprintf(stderr, "      %s\n", r.triage)
+		}
 	}
 	if counts[caughtByPanic] > 0 {
 		fmt.Fprintln(stderr, "\nA PANIC red is luck, not a test: the suite went red because the code after the")
