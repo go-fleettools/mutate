@@ -592,6 +592,24 @@ short-circuit that only saves work. Read each one — and read the **end** of
 the function, since most of them are held by something further in. The
 summary says so where somebody will see it.
 
+### Every survivor is triaged: what does the guard cost?
+
+A survivor is not an invitation to delete the guard. For each one, `mutsweep`
+builds the package's test binary twice (original, mutant) and runs every test
+alone, three times, reading `runtime.MemStats` `Mallocs` and `TotalAlloc`
+around it (the baseline of an empty selection is subtracted):
+
+    triage: NOT equivalent: allocs differ in TestNamesOfNothingIsEmpty (allocs 89 → 90 [+1], bytes 8576 → 8592 [+16]) — the guard has an observable cost: assert it with testing.AllocsPerRun in that test; ...
+    triage: no difference measured by per-test heap allocations (...). That is all it measured: system calls, time, and the state a test never reads back ...
+
+A difference is a test you can write with `testing.AllocsPerRun`. No
+difference is **not** a proof: it only says what was measured, and names other
+observables (system calls, the state after the call, an error returned, a
+seam). The word "equivalent" is never used without "NOT". The triage is kept in
+the record, and the `-hook` refusal prints it and says that removing the
+guarded code to quiet the gate is refused practice. There is no waiver. A
+package with its own `TestMain` is reported as "triage not run".
+
 ### A sweep leaves a record, and `-hook` refuses a push no sweep covered
 
 A sweep used to leave nothing but its report, which made this an **analysis

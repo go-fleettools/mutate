@@ -316,15 +316,6 @@ func TestReportExitsOnWhatNeedsReading(t *testing.T) {
 	}
 }
 
-// exeSuffix is what this platform needs on an executable it will run: Windows
-// will not start a file without it, and `go build -o` does not add one.
-func exeSuffix() string {
-	if runtime.GOOS == "windows" {
-		return ".exe"
-	}
-	return ""
-}
-
 // buildMutate compiles the command at the repository root and returns its path.
 func buildMutate(t *testing.T) string {
 	t.Helper()

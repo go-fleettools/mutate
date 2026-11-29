@@ -388,6 +388,9 @@ func judgeFile(v *verdictOf, base, f string) {
 		switch e.Verdict {
 		case survived, hung:
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
+			if e.Triage != "" {
+				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)
+			}
 		case caughtByPanic:
 			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
 		}
@@ -542,6 +545,14 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "A SURVIVED guard needs a test that fails without it; then re-ask only those")
 		fmt.Fprintln(stderr, "lines with `mutsweep -only file.go:line ...`, which updates the record.")
 		fmt.Fprintln(stderr, "A deliberate exception is `"+skipEnv+"=1 gitpush ...`, and it is shown to the user.")
+		fmt.Fprintln(stderr)
+		fmt.Fprintln(stderr, "Removing the guarded code, or asking for the waiver, to quiet this gate is refused")
+		fmt.Fprintln(stderr, "practice (the standing rule: we do not go around a problem, we solve it; seven")
+		fmt.Fprintln(stderr, "recurrences). A survivor is not a proof that the guard is dead: read its triage line.")
+		fmt.Fprintln(stderr, "Where it says allocs differ, the guard has an observable cost -- assert it with")
+		fmt.Fprintln(stderr, "testing.AllocsPerRun. Where it says no difference was measured, that covers heap")
+		fmt.Fprintln(stderr, "allocations only: look for another observable (system calls, the state after the")
+		fmt.Fprintln(stderr, "call, an error returned) and assert that, or add a seam so a test can force the path.")
 		for _, s := range said {
 			fmt.Fprintln(stderr, s)
 		}
