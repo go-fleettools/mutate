@@ -190,7 +190,7 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 		dir, r := good(t)
 		os.Mkdir(filepath.Join(dir, "d.go"), 0o755)
 		r.file = "d.go"
-		if got := run(dir, r); !strings.Contains(got, "is a directory") {
+		if got := run(dir, r); !strings.HasPrefix(got, "triage not run: read ") || !strings.Contains(got, "d.go") { // the OS words the error itself
 			t.Error(got)
 		}
 	})
@@ -201,7 +201,10 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 	})
 	t.Run("no scratch directory can be made", func(t *testing.T) {
 		dir, r := good(t)
-		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
+		absent := filepath.Join(t.TempDir(), "absent")
+		t.Setenv("TMPDIR", absent) // Unix
+		t.Setenv("TMP", absent)    // Windows reads TMP, then TEMP
+		t.Setenv("TEMP", absent)
 		if got := run(dir, r); !strings.HasPrefix(got, "triage not run:") || !strings.Contains(got, "absent") {
 			t.Error(got)
 		}
