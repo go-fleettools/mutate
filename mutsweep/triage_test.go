@@ -284,8 +284,13 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 	t.Run("mutant does not build", func(t *testing.T) {
 		dir, r := good(t)
 		r.mto = "this is not go"
-		if got := run(dir, r); !strings.Contains(got, "the mutant: does not build") {
-			t.Error(got)
+		var panicked any
+		got := func() string {
+			defer func() { panicked = recover() }()
+			return run(dir, r)
+		}()
+		if panicked != nil || !strings.Contains(got, "the mutant: does not build") {
+			t.Errorf("got %q (panic %v), want the mutant: does not build", got, panicked)
 		}
 	})
 	t.Run("a test that fails alone", func(t *testing.T) {
@@ -319,8 +324,9 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 	t.Run("scratch cannot be written", func(t *testing.T) {
 		tr := newTriager(config{timeout: time.Minute})
 		tr.scratch = filepath.Join(t.TempDir(), "absent")
-		if _, _, err := tr.measure(t.TempDir(), "x", map[string]string{}, nil); err == nil {
-			t.Error("wrote into a directory that is not there")
+		_, _, err := tr.measure(t.TempDir(), "x", map[string]string{}, nil)
+		if err == nil || !strings.Contains(err.Error(), "x.json") {
+			t.Errorf("error = %v, want one naming the overlay file x.json", err)
 		}
 	})
 }
