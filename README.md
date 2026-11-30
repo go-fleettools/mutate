@@ -666,6 +666,54 @@ would be the gate-that-does-nothing again.
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
 the files that went out unswept. A waiver is made in public or not at all.
 
+### `-hook` also refuses a push that DELETES a refusal
+
+The gate judges the refusals a push *has*. It could not see one the push no
+longer has: delete the guard and there is nothing left to sweep, so the survivor
+that would have refused the push disappears with it. That was the 5th, 7th and
+10th recurrence of the standing rule (a guard stripped, a tool deleted, to quiet
+this very gate), so the deletion has a gate of its own.
+
+For each non-test Go file the push modifies or deletes, the refusals of the
+**base** (the merge base with the remote's default branch) are compared with the
+pushed tree, **by function and condition text, never by line number**. A refusal
+is not gone when
+
+* the same function still has a refusal with that condition (moved, reformatted),
+* a function it calls, transitively, within the package at HEAD, has one (moved
+  into a helper: the restructure the refusal recommends), or
+* its condition was **edited in place** (`n < 0` made `n < 1`): the function
+  still has as many refusals of its own, and the edited line is what the sweep
+  judges anyway.
+
+Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
+text says: removing a guard to quiet mutsweep is refused practice; write the test
+that asserts both sides of it, add a seam so a test can force the path, or
+restructure so the check has one home; a survivor you believe unkillable goes to
+an independent reviewer. The one way through is public and carries a reason, a
+trailer in a commit of the pushed range:
+
+    Refusal-Removed: mutsweep/hook.go:judge: callers already validate, see #123
+
+`<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
+to the user on the allowed push and stays in git history. A trailer without a
+reason answers nothing, and there is no variable.
+
+⚠ **Limits**, said rather than implied:
+
+* the condition is compared as text: a check moved into a helper under other
+  variable names is read as deleted (a trailer says so, in public);
+* deleting a guard while *adding* an unrelated one to the same function reads as
+  an edit (the new one is swept and must be held, the deletion is not seen);
+* a callee is found by name among the package's functions, so two methods of one
+  name are one candidate (this errs toward allowing);
+* a function, or a whole file, that no longer exists leaves its refusals with it:
+  that is **said** to the user, not refused, unless the same condition survives
+  anywhere in the package (a rename, a feature removed);
+* only the package's own directory is searched: a check moved to another package
+  is a removal;
+* generated files are the generator's.
+
 ## Why it is a program and not a one-liner
 
 A green test says nothing on its own. It says something once you have seen

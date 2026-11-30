@@ -227,6 +227,21 @@ type verdictOf struct {
 	panics    []string            // allowed, said
 	unjudged  []string            // could not read: allowed, said
 	generated []string            // generated code: skipped, said
+	removed   []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
+	allowed   []string            // removals a Refusal-Removed trailer answers, with the reason: said
+	notes     []string            // refusals that left with a deleted function: said
+}
+
+// judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
+// not tests, not testdata/ or vendor/.
+func judgedFiles(list []byte) []string {
+	var out []string
+	for _, f := range strings.Split(strings.TrimSpace(string(list)), "\n") {
+		if f != "" && !strings.HasSuffix(f, "_test.go") && !underSkippedDir(f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // judge reads what a push from dir would send and decides each file.
@@ -251,12 +266,10 @@ func judge(dir string) (verdictOf, error) {
 	if err != nil {
 		return v, err
 	}
-	for _, f := range strings.Split(strings.TrimSpace(string(list)), "\n") {
-		if f == "" || strings.HasSuffix(f, "_test.go") || underSkippedDir(f) {
-			continue
-		}
+	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}
+	judgeRemoved(&v, base)
 	return v, nil
 }
 
@@ -466,6 +479,57 @@ func systemMessage(stdout io.Writer, text string) int {
 	return 0
 }
 
+// refuseUncovered prints the refusal for what has not been swept or survived.
+func refuseUncovered(stderr io.Writer, refusal []string) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — what it sends has not been judged covered.")
+	fmt.Fprintln(stderr)
+	for _, l := range refusal {
+		fmt.Fprintln(stderr, l)
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "A SURVIVED guard needs a test that fails without it; then re-ask only those")
+	fmt.Fprintln(stderr, "lines with `mutsweep -only file.go:line ...`, which updates the record.")
+	fmt.Fprintln(stderr, "A deliberate exception is `"+skipEnv+"=1 gitpush ...`, and it is shown to the user.")
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Removing the guarded code, or asking for the waiver, to quiet this gate is refused")
+	fmt.Fprintln(stderr, "practice (the standing rule: we do not go around a problem, we solve it; seven")
+	fmt.Fprintln(stderr, "recurrences). A survivor is not a proof that the guard is dead: read its triage line.")
+	fmt.Fprintln(stderr, "Where it says allocs differ, the guard has an observable cost -- assert it with")
+	fmt.Fprintln(stderr, "testing.AllocsPerRun. Where it says no difference was measured, that covers heap")
+	fmt.Fprintln(stderr, "allocations only: look for another observable (system calls, the state after the")
+	fmt.Fprintln(stderr, "call, an error returned) and assert that, or add a seam so a test can force the path.")
+}
+
+// refuseRemovals prints the refusal for refusals the push deletes. It names the
+// way through (a trailer with a reason, public in history) and no other: there is
+// no variable for this, and the waiver above does not reach it.
+func refuseRemovals(stderr io.Writer, removals []removal) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base has.")
+	fmt.Fprintln(stderr)
+	asked := map[string]bool{}
+	var keys []string
+	for _, r := range removals {
+		fmt.Fprintln(stderr, "  refusal removed  "+r.String())
+		if k := r.trailerKeyOf(); !asked[k] {
+			asked[k] = true
+			keys = append(keys, k)
+		}
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Removing a guard to quiet mutsweep is refused practice (the standing rule: we do not")
+	fmt.Fprintln(stderr, "go around a problem, we solve it; ten recurrences). Instead: write the test that asserts")
+	fmt.Fprintln(stderr, "BOTH sides of it, add a seam so a test can force the path, or restructure so the check")
+	fmt.Fprintln(stderr, "has one home -- a refusal moved into a helper the function calls is not a removal.")
+	fmt.Fprintln(stderr, "A survivor you believe unkillable goes to an independent reviewer, not to a deletion.")
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "A removal that is deliberate and reviewed is answered in public, by a trailer in a commit")
+	fmt.Fprintln(stderr, "of this push; its reason is shown to the user and stays in git history:")
+	for _, k := range keys {
+		fmt.Fprintln(stderr, "  "+trailerKey+": "+k+": <reason>")
+	}
+	fmt.Fprintln(stderr, "There is no variable that skips this.")
+}
+
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
@@ -481,6 +545,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	// answer is the plain 0 at the end.
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
+	var removals []removal
 	for _, ps := range pushes {
 		if ps.moved != "" {
 			// Refused, not allowed: this is not a surface the hook cannot read but
@@ -508,6 +573,11 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		for _, g := range v.generated {
 			said = append(said, "skipped (generated): "+g)
 		}
+		said = append(said, v.notes...)
+		said = append(said, v.allowed...)
+		// ⛔ A deleted refusal is answered by a trailer in a commit, never by the
+		// waiver: ps.skip is not read for it, on purpose.
+		removals = append(removals, v.removed...)
 		if len(v.refused) == 0 {
 			continue
 		}
@@ -535,24 +605,13 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 {
-		fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — what it sends has not been judged covered.")
-		fmt.Fprintln(stderr)
-		for _, l := range refusal {
-			fmt.Fprintln(stderr, l)
+	if len(refusal) > 0 || len(removals) > 0 {
+		if len(removals) > 0 {
+			refuseRemovals(stderr, removals)
 		}
-		fmt.Fprintln(stderr)
-		fmt.Fprintln(stderr, "A SURVIVED guard needs a test that fails without it; then re-ask only those")
-		fmt.Fprintln(stderr, "lines with `mutsweep -only file.go:line ...`, which updates the record.")
-		fmt.Fprintln(stderr, "A deliberate exception is `"+skipEnv+"=1 gitpush ...`, and it is shown to the user.")
-		fmt.Fprintln(stderr)
-		fmt.Fprintln(stderr, "Removing the guarded code, or asking for the waiver, to quiet this gate is refused")
-		fmt.Fprintln(stderr, "practice (the standing rule: we do not go around a problem, we solve it; seven")
-		fmt.Fprintln(stderr, "recurrences). A survivor is not a proof that the guard is dead: read its triage line.")
-		fmt.Fprintln(stderr, "Where it says allocs differ, the guard has an observable cost -- assert it with")
-		fmt.Fprintln(stderr, "testing.AllocsPerRun. Where it says no difference was measured, that covers heap")
-		fmt.Fprintln(stderr, "allocations only: look for another observable (system calls, the state after the")
-		fmt.Fprintln(stderr, "call, an error returned) and assert that, or add a seam so a test can force the path.")
+		if len(refusal) > 0 {
+			refuseUncovered(stderr, refusal)
+		}
 		for _, s := range said {
 			fmt.Fprintln(stderr, s)
 		}

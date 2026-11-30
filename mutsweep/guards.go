@@ -382,13 +382,19 @@ func kindOf(kind, cond string) string { return "[" + kind + "] " + cond }
 // ends in continue or break ([loop]), every other if ([branch]) and a boolean
 // return expression ([return=true], [return=false]).
 func guardsInSites(dir, p string, src []byte, boundary, all bool) ([]guard, error) {
-	full := filepath.Join(dir, p)
-	var out []guard
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, full, src, parser.ParseComments)
+	f, err := parser.ParseFile(fset, filepath.Join(dir, p), src, parser.ParseComments)
 	if err != nil {
 		return nil, err
 	}
+	return guardsOfFile(dir, p, fset, f, src, boundary, all), nil
+}
+
+// guardsOfFile is the walk itself, over a file already parsed: the push gate's
+// removal check (removed.go) needs the same tree for the functions around the
+// guards, and a second parse there would be a second chance to disagree.
+func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, boundary, all bool) []guard {
+	var out []guard
 	ast.Inspect(f, func(n ast.Node) bool {
 		// A statement list is not always a BlockStmt: a case in a switch
 		// and a comm clause in a select hold bare []ast.Stmt, and a walk
@@ -438,7 +444,7 @@ func guardsInSites(dir, p string, src []byte, boundary, all bool) ([]guard, erro
 		}
 		return true
 	})
-	return out, nil
+	return out
 }
 
 // guardsOfIf is the refusal one `if` is, if it is one: a short body whose last
