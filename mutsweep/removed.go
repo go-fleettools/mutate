@@ -532,10 +532,10 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 	if err != nil {
 		return nil, false, err
 	}
-	oldSrc, built := old.src[f]
-	if !built && len(swept) == 0 {
-		return nil, false, nil // new in this push, or not in the native build
-	}
+	// A file the base does not hold (new, or unparsable and left out of its build)
+	// has nothing to lose, but its HEAD side is still read: it may be built, and
+	// broken, now.
+	oldSrc := old.src[f]
 	cur, err := pkgOf(now, dir)
 	if err != nil {
 		var pe *parseError

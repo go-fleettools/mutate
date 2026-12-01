@@ -143,6 +143,17 @@ func TestAnExcludedBaseFileThatDoesNotParseHoldsNothing(t *testing.T) {
 	}
 }
 
+// A base file the build left out, that does not parse, can become a BUILT file that
+// does not parse: that is the head's refusal.
+func TestABaseFileOutOfTheBuildThatTheHeadBuildsAndBreaksIsRefused(t *testing.T) {
+	v := judged(t, removalRepo(t,
+		map[string]string{"g.go": "//go:build ignore\n\npackage g\n\nfunc {\n"},
+		map[string]string{"g.go": "package g\n\nfunc {\n"}))
+	if len(v.broken) != 1 || !strings.HasPrefix(v.broken[0], "g.go: ") {
+		t.Errorf("broken %q", v.broken)
+	}
+}
+
 // Which entries apply: the merge base is an ancestor of HEAD, and the branch is
 // this one, or the commit is in HEAD's history, or it is no object here.
 func TestWhichLedgerEntriesApply(t *testing.T) {

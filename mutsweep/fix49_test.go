@@ -505,8 +505,12 @@ func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
 		}
 		t.Cleanup(func() { os.Chmod(ro, 0o700) })
 		t.Setenv(recordsEnv, ro)
-		if err := one(work); err == nil {
+		if err := os.WriteFile(filepath.Join(ro, "probe"), nil, 0o644); err == nil {
 			t.Skip("this user can write a read-only directory")
+		}
+		// ⛔ Not skipped on the outcome: a ledger that failed to write must fail.
+		if err := one(work); err == nil {
+			t.Error("a ledger that could not be written was filed")
 		}
 	})
 	t.Run("no records directory at all", func(t *testing.T) {
