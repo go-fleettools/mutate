@@ -308,7 +308,6 @@ func neverCalled(xs []int) error {
 		name       string
 		base, head map[string]string
 		removed    []string
-		notes      []string
 	}{
 		{
 			name: "the control: a refusal deleted",
@@ -372,10 +371,10 @@ func neverCalled(xs []int) error {
 			removed: []string{"g.go:(package level)  if n < 0"},
 		},
 		{
-			name:  "the function itself is deleted: said, not refused",
-			base:  map[string]string{"g.go": totalGuarded + "\nfunc Old(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"},
-			head:  map[string]string{"g.go": totalGuarded},
-			notes: []string{"refusal left with its removed function: g.go:Old  if n < 0"},
+			name:    "the function itself is deleted: a removal",
+			base:    map[string]string{"g.go": totalGuarded + "\nfunc Old(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n"},
+			head:    map[string]string{"g.go": totalGuarded},
+			removed: []string{"g.go:Old  if n < 0"},
 		},
 		{
 			name: "the function is renamed, its refusal kept",
@@ -383,16 +382,16 @@ func neverCalled(xs []int) error {
 			head: map[string]string{"g.go": strings.Replace(totalGuarded, "Total", "Sum", 1)},
 		},
 		{
-			name:  "the whole file is deleted: said, not refused",
-			base:  map[string]string{"g.go": totalGuarded, "k.go": "package g\n"},
-			head:  map[string]string{"g.go": goneFile},
-			notes: []string{"refusal left with its removed function: g.go:Total  if len(xs) == 0"},
+			name:    "the whole file is deleted: a removal",
+			base:    map[string]string{"g.go": totalGuarded, "k.go": "package g\n"},
+			head:    map[string]string{"g.go": goneFile},
+			removed: []string{"g.go:Total  if len(xs) == 0"},
 		},
 		{
-			name:  "the last file of a package deleted with its directory",
-			base:  map[string]string{"sub/s.go": totalGuarded, "g.go": "package g\n"},
-			head:  map[string]string{"sub/s.go": goneFile},
-			notes: []string{"refusal left with its removed function: sub/s.go:Total  if len(xs) == 0"},
+			name:    "the last file of a package deleted with its directory",
+			base:    map[string]string{"sub/s.go": totalGuarded, "g.go": "package g\n"},
+			head:    map[string]string{"sub/s.go": goneFile},
+			removed: []string{"sub/s.go:Total  if len(xs) == 0"},
 		},
 		{
 			name:    "a package that is not at the root",
@@ -419,9 +418,6 @@ func neverCalled(xs []int) error {
 			v := judged(t, removalRepo(t, tc.base, tc.head))
 			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
 				t.Errorf("removed = %q, want %q", got, tc.removed)
-			}
-			if strings.Join(v.notes, "|") != strings.Join(tc.notes, "|") {
-				t.Errorf("notes = %q, want %q", v.notes, tc.notes)
 			}
 			if len(v.unjudged) != 0 {
 				t.Errorf("unjudged: %q", v.unjudged)
@@ -604,6 +600,8 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },
 			"NOT JUDGED g.go: "},
 		// judgeFile shows HEAD:g.go first; the second is the package's.
+		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && a[2] == "HEAD" },
+			"NOT JUDGED g.go: "},
 		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
 			"NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
@@ -632,18 +630,23 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	}
 }
 
-func TestASourceThatDoesNotParseIsNotJudgedSilently(t *testing.T) {
+// A base that does not parse is said (refusing it would deadlock the push that
+// repairs it); a HEAD that does not parse is a REFUSAL, because it is the way to
+// switch the check off.
+func TestASourceThatDoesNotParseIsSaidAtTheBaseAndRefusedAtTheHead(t *testing.T) {
 	broken := "package g\n\nfunc {\n"
-	for name, tc := range map[string]struct{ base, head string }{
-		"the base": {broken, totalUnguarded},
-		"the head": {totalGuarded, broken},
-	} {
-		t.Run(name, func(t *testing.T) {
-			v := judged(t, removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head}))
-			if len(v.removed) != 0 || len(v.unjudged) == 0 || !strings.Contains(strings.Join(v.unjudged, "\n"), "g.go") {
-				t.Errorf("removed %q, unjudged %q: a source that cannot be read was judged", removedOf(v), v.unjudged)
-			}
-		})
+	v := judged(t, removalRepo(t, map[string]string{"g.go": broken}, map[string]string{"g.go": totalUnguarded}))
+	if len(v.removed) != 0 || len(v.broken) != 0 || !strings.Contains(strings.Join(v.unjudged, "\n"), "g.go") {
+		t.Errorf("base: removed %q, broken %q, unjudged %q", removedOf(v), v.broken, v.unjudged)
+	}
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": broken})
+	v = judged(t, work)
+	if len(v.broken) != 1 || !strings.HasPrefix(v.broken[0], "g.go: ") {
+		t.Errorf("head: broken %q", v.broken)
+	}
+	code, msg, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
+	if code != 2 || !strings.Contains(why, "unreadable  g.go: ") || !strings.Contains(why, "There is no") {
+		t.Errorf("the waiver reached an unreadable package (exit %d, %q):\n%s", code, msg, why)
 	}
 }
 

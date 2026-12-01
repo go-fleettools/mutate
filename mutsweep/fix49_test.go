@@ -1,0 +1,557 @@
+package main
+
+// The fixes of the adversarial review of #49, and the branch ledger (ledger.go).
+
+import (
+	"errors"
+	"go/parser"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAlwaysFalseAndAlwaysTrueFoldTheConstants(t *testing.T) {
+	for _, tc := range []struct {
+		src           string
+		false_, true_ bool
+	}{
+		{"false", true, false},
+		{"true", false, true},
+		{"(false)", true, false},
+		{"(true)", false, true},
+		{"!true", true, false},
+		{"!false", false, true},
+		{"x", false, false},
+		{"!x", false, false},
+		{"false && x", true, false},
+		{"x && false", true, false},
+		{"true && x", false, false},
+		{"true && true", false, true},
+		{"false || false", true, false},
+		{"false || x", false, false},
+		{"true || x", false, true},
+		{"x || true", false, true},
+		{"x || y", false, false},
+		{"x == y", false, false},
+		{"x + y > 1", false, false},
+	} {
+		e, err := parser.ParseExpr(tc.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := alwaysFalse(e); got != tc.false_ {
+			t.Errorf("alwaysFalse(%s) = %v", tc.src, got)
+		}
+		if got := alwaysTrue(e); got != tc.true_ {
+			t.Errorf("alwaysTrue(%s) = %v", tc.src, got)
+		}
+	}
+}
+
+func TestWhatARefusalReturnsIsPartOfIt(t *testing.T) {
+	two := func(a, b string) string {
+		return "package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 {\n\t\t" + a + "\n\t}\n\tif b < 0 {\n\t\t" + b + "\n\t}\n\treturn 1, nil\n}\n"
+	}
+	for _, tc := range []struct {
+		name       string
+		base, head string
+		removed    []string
+	}{
+		{"a reworded message is the same refusal",
+			two(`return 0, errors.New("a")`, `return 0, errors.New("b")`), two(`return 0, errors.New("A!")`, `return 0, errors.New("B!")`), nil},
+		{"a refusal made a success is gone, and says what changed",
+			two(`return 0, errors.New("a")`, `return 0, errors.New("b")`), two(`return 0, nil`, `return 0, errors.New("b")`),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"a changed value is a changed return",
+			two(`return 1, nil`, `return 2, nil`), two(`return 1, nil`, `return 3, nil`),
+			[]string{"g.go:F  if b < 0  (its returned value or error changed)"}},
+		{"a comment is not a body",
+			two(`return 0, nil`, `return 1, nil`), two("// why\n\t\treturn 0, nil", `return 1, nil`), nil},
+		{"a character literal is blanked like a string",
+			two(`return 'a', nil`, `return 1, nil`), two(`return 'b', nil`, `return 1, nil`), nil},
+		{"two guards merged into one OR, same body",
+			two(`return 0, nil`, `return 0, nil`),
+			"package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 || b < 0 {\n\t\treturn 0, nil\n\t}\n\treturn 1, nil\n}\n", nil},
+		{"merged with a different body is a removal of both",
+			two(`return 0, nil`, `return 0, nil`),
+			"package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 || b < 0 {\n\t\treturn 1, nil\n\t}\n\treturn 1, nil\n}\n",
+			[]string{"g.go:F  if a < 0", "g.go:F  if b < 0"}},
+		{"an OR that names only one removed condition is a widened guard",
+			two(`return 0, nil`, `return 1, nil`),
+			"package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 || c < 0 {\n\t\treturn 0, nil\n\t}\n\treturn 1, nil\n}\n",
+			[]string{"g.go:F  if b < 0"}},
+		{"an OR repeating one condition cannot answer two refusals",
+			two(`return 0, nil`, `return 1, nil`),
+			"package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 || a < 0 {\n\t\treturn 0, nil\n\t}\n\treturn 1, nil\n}\n",
+			[]string{"g.go:F  if b < 0"}},
+		{"a guard that can never fire refuses nothing",
+			two(`return 0, nil`, `return 1, nil`),
+			strings.Replace(two(`return 0, nil`, `return 1, nil`), "if b < 0", "if !true || b < 0 && false", 1),
+			[]string{"g.go:F  if b < 0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := judged(t, removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head}))
+			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
+				t.Errorf("removed = %q, want %q", got, tc.removed)
+			}
+		})
+	}
+}
+
+// A callee that had the check before the push does not answer its deletion; one
+// that GAINED it does.
+func TestACalleeAnswersOnlyWhatItGained(t *testing.T) {
+	const caller = `package g
+
+func Load(p string) error {
+	if p == "" {
+		return errEmpty
+	}
+	return read(p)
+}
+`
+	const callerNoGuard = `package g
+
+func Load(p string) error {
+	return read(p)
+}
+`
+	const helperWithout = "\nfunc read(p string) error {\n\treturn nil\n}\n"
+	const helperWith = "\nfunc read(p string) error {\n\tif p == \"\" {\n\t\treturn errEmpty\n\t}\n\treturn nil\n}\n"
+	const decl = "\nvar errEmpty error\n"
+	gained := judged(t, removalRepo(t,
+		map[string]string{"g.go": caller + helperWithout + decl},
+		map[string]string{"g.go": callerNoGuard + helperWith + decl}))
+	if len(gained.removed) != 0 {
+		t.Errorf("a check the callee gained was not credited: %q", removedOf(gained))
+	}
+	had := judged(t, removalRepo(t,
+		map[string]string{"g.go": caller + helperWith + decl},
+		map[string]string{"g.go": callerNoGuard + helperWith + decl}))
+	if len(had.removed) != 1 {
+		t.Errorf("a check the callee already had was credited: %q", removedOf(had))
+	}
+}
+
+func TestRenamedOrMovedWithItsGuardAndWithATrailer(t *testing.T) {
+	renamed := strings.Replace(totalUnguarded, "func Total(", "func Sum(", 1)
+	moved := map[string]string{"g.go": goneFile, "h.go": totalUnguarded}
+	for _, tc := range []struct {
+		name string
+		head map[string]string
+		args []string
+		ok   bool
+	}{
+		{"renamed, guard dropped, no trailer", map[string]string{"g.go": renamed}, nil, false},
+		{"renamed, guard dropped, trailer on the old name", map[string]string{"g.go": renamed}, []string{"-m", "Refusal-Removed: g.go:Total: renamed to Sum, callers check"}, true},
+		{"moved to another file, guard dropped", moved, nil, false},
+		{"moved to another file, guard kept", map[string]string{"g.go": goneFile, "h.go": totalGuarded}, nil, true},
+		{"moved to another file, guard kept with another message", map[string]string{"g.go": goneFile, "h.go": strings.Replace(totalGuarded, `"empty"`, `"none"`, 1)}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := judged(t, removalRepo(t, map[string]string{"g.go": totalGuarded}, tc.head, tc.args...))
+			if tc.ok != (len(v.removed) == 0) {
+				t.Errorf("removed = %q", removedOf(v))
+			}
+		})
+	}
+}
+
+func TestGeneratedCodeIsSkippedOnlyWhenBothSidesAreGenerated(t *testing.T) {
+	const mark = "// Code generated by hand. DO NOT EDIT.\n\n"
+	v := judged(t, removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": mark + totalUnguarded}))
+	if len(v.removed) != 1 {
+		t.Errorf("a marker added by the push exempted its own deletion: %q", removedOf(v))
+	}
+}
+
+func TestAFileTheBuildExcludesIsNotRead(t *testing.T) {
+	// Unparsable and excluded by a constraint, in the base AND the head: no package
+	// problem, and the file's own refusals are not part of the package.
+	const decoy = "//go:build ignore\n\npackage g\n\nfunc {\n"
+	v := judged(t, removalRepo(t,
+		map[string]string{"g.go": totalGuarded, "zz.go": decoy},
+		map[string]string{"g.go": totalGuarded + "\n// edited\n"}))
+	if len(v.removed) != 0 || len(v.broken) != 0 || len(v.unjudged) != 0 {
+		t.Errorf("removed %q broken %q unjudged %q", removedOf(v), v.broken, v.unjudged)
+	}
+	// A constraint the go tool cannot read is a file the package cannot be read
+	// with: refused, not skipped.
+	bad := "//go:build linux &&\n\npackage g\n\nfunc F() {}\n"
+	v = judged(t, removalRepo(t,
+		map[string]string{"g.go": totalGuarded},
+		map[string]string{"g.go": totalUnguarded, "zz.go": bad}))
+	if len(v.broken) != 1 || !strings.HasPrefix(v.broken[0], "zz.go: ") {
+		t.Errorf("a malformed constraint: broken %q, unjudged %q", v.broken, v.unjudged)
+	}
+}
+
+// --- a push that comes after a commit of its own command -----------------
+
+func TestAPushAfterACommitIsReadAgainstTheWorkingTree(t *testing.T) {
+	// The branch commit holds the guard; the working tree has dropped it, and the
+	// command commits and pushes with the waiver.
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalGuarded + "\n// edited\n"})
+	if err := os.WriteFile(filepath.Join(work, "g.go"), []byte(totalUnguarded), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"git commit -am x && MUTSWEEP_SKIP=1 gitpush",
+		"git commit -am x && gitpush",
+	} {
+		code, _, why := hookOn(t, work, cmd)
+		if code != 2 || !strings.Contains(why, "refusal removed  g.go:Total") {
+			t.Errorf("%s: exit %d, the removal was not read:\n%s", cmd, code, why)
+		}
+	}
+	// With nothing removed the waiver still applies, as it did.
+	clean := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalGuarded + "\n// edited\n"})
+	if code, msg, why := hookOn(t, clean, "git commit --allow-empty -m x && MUTSWEEP_SKIP=1 gitpush"); code != 0 || !strings.Contains(msg, "not judged") || why != "" {
+		t.Errorf("exit %d, %q, %q", code, msg, why)
+	}
+}
+
+func TestAPushAfterACommitSaysWhenItCannotRead(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
+	gitIn(t, work, "remote", "remove", "origin")
+	code, msg, _ := hookOn(t, work, "git commit --allow-empty -m x && MUTSWEEP_SKIP=1 gitpush")
+	if code != 0 || !strings.Contains(msg, "NOT JUDGED in ") {
+		t.Errorf("exit %d, %q", code, msg)
+	}
+}
+
+func TestTheWorkingTreeSideSaysWhatItCannotRead(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, work string)
+		want  string
+	}{
+		{"the directory", func(t *testing.T, work string) {
+			t.Cleanup(func(r func(string) ([]os.DirEntry, error)) func() { return func() { readDir = r } }(readDir))
+			readDir = func(string) ([]os.DirEntry, error) { return nil, errors.New("dir said no") }
+		}, "dir said no"},
+		{"a file", func(t *testing.T, work string) {
+			t.Cleanup(func(r func(string) ([]byte, error)) func() { return func() { readSource = r } }(readSource))
+			readSource = func(string) ([]byte, error) { return nil, errors.New("file said no") }
+		}, "file said no"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
+			v := verdictOf{root: work}
+			tc.setup(t, work)
+			// Base blobs come from git, so only the working-tree side is hit.
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			judgeRemoved(&v, base, true)
+			if len(v.unjudged) != 1 || !strings.Contains(v.unjudged[0], tc.want) || len(v.removed) != 0 {
+				t.Errorf("unjudged %q removed %q", v.unjudged, removedOf(v))
+			}
+		})
+	}
+}
+
+func TestADirectoryDeletedInTheWorkingTreeIsEmpty(t *testing.T) {
+	work := removalRepo(t, map[string]string{"sub/s.go": totalGuarded, "g.go": "package g\n"}, map[string]string{"sub/s.go": totalGuarded, "g.go": "package g\n// x\n"})
+	if err := os.RemoveAll(filepath.Join(work, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	v, err := judgeRemovals(work)
+	if err != nil || len(v.removed) != 1 {
+		t.Errorf("removed %q, err %v", removedOf(v), err)
+	}
+}
+
+// --- the refusals a branch has swept ----------------------------------------
+
+const (
+	newGuarded = `package g
+
+func New(with *int) int {
+	if with == nil {
+		return -1
+	}
+	return *with
+}
+`
+	newUnguarded = `package g
+
+func New(with *int) int {
+	return *with
+}
+`
+	newHelper = `package g
+
+import "errors"
+
+func New(with *int) int {
+	if err := nilCheck(with); err != nil {
+		return -1
+	}
+	return *with
+}
+
+func nilCheck(with *int) error {
+	if with == nil {
+		return errors.New("nil")
+	}
+	return nil
+}
+`
+)
+
+// sweptNew is a branch that wrote the guard in a new file and swept it.
+func sweptNew(t *testing.T) string {
+	t.Helper()
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+	sweepOf(t, work, newGuarded)
+	return work
+}
+
+func sweepOf(t *testing.T, work, src string) {
+	t.Helper()
+	g := guard{dir: work, file: "n.go", line: 4, cond: "with == nil"}
+	if err := noteBranch(filepath.Join(work, "n.go"), []byte(src), []result{{guard: g, verdict: survived}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitNew(t *testing.T, work, src string, msg ...string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(work, "n.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, append([]string{"commit", "-m", "later"}, msg...)...)
+}
+
+func TestAGuardWrittenSweptAndDeletedOnTheBranchIsARemoval(t *testing.T) {
+	work := sweptNew(t)
+	if v := judged(t, work); len(v.removed) != 0 {
+		t.Fatalf("the guard is still there, yet %q", removedOf(v))
+	}
+	commitNew(t, work, newUnguarded)
+	v := judged(t, work)
+	if got := removedOf(v); len(got) != 1 || got[0] != "n.go:New  if with == nil" {
+		t.Fatalf("removed = %q", got)
+	}
+	code, _, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
+	if code != 2 || !strings.Contains(why, "refusal removed  n.go:New  if with == nil") || !strings.Contains(why, "a sweep of this branch") {
+		t.Errorf("the waiver reached it (exit %d):\n%s", code, why)
+	}
+}
+
+func TestADeletionOfASweptGuardWithATrailerIsAllowed(t *testing.T) {
+	work := sweptNew(t)
+	commitNew(t, work, newUnguarded, "-m", "Refusal-Removed: n.go:New: the caller never passes nil, reviewed")
+	v := judged(t, work)
+	if len(v.removed) != 0 || len(v.allowed) != 1 || !strings.Contains(v.allowed[0], "the caller never passes nil") {
+		t.Errorf("removed %q allowed %q", removedOf(v), v.allowed)
+	}
+}
+
+func TestASweptGuardMovedToAHelperIsAllowed(t *testing.T) {
+	work := sweptNew(t)
+	commitNew(t, work, newHelper)
+	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
+		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
+	}
+}
+
+func TestASweptFileDeletedWholeIsARemoval(t *testing.T) {
+	work := sweptNew(t)
+	gitIn(t, work, "rm", "-q", "n.go")
+	gitIn(t, work, "commit", "-m", "drop it")
+	if v := judged(t, work); len(v.removed) != 1 {
+		t.Errorf("removed %q", removedOf(v))
+	}
+}
+
+func TestALedgerThatCannotBeReadIsARefusalOfItsOwn(t *testing.T) {
+	for name, content := range map[string]string{
+		"not JSON":             "{",
+		"written for a branch": `{"repo":"elsewhere","branch":"feature","entries":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := sweptNew(t)
+			commitNew(t, work, newUnguarded)
+			root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+			dir, file, err := ledgerFile(root, "feature")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			v := judged(t, work)
+			if len(v.unread) != 1 {
+				t.Fatalf("unread = %q", v.unread)
+			}
+			code, msg, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
+			if code != 2 || msg != "" || !strings.Contains(why, "UNREAD") || !strings.Contains(why, "unread  branch ledger") ||
+				strings.Contains(why, "DELETES") {
+				t.Errorf("exit %d, %q:\n%s", code, msg, why)
+			}
+		})
+	}
+}
+
+func TestALedgerSeenAgainstAnotherBaseCountsForNothing(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newUnguarded})
+	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "with == nil", Base: "0123"}}); err != nil {
+		t.Fatal(err)
+	}
+	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
+		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
+	}
+}
+
+func TestTheLedgerKeepsEachRefusalOnce(t *testing.T) {
+	work := sweptNew(t)
+	sweepOf(t, work, newGuarded)
+	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	l, err := readLedger(root, "feature")
+	if err != nil || len(l.Entries) != 1 {
+		t.Fatalf("entries %+v, err %v", l.Entries, err)
+	}
+	e := l.Entries[0]
+	if e.File != "n.go" || e.Fn != "New" || e.Cond != "with == nil" || e.Commit == "" || e.Base == "" || e.Body == "" {
+		t.Errorf("entry = %+v", e)
+	}
+}
+
+func TestTheLedgerFilesAFileInASubdirectoryByItsRepoPath(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"sub/n.go": newGuarded})
+	g := guard{dir: filepath.Join(work, "sub"), file: "n.go", line: 4, cond: "with == nil"}
+	if err := noteBranch(filepath.Join(work, "sub", "n.go"), []byte(newGuarded), []result{{guard: g}}); err != nil {
+		t.Fatal(err)
+	}
+	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	l, _ := readLedger(root, "feature")
+	if len(l.Entries) != 1 || l.Entries[0].File != "sub/n.go" {
+		t.Errorf("entries %+v", l.Entries)
+	}
+}
+
+func TestWhereThereIsNothingToKeyTheLedgerByNothingIsFiled(t *testing.T) {
+	// not a repository
+	plain := t.TempDir()
+	t.Setenv(recordsEnv, t.TempDir())
+	if err := noteBranch(filepath.Join(plain, "n.go"), []byte(newGuarded), nil); err != nil {
+		t.Errorf("outside a repository: %v", err)
+	}
+	// a detached HEAD
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+	gitIn(t, work, "checkout", "--detach")
+	sweepOf(t, work, newGuarded)
+	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	if l, _ := readLedger(root, "feature"); len(l.Entries) != 0 {
+		t.Errorf("a detached HEAD was filed: %+v", l.Entries)
+	}
+	if got, err := branchLedger(root, "x"); err != nil || len(got) != 0 {
+		t.Errorf("branchLedger = %v, %v", got, err)
+	}
+}
+
+func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
+	g := guard{file: "n.go", line: 4, cond: "with == nil"}
+	one := func(work string) error {
+		g.dir = work
+		return noteBranch(filepath.Join(work, "n.go"), []byte(newGuarded), []result{{guard: g}})
+	}
+	t.Run("git cannot name the prefix", func(t *testing.T) {
+		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		withGit(t, func(a []string) ([]byte, error, bool) {
+			if a[0] == "rev-parse" && a[1] == "--show-prefix" {
+				return nil, errors.New("git said no"), true
+			}
+			return nil, nil, false
+		})
+		if err := one(work); err == nil || !strings.Contains(err.Error(), "git said no") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("the source does not parse", func(t *testing.T) {
+		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		g.dir = work
+		if err := noteBranch(filepath.Join(work, "n.go"), []byte("package g\n\nfunc {\n"), nil); err == nil {
+			t.Error("an unparsable source was filed")
+		}
+	})
+	t.Run("the records directory is a file", func(t *testing.T) {
+		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		blocker := filepath.Join(t.TempDir(), "f")
+		if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(recordsEnv, filepath.Join(blocker, "records"))
+		if err := one(work); err == nil {
+			t.Error("a ledger was filed under a file")
+		}
+		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel")), "x"); err == nil {
+			t.Error("a ledger under a file was read as empty")
+		}
+	})
+	t.Run("the records directory is read-only", func(t *testing.T) {
+		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		ro := t.TempDir()
+		if err := os.Chmod(ro, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(ro, 0o700) })
+		t.Setenv(recordsEnv, ro)
+		if err := one(work); err == nil {
+			t.Skip("this user can write a read-only directory")
+		}
+	})
+	t.Run("no records directory at all", func(t *testing.T) {
+		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		t.Setenv(recordsEnv, "")
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("AppData", "")
+		if err := one(work); err == nil {
+			t.Skip("this platform finds a config directory without HOME")
+		}
+	})
+}
+
+// A sweep whose ledger cannot be kept says so and fails: the gate would otherwise
+// read a ledger that lacks what was swept.
+func TestASweepThatCannotFileItsLedgerFails(t *testing.T) {
+	for _, only := range [][]string{nil, {"-only", "g.go:10"}} {
+		t.Run(strings.Join(only, " "), func(t *testing.T) {
+			t.Setenv(recordsEnv, t.TempDir())
+			work := newPushRepo(t)
+			root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+			dir, file, err := ledgerFile(root, "feature")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"-dir", work, "-mutate-bin", buildMutate(t)}, only...)
+			var out, errOut strings.Builder
+			if c := run(append(args, "--", "go", "test", "./..."), &out, &errOut); c == 0 || !strings.Contains(errOut.String(), "branch ledger") {
+				t.Errorf("exit %d:\n%s\n%s", c, out.String(), errOut.String())
+			}
+		})
+	}
+}
+
+func TestAFileTheBuildExcludesInTheBaseIsNotJudged(t *testing.T) {
+	ignored := "//go:build ignore\n\n" + totalGuarded
+	v := judged(t, removalRepo(t,
+		map[string]string{"g.go": ignored},
+		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1)}))
+	if len(v.removed) != 0 || len(v.broken) != 0 {
+		t.Errorf("removed %q broken %q", removedOf(v), v.broken)
+	}
+}
