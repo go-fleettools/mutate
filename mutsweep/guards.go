@@ -30,6 +30,10 @@ type config struct {
 	// minFreeMB: refuse to start, and stop, when the disk has less free than this.
 	// 0 (the zero value, so a hand-built config) turns the check off.
 	minFreeMB int
+	// tags are the build tags triage compiles the package's tests with: the ones the
+	// sweep's own command uses, since a test behind a tag is a test the command runs
+	// and a triage without the tag would not see it.
+	tags string
 }
 
 const (
@@ -114,6 +118,10 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"of the temporary directory has fewer than this many MiB free (0 turns it off).\n"+
 		"A full disk makes the build fail, and a build that fails reads as a mutant that\n"+
 		"does not compile")
+	fs.StringVar(&cfg.tags, "tags", "", "build tags for the triage of a survivor, as `go test -tags` takes them.\n"+
+		"Default: the -tags of the command when it is a go test. Give them when the\n"+
+		"command is a wrapper (go run ./internal/testboth) that passes a tag itself:\n"+
+		"a test behind a tag is invisible to a triage built without it")
 	fs.StringVar(&cfg.mutate, "mutate-bin", "mutate", "the mutate command to drive")
 	fs.StringVar(&cfg.mode, "mutate", modeDelete, "what to do to each refusal: `delete` it (the default), or\n"+
 		"`boundary`: move each comparison in a refusal's condition, and in a for\n"+
@@ -163,7 +171,26 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		fmt.Fprintln(stderr, "       mutsweep [-dir D] [-files a.go,b.go] -tally")
 		return cfg, nil, 2
 	}
+	if cfg.tags == "" {
+		cfg.tags = tagsOf(cmd)
+	}
 	return cfg, cmd, 0
+}
+
+// tagsOf is the value of the last -tags (or --tags) flag in a command line, in
+// either spelling (-tags x, -tags=x); empty when there is none.
+func tagsOf(cmd []string) string {
+	tags := ""
+	for i, a := range cmd {
+		a = strings.TrimLeft(a, "-")
+		switch {
+		case a == "tags" && strings.HasPrefix(cmd[i], "-") && i+1 < len(cmd):
+			tags = cmd[i+1]
+		case strings.HasPrefix(a, "tags=") && strings.HasPrefix(cmd[i], "-"):
+			tags = strings.TrimPrefix(a, "tags=")
+		}
+	}
+	return tags
 }
 
 // parseTargets reads the -only list. A target it cannot read is an error here

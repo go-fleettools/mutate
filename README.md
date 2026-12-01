@@ -610,6 +610,12 @@ the record, and the `-hook` refusal prints it and says that removing the
 guarded code to quiet the gate is refused practice. There is no waiver. A
 package with its own `TestMain` is reported as "triage not run".
 
+The triage builds the package's tests with the sweep command's build tags: the
+`-tags` of a `go test` command, or `-tags a,b` of mutsweep itself when the
+command is a wrapper (`go run ./internal/testboth`) that passes a tag. A test
+behind a tag is invisible to a build without it; with no test under the tags
+tried, the line says "triage not run: ... has no test under <the tags tried>".
+
 ### A sweep leaves a record, and `-hook` refuses a push no sweep covered
 
 A sweep used to leave nothing but its report, which made this an **analysis
