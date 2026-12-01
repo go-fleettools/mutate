@@ -125,17 +125,22 @@ func TestWhereTheGateCannotReadItSaysNotJudged(t *testing.T) {
 		// fails too and the user is still told NOT JUDGED -- but told "no
 		// origin to compare with", which sends them to the wrong place. A sweep
 		// of the first version of this test proved it: the guard survived.
-		code, msg, _ := hookOn(t, t.TempDir(), "gitpush")
-		if code != 0 || !strings.Contains(msg, "NOT JUDGED") || !strings.Contains(msg, "rev-parse") {
-			t.Errorf("exit %d, %q", code, msg)
+		code, msg, why := hookOn(t, t.TempDir(), "gitpush")
+		if code != 2 || !strings.Contains(why, "git said") || !strings.Contains(why, "rev-parse") {
+			t.Errorf("exit %d, %q, %q", code, msg, why)
 		}
 	})
 	t.Run("no origin to compare with", func(t *testing.T) { // :200
 		work := newPushRepo(t)
 		gitIn(t, work, "remote", "remove", "origin")
-		code, msg, _ := hookOn(t, work, "gitpush")
-		if code != 0 || !strings.Contains(msg, "NOT JUDGED") || !strings.Contains(msg, "origin/main") {
-			t.Errorf("exit %d, %q", code, msg)
+		code, msg, why := hookOn(t, work, "gitpush")
+		if code != 2 || !strings.Contains(why, "git said") || !strings.Contains(why, "origin/main") || !strings.Contains(why, "MUTSWEEP_SKIP=1") {
+			t.Errorf("exit %d, %q, %q", code, msg, why)
+		}
+		// The explicit waiver passes it, said.
+		code, msg, why = hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
+		if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED, WAIVED by MUTSWEEP_SKIP=1: in ") || !strings.Contains(msg, "origin/main") {
+			t.Errorf("waived: exit %d, %q, %q", code, msg, why)
 		}
 	})
 	t.Run("committed but missing from the working tree", func(t *testing.T) { // :235

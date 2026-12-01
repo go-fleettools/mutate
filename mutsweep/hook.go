@@ -636,10 +636,15 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}
+	// ⛔ A push the gate cannot even find a base for (no origin ref, a remote not
+	// named origin) is judged by nothing: refused like any git failure.
+	unjudgeable := func(ps push, err error) {
+		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
+	}
 	for _, ps := range pushes {
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir); err != nil {
-				said = append(said, "NOT JUDGED in "+ps.dir+": "+err.Error())
+				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
 			}
@@ -659,7 +664,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		v, err := judge(ps.dir)
 		if err != nil {
-			said = append(said, "NOT JUDGED in "+ps.dir+": "+err.Error())
+			unjudgeable(ps, err)
 			continue
 		}
 		for _, g := range v.generated {

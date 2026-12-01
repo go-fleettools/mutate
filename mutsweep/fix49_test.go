@@ -218,7 +218,7 @@ func TestAPushAfterACommitSaysWhenItCannotRead(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
 	gitIn(t, work, "remote", "remove", "origin")
 	code, msg, _ := hookOn(t, work, "git commit --allow-empty -m x && MUTSWEEP_SKIP=1 gitpush")
-	if code != 0 || !strings.Contains(msg, "NOT JUDGED in ") {
+	if code != 0 || !strings.Contains(msg, "NOT JUDGED, WAIVED by MUTSWEEP_SKIP=1: in ") {
 		t.Errorf("exit %d, %q", code, msg)
 	}
 }

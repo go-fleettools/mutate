@@ -89,8 +89,8 @@ func TestAFailedFileListIsNotJudgedSilently(t *testing.T) {
 		return nil, nil, false
 	})
 	code, msg, why := hookOn(t, work, "gitpush")
-	if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED") || !strings.Contains(msg, "the diff failed") {
-		t.Errorf("exit %d, %q, %q: a file list git could not give was not said to be unjudged", code, msg, why)
+	if code != 2 || !strings.Contains(why, "git said") || !strings.Contains(why, "the diff failed") {
+		t.Errorf("exit %d, %q, %q: a file list git could not give was not refused", code, msg, why)
 	}
 }
 
@@ -194,7 +194,7 @@ func TestARefusalNamesThePanicsAndWhatItCouldNotJudge(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("a survivor on a changed line was allowed (exit %d):\n%s", code, why)
 	}
-	for _, want := range []string{"SURVIVED g.go:7", "caught by PANIC, NOT refused", "g.go:10", "NOT JUDGED in " + elsewhere} {
+	for _, want := range []string{"SURVIVED g.go:7", "caught by PANIC, NOT refused", "g.go:10", "git said  in " + elsewhere} {
 		if !strings.Contains(why, want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, why)
 		}
