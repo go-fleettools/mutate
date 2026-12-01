@@ -147,8 +147,8 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	lines := strings.Split(string(where), "\n") // prefix, commit
-	file := path.Join(lines[0], filepath.Base(p))
+	prefix, commit, _ := strings.Cut(strings.TrimSuffix(string(where), "\n"), "\n")
+	file := path.Join(prefix, filepath.Base(p))
 	fns, err := funcsOf(".", filepath.Base(p), src)
 	if err != nil {
 		return err
@@ -165,7 +165,7 @@ func noteBranch(p string, src []byte, swept []result) error {
 		edited := editedInPlace(was.funcs[file][key], fns[key])
 		for _, r := range fns[key].refs {
 			if asked[r.line] && !edited(r) {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, lines[1], base})
+				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
 			}
 		}
 	}
@@ -176,28 +176,21 @@ func noteBranch(p string, src []byte, swept []result) error {
 // function with its condition changed and its body kept: a base refusal now has no
 // exact twin, and its body is this one's. Each base refusal is spent once.
 func editedInPlace(was, now *fnRefusals) func(ref) bool {
-	var lost []ref
+	var had, lost []ref // none for a function the base did not have
 	if was != nil {
-		for _, b := range was.refs {
-			if !slices.ContainsFunc(now.refs, func(r ref) bool { return r.id() == b.id() }) {
-				lost = append(lost, b)
-			}
+		had = was.refs
+	}
+	for _, b := range had {
+		if !slices.ContainsFunc(now.refs, func(r ref) bool { return r.id() == b.id() }) {
+			lost = append(lost, b)
 		}
 	}
 	return func(r ref) bool {
-		if slices.ContainsFunc(was.refsOrNil(), func(b ref) bool { return b.id() == r.id() }) {
+		if slices.ContainsFunc(had, func(b ref) bool { return b.id() == r.id() }) {
 			return false
 		}
 		return take(&lost, func(b ref) bool { return b.body == r.body })
 	}
-}
-
-// refsOrNil is the refusals of fn, none for a function the base did not have.
-func (fn *fnRefusals) refsOrNil() []ref {
-	if fn == nil {
-		return nil
-	}
-	return fn.refs
 }
 
 // branchLedger is the entries of this branch's ledger that were seen against the

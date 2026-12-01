@@ -302,12 +302,11 @@ type pkgFuncs map[string]map[string]*fnRefusals
 
 // take removes the first ref that ok accepts, and says whether there was one.
 func take(refs *[]ref, ok func(ref) bool) bool {
-	i := slices.IndexFunc(*refs, ok)
-	if i < 0 {
-		return false
+	if i := slices.IndexFunc(*refs, ok); i >= 0 {
+		*refs = slices.Delete(*refs, i, i+1)
+		return true
 	}
-	*refs = slices.Delete(*refs, i, i+1)
-	return true
+	return false
 }
 
 // freshConds counts, per function name and condition, the refusals the head has

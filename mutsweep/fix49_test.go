@@ -4,10 +4,12 @@ package main
 
 import (
 	"errors"
+	"go/ast"
 	"go/parser"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -553,5 +555,145 @@ func TestAFileTheBuildExcludesInTheBaseIsNotJudged(t *testing.T) {
 		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1)}))
 	if len(v.removed) != 0 || len(v.broken) != 0 {
 		t.Errorf("removed %q broken %q", removedOf(v), v.broken)
+	}
+}
+
+// --- what the self-sweep of this change asked for ----------------------------
+
+func noConfigDir(t *testing.T) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	t.Setenv(recordsEnv, "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("AppData", "")
+	if _, err := recordDir(); err == nil {
+		t.Skip("this platform finds a config directory without HOME")
+	}
+}
+
+func TestWithoutAConfigDirectoryNoLedgerIsNamedRead_OrWritten(t *testing.T) {
+	noConfigDir(t)
+	if d, n, err := ledgerFile("r", "b"); err == nil || d != "" || n != "" {
+		t.Errorf("ledgerFile = %q %q %v", d, n, err)
+	}
+	if l, err := readLedger("r", "b"); err == nil || l.Repo != "r" || len(l.Entries) != 0 {
+		t.Errorf("readLedger = %+v, %v", l, err)
+	}
+	if err := addToLedger("r", "b", []ledgerEntry{{File: "n.go"}}); err == nil {
+		t.Error("an entry was filed with nowhere to file it")
+	}
+	if _, err := os.Stat("branches"); err == nil {
+		t.Error("a ledger was written under the working directory")
+	}
+}
+
+func TestBranchOfSaysNothingWhenGitFails(t *testing.T) {
+	withGit(t, func([]string) ([]byte, error, bool) { return []byte("main\n"), errors.New("no branch"), true })
+	if got := branchOf("."); got != "" {
+		t.Errorf("branchOf = %q", got)
+	}
+}
+
+func TestALedgerThatCannotBeOpenedIsNotATornOne(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := readLedgerAt(filepath.Join(blocker, "d"), "x.json", "r", "b")
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestEachLedgerFaultIsNamedForWhatItIs(t *testing.T) {
+	dir := t.TempDir()
+	for name, tc := range map[string]struct{ content, want, not string }{
+		"not JSON":     {"{", "unexpected end of JSON input", "holds"},
+		"other branch": {`{"repo":"r","branch":"other"}`, "holds r on other", "JSON"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(tc.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readLedgerAt(dir, name+".json", "r", "b")
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestADetachedHeadFilesAndReadsNothing(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A ledger of the empty branch name that something else wrote.
+	if err := addToLedger(root, "", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "c", Base: base}}); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "checkout", "--detach")
+	if got, err := branchLedger(root, base); err != nil || len(got) != 0 {
+		t.Errorf("branchLedger = %v, %v", got, err)
+	}
+	before, _ := readLedger(root, "")
+	sweepOf(t, work, newGuarded)
+	if after, _ := readLedger(root, ""); len(after.Entries) != len(before.Entries) {
+		t.Errorf("a detached sweep was filed: %+v", after.Entries)
+	}
+}
+
+func TestAnEditedConditionIsNotFiledButAnExactTwinIs(t *testing.T) {
+	r := func(c, b string) ref { return ref{cond: c, body: b} }
+	was := &fnRefusals{refs: []ref{r("x", "B"), r("y", "B")}}
+	now := &fnRefusals{refs: []ref{r("x", "B"), r("z", "B")}}
+	edited := editedInPlace(was, now)
+	if edited(r("x", "B")) {
+		t.Error("a refusal the base has, as it has it, was taken for an edit")
+	}
+	if !edited(r("z", "B")) {
+		t.Error("y -> z with the same body was not read as an edit")
+	}
+	if edited(r("w", "B")) {
+		t.Error("one lost refusal answered two")
+	}
+	if editedInPlace(nil, now)(r("z", "B")) {
+		t.Error("a function the base did not have was read as edited")
+	}
+}
+
+func TestTakeSpendsTheFirstMatchOnce(t *testing.T) {
+	refs := []ref{{cond: "a"}, {cond: "b"}, {cond: "a"}}
+	if !take(&refs, func(r ref) bool { return r.cond == "a" }) || len(refs) != 2 || refs[0].cond != "b" {
+		t.Errorf("refs = %v", refs)
+	}
+	if take(&refs, func(r ref) bool { return r.cond == "z" }) || len(refs) != 2 {
+		t.Errorf("a miss changed the list: %v", refs)
+	}
+}
+
+func TestAnExcludedFileOfTheBaseDoesNotMakeTheHeadsParseARefusal(t *testing.T) {
+	ignored := "//go:build ignore\n\n" + totalGuarded
+	v := judged(t, removalRepo(t,
+		map[string]string{"g.go": ignored},
+		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1), "zz.go": "package g\n\nfunc {\n"}))
+	if len(v.broken) != 0 || len(v.removed) != 0 {
+		t.Errorf("broken %q removed %q", v.broken, removedOf(v))
+	}
+}
+
+func TestAnEmptyReceiverListIsAPlainFunction(t *testing.T) {
+	fd := &ast.FuncDecl{Name: ast.NewIdent("F"), Recv: &ast.FieldList{}}
+	if got := funcKey(fd); got != "F" {
+		t.Errorf("funcKey = %q", got)
+	}
+}
+
+func TestAddToLedgerSaysWhyItCannotFile(t *testing.T) {
+	noConfigDir(t)
+	_, want := recordDir()
+	if err := addToLedger("r", "b", nil); err == nil || err.Error() != want.Error() {
+		t.Errorf("err = %v, want %v", err, want)
 	}
 }
