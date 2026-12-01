@@ -105,8 +105,13 @@ func TestAFileHeadCannotShowIsNotJudgedSilently(t *testing.T) {
 		return nil, nil, false
 	})
 	code, msg, why := hookOn(t, work, "gitpush")
-	if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED g.go: ") || !strings.Contains(msg, "no such blob") {
-		t.Errorf("exit %d, %q, %q: a blob git could not show was not said to be unjudged", code, msg, why)
+	if code != 2 || !strings.Contains(why, "git said  g.go: no such blob") || !strings.Contains(why, "MUTSWEEP_SKIP=1") {
+		t.Errorf("exit %d, %q, %q: a blob git could not show was not refused", code, msg, why)
+	}
+	// The explicit waiver lets it through, said as WAIVED.
+	code, msg, why = hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
+	if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED, WAIVED by MUTSWEEP_SKIP=1: g.go: ") || !strings.Contains(msg, "no such blob") {
+		t.Errorf("waived: exit %d, %q, %q", code, msg, why)
 	}
 }
 

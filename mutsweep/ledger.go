@@ -1,6 +1,6 @@
 package main
 
-// # THE REFUSALS A BRANCH HAS SWEPT
+// # THE REFUSALS A REPOSITORY'S BRANCHES HAVE SWEPT
 //
 // The deleted-refusal check (removed.go) compares a push with its BASE. A guard
 // written on the branch is in no base: an agent wrote `with == nil` in a new file,
@@ -8,24 +8,36 @@ package main
 // 12th recurrence of the standing rule (2026-12-01). The base-to-head diff never
 // held it.
 //
-// So a sweep that files its records also files, in a per-repository,
-// per-branch ledger under the user config directory (never inside the repository),
-// each refusal it asked about: file, function, condition, body, the HEAD it was
-// seen at, and the merge base it was seen against. The gate reads the ledger of
-// the branch it is pushing and treats every entry as one more refusal of the base:
-// absent from the head, and not answered by a Refusal-Removed trailer, it is a
-// removal, refused whatever the waiver.
+// So a sweep that files its records also files, in a ledger under the user config
+// directory (never inside the repository), each refusal it asked about: file,
+// function, condition, body, the HEAD it was seen at, the merge base it was seen
+// against, and the branch. The ledger is keyed by the repository's git COMMON
+// directory, so a second worktree, `checkout -b` and `branch -m` all find it. The
+// gate treats each entry that applies as one more refusal of the base: absent from
+// the head, and not answered by a Refusal-Removed trailer, it is a removal,
+// refused whatever the waiver.
+//
+// An entry applies to a push when its merge base is an ancestor of HEAD AND one of:
+// it was filed from the branch being pushed (so a rebase keeps it), its commit is
+// an ancestor of HEAD (so a new or renamed branch keeps it), or its commit is not
+// an object this repository knows.
 //
 // ⚠ LIMITS:
 //
-//   - an entry is valid for the merge base it was seen against. A branch rebased
-//     onto a newer main has another base, and its old entries stop counting: sweep
-//     again after a rebase. The same mechanism ends a reused branch name's old work.
 //   - a branch swept from a detached HEAD, or in a repository without an origin to
 //     take a base from, is not recorded.
-//   - two sessions sweeping the same branch of the same repository at the same
-//     instant can lose one's entries (read, add, rename).
-//   - a ledger that cannot be READ is not a pass: it is a refusal of its own.
+//   - a branch both rebased AND renamed loses its entries: its commits are no
+//     ancestor of HEAD any more and the name is new. Sweep again.
+//   - another branch of the same repository, that never held the commit, does not
+//     see the entries (that is the point of the commit test), so work moved by
+//     cherry-pick is not followed.
+//   - two sessions sweeping the same repository at the same instant can lose one's
+//     entries (read, add, rename).
+//   - a ledger that cannot be READ is not a pass: it is a refusal of its own. A
+//     marker in the git common directory holds the hash of the ledger written, so a
+//     ledger that was deleted or altered is UNREAD. Deleting the MARKER too (or the
+//     git directory) switches that off: this is a guard against a mistake and
+//     against a shortcut, not against someone who edits the repository's internals.
 
 import (
 	"crypto/sha256"
@@ -42,21 +54,20 @@ import (
 	"strings"
 )
 
-// ledgerEntry is one refusal a sweep of this branch asked about.
+// ledgerEntry is one refusal a sweep asked about.
 type ledgerEntry struct {
 	File   string `json:"file"` // repo-relative, slash-separated
 	Fn     string `json:"fn"`
 	Cond   string `json:"cond"`
 	Body   string `json:"body"`
-	Commit string `json:"commit"` // HEAD when it was swept; informational
-	Base   string `json:"base"`   // the merge base then: an entry of another base is other work
+	Commit string `json:"commit"` // HEAD when it was swept
+	Base   string `json:"base"`   // the merge base then
 }
 
-// ledger is what one branch of one repository has swept.
+// ledger is what the branches of one repository have swept, by branch.
 type ledger struct {
-	Repo    string        `json:"repo"`
-	Branch  string        `json:"branch"`
-	Entries []ledgerEntry `json:"entries"`
+	Repo     string                   `json:"repo"` // the git common directory
+	Branches map[string][]ledgerEntry `json:"branches"`
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -68,71 +79,129 @@ func branchOf(root string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// ledgerFile is where the ledger of one branch of one repository lives.
-func ledgerFile(root, branch string) (dir, name string, err error) {
+// commonDir is the absolute git common directory of root: the same for every
+// worktree of a repository.
+func commonDir(root string) (string, error) {
+	out, err := gitOut(root, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	d := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(d) {
+		d = filepath.Join(root, d)
+	}
+	return filepath.Clean(d), nil
+}
+
+// ledgerAt is where the ledger of the repository with this common directory lives.
+func ledgerAt(common string) (dir, name string, err error) {
 	d, err := recordDir()
 	if err != nil {
 		return "", "", err
 	}
-	sum := sha256.Sum256([]byte(root + "\x00" + branch))
+	sum := sha256.Sum256([]byte(common))
 	return filepath.Join(d, "branches"), hex.EncodeToString(sum[:]) + ".json", nil
 }
 
-// readLedger reads the ledger of a branch. None yet is no entries, not an error.
-func readLedger(root, branch string) (ledger, error) {
-	dir, name, err := ledgerFile(root, branch)
+// markerAt is the file in the git common directory that holds the hash of the
+// ledger last written.
+func markerAt(common string) string { return filepath.Join(common, "mutsweep-ledger") }
+
+func hashOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// ledgerFile is where the ledger of the repository at root lives. The branch is
+// not part of it.
+func ledgerFile(root, _ string) (dir, name string, err error) {
+	common, err := commonDir(root)
 	if err != nil {
-		return ledger{Repo: root, Branch: branch}, err
+		return "", "", err
 	}
-	return readLedgerAt(dir, name, root, branch)
+	return ledgerAt(common)
+}
+
+// readLedger reads the ledger of the repository at root. None yet is no entries,
+// not an error.
+func readLedger(root string) (ledger, error) {
+	common, err := commonDir(root)
+	if err != nil {
+		return ledger{}, err
+	}
+	dir, name, err := ledgerAt(common)
+	if err != nil {
+		return ledger{Repo: common}, err
+	}
+	return readLedgerAt(dir, name, common)
 }
 
 // readLedgerAt is readLedger for a ledger whose file is already named.
-func readLedgerAt(dir, name, root, branch string) (ledger, error) {
-	l := ledger{Repo: root, Branch: branch}
+func readLedgerAt(dir, name, common string) (ledger, error) {
+	l := ledger{Repo: common}
 	b, err := os.ReadFile(filepath.Join(dir, name))
+	marked, merr := os.ReadFile(markerAt(common))
+	if merr != nil && !errors.Is(merr, fs.ErrNotExist) {
+		return l, merr
+	}
 	if errors.Is(err, fs.ErrNotExist) {
+		if merr == nil {
+			// ⛔ A ledger was written for this repository and is gone.
+			return l, fmt.Errorf("branch ledger %s is missing, yet %s says one was written: "+
+				"it was deleted (remove the marker to start again)", name, markerAt(common))
+		}
 		return l, nil
 	}
 	if err != nil {
 		return l, err
+	}
+	if merr == nil && string(marked) != hashOf(b) {
+		return l, fmt.Errorf("branch ledger %s is not what was written (%s): it was altered", name, markerAt(common))
 	}
 	var got ledger
 	if err := json.Unmarshal(b, &got); err != nil {
 		return l, fmt.Errorf("branch ledger %s: %w", name, err)
 	}
 	// ⛔ Like a record, a ledger names what it was written for.
-	if got.Repo != root || got.Branch != branch {
-		return l, fmt.Errorf("branch ledger %s holds %s on %s", name, got.Repo, got.Branch)
+	if got.Repo != common {
+		return l, fmt.Errorf("branch ledger %s holds %s", name, got.Repo)
 	}
 	return got, nil
 }
 
-// addToLedger files the refusals a sweep asked about.
+// addToLedger files the refusals a sweep of branch asked about.
 func addToLedger(root, branch string, add []ledgerEntry) error {
-	dir, name, err := ledgerFile(root, branch)
+	common, err := commonDir(root)
 	if err != nil {
 		return err
 	}
-	l, err := readLedgerAt(dir, name, root, branch)
+	dir, name, err := ledgerAt(common)
 	if err != nil {
 		return err
 	}
-	same := func(a, b ledgerEntry) bool {
-		return a.File == b.File && a.Fn == b.Fn && a.Cond == b.Cond && a.Body == b.Body && a.Base == b.Base
+	l, err := readLedgerAt(dir, name, common)
+	if err != nil {
+		return err
+	}
+	if l.Branches == nil {
+		l.Branches = map[string][]ledgerEntry{}
 	}
 	for _, e := range add {
-		if !slices.ContainsFunc(l.Entries, func(x ledgerEntry) bool { return same(x, e) }) {
-			l.Entries = append(l.Entries, e)
+		if !slices.Contains(l.Branches[branch], e) {
+			l.Branches[branch] = append(l.Branches[branch], e)
 		}
 	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
-	return writeAtomic(dir, name, b)
+	if err := writeAtomic(dir, name, b); err != nil {
+		return err
+	}
+	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }
 
 // noteBranch files what a sweep of the file at p asked about, in the ledger of the
-// branch p's repository has checked out. Where there is no branch to key it by or
-// no origin to take a base from, there is nothing to file, and that is no error.
+// repository, under the branch p's repository has checked out. Where there is no
+// branch to file it under or no origin to take a base from, there is nothing to
+// file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
@@ -193,18 +262,35 @@ func editedInPlace(was, now *fnRefusals) func(ref) bool {
 	}
 }
 
-// branchLedger is the entries of this branch's ledger that were seen against the
-// base the gate compares with, by file.
-func branchLedger(root, base string) (map[string][]ledgerEntry, error) {
+// ancestorOfHead says whether commit is an ancestor of (or is) HEAD.
+func ancestorOfHead(root, commit string) bool {
+	_, err := gitOut(root, "merge-base", "--is-ancestor", commit, "HEAD")
+	return err == nil
+}
+
+// branchLedger is the entries of the repository's ledger that apply to the push
+// from root, by file: see the header for what applies.
+func branchLedger(root string) (map[string][]ledgerEntry, error) {
 	out := map[string][]ledgerEntry{}
-	branch := branchOf(root)
-	if branch == "" {
-		return out, nil
-	}
-	l, err := readLedger(root, branch)
-	for _, e := range l.Entries {
-		if e.Base == base {
-			out[e.File] = append(out[e.File], e)
+	l, err := readLedger(root)
+	here := branchOf(root)
+	based := map[string]bool{}
+	held := map[string]bool{}
+	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
+		for _, e := range l.Branches[branch] {
+			if _, seen := based[e.Base]; !seen {
+				based[e.Base] = ancestorOfHead(root, e.Base)
+			}
+			if !based[e.Base] {
+				continue
+			}
+			if _, seen := held[e.Commit]; !seen {
+				_, known := gitOut(root, "cat-file", "-e", e.Commit+"^{commit}")
+				held[e.Commit] = known != nil || ancestorOfHead(root, e.Commit)
+			}
+			if branch == here || held[e.Commit] {
+				out[e.File] = append(out[e.File], e)
+			}
 		}
 	}
 	return out, err

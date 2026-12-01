@@ -248,8 +248,8 @@ func TestTheWorkingTreeSideSaysWhatItCannotRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			judgeRemoved(&v, base, true)
-			if len(v.unjudged) != 1 || !strings.Contains(v.unjudged[0], tc.want) || len(v.removed) != 0 {
-				t.Errorf("unjudged %q removed %q", v.unjudged, removedOf(v))
+			if len(v.failed) != 1 || !strings.Contains(v.failed[0], tc.want) || len(v.removed) != 0 {
+				t.Errorf("failed %q removed %q", v.failed, removedOf(v))
 			}
 		})
 	}
@@ -373,8 +373,8 @@ func TestASweptFileDeletedWholeIsARemoval(t *testing.T) {
 
 func TestALedgerThatCannotBeReadIsARefusalOfItsOwn(t *testing.T) {
 	for name, content := range map[string]string{
-		"not JSON":             "{",
-		"written for a branch": `{"repo":"elsewhere","branch":"feature","entries":[]}`,
+		"not JSON":                       "{",
+		"written for another repository": `{"repo":"elsewhere","branches":{}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := sweptNew(t)
@@ -415,11 +415,11 @@ func TestTheLedgerKeepsEachRefusalOnce(t *testing.T) {
 	work := sweptNew(t)
 	sweepOf(t, work, newGuarded)
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	l, err := readLedger(root, "feature")
-	if err != nil || len(l.Entries) != 1 {
-		t.Fatalf("entries %+v, err %v", l.Entries, err)
+	l, err := readLedger(root)
+	if err != nil || len(l.Branches["feature"]) != 1 {
+		t.Fatalf("entries %+v, err %v", l.Branches, err)
 	}
-	e := l.Entries[0]
+	e := l.Branches["feature"][0]
 	if e.File != "n.go" || e.Fn != "New" || e.Cond != "with == nil" || e.Commit == "" || e.Base == "" || e.Body == "" {
 		t.Errorf("entry = %+v", e)
 	}
@@ -432,9 +432,9 @@ func TestTheLedgerFilesAFileInASubdirectoryByItsRepoPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	l, _ := readLedger(root, "feature")
-	if len(l.Entries) != 1 || l.Entries[0].File != "sub/n.go" {
-		t.Errorf("entries %+v", l.Entries)
+	l, _ := readLedger(root)
+	if len(l.Branches["feature"]) != 1 || l.Branches["feature"][0].File != "sub/n.go" {
+		t.Errorf("entries %+v", l.Branches)
 	}
 }
 
@@ -450,10 +450,10 @@ func TestWhereThereIsNothingToKeyTheLedgerByNothingIsFiled(t *testing.T) {
 	gitIn(t, work, "checkout", "--detach")
 	sweepOf(t, work, newGuarded)
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	if l, _ := readLedger(root, "feature"); len(l.Entries) != 0 {
-		t.Errorf("a detached HEAD was filed: %+v", l.Entries)
+	if l, _ := readLedger(root); len(l.Branches) != 0 {
+		t.Errorf("a detached HEAD was filed: %+v", l.Branches)
 	}
-	if got, err := branchLedger(root, "x"); err != nil || len(got) != 0 {
+	if got, err := branchLedger(root); err != nil || len(got) != 0 {
 		t.Errorf("branchLedger = %v, %v", got, err)
 	}
 }
@@ -493,7 +493,7 @@ func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
 		if err := one(work); err == nil {
 			t.Error("a ledger was filed under a file")
 		}
-		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel")), "x"); err == nil {
+		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))); err == nil {
 			t.Error("a ledger under a file was read as empty")
 		}
 	})
@@ -573,14 +573,15 @@ func noConfigDir(t *testing.T) {
 }
 
 func TestWithoutAConfigDirectoryNoLedgerIsNamedRead_OrWritten(t *testing.T) {
+	root := strings.TrimSpace(gitIn(t, removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded}), "rev-parse", "--show-toplevel"))
 	noConfigDir(t)
-	if d, n, err := ledgerFile("r", "b"); err == nil || d != "" || n != "" {
+	if d, n, err := ledgerFile(root, "b"); err == nil || d != "" || n != "" {
 		t.Errorf("ledgerFile = %q %q %v", d, n, err)
 	}
-	if l, err := readLedger("r", "b"); err == nil || l.Repo != "r" || len(l.Entries) != 0 {
+	if l, err := readLedger(root); err == nil || l.Repo == "" || len(l.Branches) != 0 {
 		t.Errorf("readLedger = %+v, %v", l, err)
 	}
-	if err := addToLedger("r", "b", []ledgerEntry{{File: "n.go"}}); err == nil {
+	if err := addToLedger(root, "b", []ledgerEntry{{File: "n.go"}}); err == nil {
 		t.Error("an entry was filed with nowhere to file it")
 	}
 	if _, err := os.Stat("branches"); err == nil {
@@ -600,7 +601,7 @@ func TestALedgerThatCannotBeOpenedIsNotATornOne(t *testing.T) {
 	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := readLedgerAt(filepath.Join(blocker, "d"), "x.json", "r", "b")
+	_, err := readLedgerAt(filepath.Join(blocker, "d"), "x.json", "r")
 	if !errors.Is(err, syscall.ENOTDIR) {
 		t.Errorf("err = %v", err)
 	}
@@ -609,13 +610,13 @@ func TestALedgerThatCannotBeOpenedIsNotATornOne(t *testing.T) {
 func TestEachLedgerFaultIsNamedForWhatItIs(t *testing.T) {
 	dir := t.TempDir()
 	for name, tc := range map[string]struct{ content, want, not string }{
-		"not JSON":     {"{", "unexpected end of JSON input", "holds"},
-		"other branch": {`{"repo":"r","branch":"other"}`, "holds r on other", "JSON"},
+		"not JSON":   {"{", "unexpected end of JSON input", "holds"},
+		"other repo": {`{"repo":"other"}`, "holds other", "JSON"},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(tc.content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, err := readLedgerAt(dir, name+".json", "r", "b")
+		_, err := readLedgerAt(dir, name+".json", "r")
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
 			t.Errorf("%s: err = %v", name, err)
 		}
@@ -629,18 +630,20 @@ func TestADetachedHeadFilesAndReadsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A ledger of the empty branch name that something else wrote.
-	if err := addToLedger(root, "", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "c", Base: base}}); err != nil {
+	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "c", Commit: head, Base: base}}); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, work, "checkout", "--detach")
-	if got, err := branchLedger(root, base); err != nil || len(got) != 0 {
+	// What the branch swept is still read from a detached HEAD that holds it ...
+	if got, err := branchLedger(root); err != nil || len(got["n.go"]) != 1 {
 		t.Errorf("branchLedger = %v, %v", got, err)
 	}
-	before, _ := readLedger(root, "")
+	// ... but a sweep from one files nothing.
+	before, _ := readLedger(root)
 	sweepOf(t, work, newGuarded)
-	if after, _ := readLedger(root, ""); len(after.Entries) != len(before.Entries) {
-		t.Errorf("a detached sweep was filed: %+v", after.Entries)
+	if after, _ := readLedger(root); len(after.Branches["feature"]) != len(before.Branches["feature"]) || len(after.Branches) != len(before.Branches) {
+		t.Errorf("a detached sweep was filed: %+v", after.Branches)
 	}
 }
 
@@ -677,9 +680,29 @@ func TestAnExcludedFileOfTheBaseDoesNotMakeTheHeadsParseARefusal(t *testing.T) {
 	ignored := "//go:build ignore\n\n" + totalGuarded
 	v := judged(t, removalRepo(t,
 		map[string]string{"g.go": ignored},
-		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1), "zz.go": "package g\n\nfunc {\n"}))
+		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1), "zz.go": "//go:build ignore\n\npackage g\n\nfunc {\n"}))
 	if len(v.broken) != 0 || len(v.removed) != 0 {
 		t.Errorf("broken %q removed %q", v.broken, removedOf(v))
+	}
+	// The same file with no constraint is built, so it is a refusal.
+	v = judged(t, removalRepo(t,
+		map[string]string{"g.go": ignored},
+		map[string]string{"g.go": strings.Replace(ignored, "package g", "package g\n// x", 1), "zz.go": "package g\n\nfunc {\n"}))
+	if len(v.broken) != 1 || !strings.HasPrefix(v.broken[0], "zz.go: ") {
+		t.Errorf("a built file that does not parse: broken %q", v.broken)
+	}
+}
+
+// A guard in a file the host's build leaves out is still judged: deleting it from
+// g_windows.go on a Linux host must not pass.
+func TestAGuardInAFileTheBuildLeavesOutIsJudged(t *testing.T) {
+	for name, hdr := range map[string]string{"g_windows.go": "", "g.go": "//go:build integration\n\n"} {
+		t.Run(name, func(t *testing.T) {
+			v := judged(t, removalRepo(t, map[string]string{name: hdr + totalGuarded}, map[string]string{name: hdr + totalUnguarded}))
+			if len(v.removed) != 1 {
+				t.Errorf("removed %q", removedOf(v))
+			}
+		})
 	}
 }
 
@@ -691,9 +714,10 @@ func TestAnEmptyReceiverListIsAPlainFunction(t *testing.T) {
 }
 
 func TestAddToLedgerSaysWhyItCannotFile(t *testing.T) {
+	root := strings.TrimSpace(gitIn(t, removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded}), "rev-parse", "--show-toplevel"))
 	noConfigDir(t)
 	_, want := recordDir()
-	if err := addToLedger("r", "b", nil); err == nil || err.Error() != want.Error() {
+	if err := addToLedger(root, "b", nil); err == nil || err.Error() != want.Error() {
 		t.Errorf("err = %v, want %v", err, want)
 	}
 }

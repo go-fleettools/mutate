@@ -230,6 +230,7 @@ type verdictOf struct {
 	removed   []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
 	allowed   []string            // removals a Refusal-Removed trailer answers, with the reason: said
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
+	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 }
 
@@ -569,6 +570,20 @@ func refuseUnreadable(stderr io.Writer, broken []string) {
 	fmt.Fprintln(stderr, "variable that skips this.")
 }
 
+// refuseFailed prints the refusal for a push whose base git could not be asked
+// about: what it deletes is unknown, and unknown is not a pass.
+func refuseFailed(stderr io.Writer, failed []string) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — git could not be read, so the refusals it")
+	fmt.Fprintln(stderr, "deletes cannot be compared with the base (NOT JUDGED is not a pass).")
+	fmt.Fprintln(stderr)
+	for _, f := range failed {
+		fmt.Fprintln(stderr, "  git said  "+f)
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Fix what git reports. To push anyway, knowing nothing was compared:")
+	fmt.Fprintln(stderr, "  "+skipEnv+"=1 gitpush ...   (it is shown to the user)")
+}
+
 // refuseUnreadState prints the refusal for a branch ledger that cannot be read:
 // what this branch's sweeps asked about is unknown, so a guard deleted since
 // cannot be told. UNREAD is not a pass.
@@ -600,11 +615,19 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
-	var broken, unread []string
+	var broken, unread, failed []string
 	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
 	// and a package that cannot be read are answered by a trailer or a fix, never
-	// by the variable, so they are read BEFORE it, on every path.
-	absorb := func(v verdictOf) {
+	// by the variable, so they are read BEFORE it, on every path. What git could
+	// not be asked is refused too, and only the explicit waiver passes it, said.
+	absorb := func(v verdictOf, skip bool) {
+		if skip {
+			for _, f := range v.failed {
+				said = append(said, "NOT JUDGED, WAIVED by "+skipEnv+"=1: "+f)
+			}
+		} else {
+			failed = append(failed, v.failed...)
+		}
 		for _, u := range v.unjudged {
 			said = append(said, "NOT JUDGED "+u)
 		}
@@ -618,7 +641,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 			if v, err := judgeRemovals(ps.dir); err != nil {
 				said = append(said, "NOT JUDGED in "+ps.dir+": "+err.Error())
 			} else {
-				absorb(v)
+				absorb(v, ps.skip)
 			}
 			// Refused, not allowed: this is not a surface the hook cannot read but
 			// one it would read WRONG — the HEAD it sees is not the one pushed —
@@ -643,7 +666,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 			said = append(said, "skipped (generated): "+g)
 		}
 		// ⛔ ps.skip is not read for these, on purpose.
-		absorb(v)
+		absorb(v, ps.skip)
 		if len(v.refused) == 0 {
 			continue
 		}
@@ -671,9 +694,12 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 {
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
+		}
+		if len(failed) > 0 {
+			refuseFailed(stderr, failed)
 		}
 		if len(unread) > 0 {
 			refuseUnreadState(stderr, unread)

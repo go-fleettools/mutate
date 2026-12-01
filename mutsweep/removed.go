@@ -481,9 +481,9 @@ type pkgRead struct {
 	src   map[string][]byte
 }
 
-// pkgOf reads every non-test Go file of dir that the native build includes. A file
-// the build leaves out is not parsed: it is no part of the package. A file it
-// includes that does not parse is a *parseError.
+// pkgOf reads every non-test Go file of dir, whatever its build constraint. A file
+// the native build includes that does not parse is a *parseError; one it leaves
+// out and that does not parse holds no refusal anyone can read, and is skipped.
 func pkgOf(s source, dir string) (pkgRead, error) {
 	names, err := s.names(dir)
 	if err != nil {
@@ -508,13 +508,17 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		if err != nil {
 			return pkgRead{}, &parseError{n, err}
 		}
-		if !ok {
+		// ⛔ A file the build leaves out is judged all the same: a guard in
+		// g_windows.go or behind a tag is a guard, and deleting it from a host that
+		// does not build it must not pass. Only its PARSE failure is not a refusal.
+		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		if err != nil {
+			if ok {
+				return pkgRead{}, &parseError{n, err}
+			}
 			continue
 		}
-		if out.funcs[n], err = funcsOf(dir, path.Base(n), all[n]); err != nil {
-			return pkgRead{}, &parseError{n, err}
-		}
-		out.src[n] = all[n]
+		out.funcs[n], out.src[n] = funcs, all[n]
 	}
 	return out, nil
 }
@@ -575,10 +579,10 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {
-		v.unjudged = append(v.unjudged, "refusals removed: "+err.Error())
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	swept, err := branchLedger(v.root, base)
+	swept, err := branchLedger(v.root)
 	if err != nil {
 		v.unread = append(v.unread, err.Error())
 	}
@@ -594,8 +598,12 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
-		case err != nil:
+		case errors.As(err, new(*parseError)):
+			// A BASE that does not parse is said: refusing it would deadlock the
+			// push that repairs it. Git failing to answer is not that.
 			v.unjudged = append(v.unjudged, f+": "+err.Error())
+		case err != nil:
+			v.failed = append(v.failed, f+": "+err.Error())
 		}
 		gone = append(gone, g...)
 	}
@@ -604,7 +612,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	}
 	why, err := removalTrailers(v.root, base)
 	if err != nil {
-		v.unjudged = append(v.unjudged, "refusals removed: "+err.Error())
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
 	for _, r := range gone {

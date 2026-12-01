@@ -617,11 +617,11 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			})
 			v := judged(t, work)
 			found := false
-			for _, u := range v.unjudged {
+			for _, u := range v.failed {
 				found = found || strings.HasPrefix(u, strings.TrimPrefix(tc.want, "NOT JUDGED ")) && strings.Contains(u, "git said no")
 			}
 			if !found {
-				t.Errorf("unjudged = %q, want one starting %q holding the git error", v.unjudged, tc.want)
+				t.Errorf("failed = %q (unjudged %q), want one starting %q holding the git error", v.failed, v.unjudged, tc.want)
 			}
 			if len(v.removed) != 0 {
 				t.Errorf("a removal was reported although git could not answer: %q", removedOf(v))
