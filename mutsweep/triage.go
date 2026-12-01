@@ -33,6 +33,10 @@ package main
 // reads is exactly what happened between them. testing.AllocsPerRun is the
 // assertion to write.
 //
+// The builds carry the sweep command's build tags (-tags, or the `-tags` found in
+// a go test command): a test behind a tag is a test the command runs, and a triage
+// compiled without it saw none. With no test under the tags tried, it says which.
+//
 // ⚠ Not measured: system calls, wall time, and any package that already defines
 // its own TestMain (a second one does not compile). Said, as "triage not run".
 
@@ -128,6 +132,17 @@ func exeSuffixOn(goos string) string {
 	return ""
 }
 
+// absPath is filepath.Abs; a variable so a test can make the working directory unreadable.
+var absPath = filepath.Abs
+
+// tagsText says which build tags a triage build used, and what to do about it.
+func (t *triager) tagsText() string {
+	if t.cfg.tags == "" {
+		return "no build tags (if the command passes a tag, give it with -tags)"
+	}
+	return "-tags " + t.cfg.tags
+}
+
 func notRun(why string) string { return "triage not run: " + why }
 
 // triage measures one survived mutation and says what was and was not seen.
@@ -136,7 +151,16 @@ func (t *triager) triage(r result) string {
 	// ⛔ The overlay's keys are matched against the path as the go tool sees it,
 	// which is the REAL path: through a symlink (/var is one on macOS) an overlay
 	// is silently ignored, and nothing would be injected.
-	path, err := filepath.EvalSymlinks(filepath.Join(runIn, r.pathFrom(runIn)))
+	//
+	// ⛔ It must also be ABSOLUTE: the go tool runs in the package directory, so a
+	// relative key (-dir cobra -run-in .) names a file that does not exist there,
+	// the overlay is silently ignored, no TestMain is injected, and the run prints
+	// "no tests to run" and no allocation line.
+	abs, err := absPath(filepath.Join(runIn, r.pathFrom(runIn)))
+	if err != nil {
+		return notRun(err.Error())
+	}
+	path, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return notRun(err.Error())
 	}
@@ -199,7 +223,12 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), t.cfg.timeout)
 	defer cancel()
-	if out, err := runIt(ctx, pkgDir, "go", "test", "-c", "-overlay", ovFile, "-o", bin, "."); err != nil {
+	build := []string{"test", "-c", "-overlay", ovFile, "-o", bin}
+	if t.cfg.tags != "" {
+		build = append(build, "-tags", t.cfg.tags)
+	}
+	out, err := runIt(ctx, pkgDir, "go", append(build, ".")...)
+	if err != nil {
 		return nil, nil, fmt.Errorf("does not build: %s", trim(strings.TrimSpace(lastLine(out)), 90))
 	}
 	if tests == nil {
@@ -213,9 +242,11 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 			}
 		}
 		sort.Strings(tests)
+		if len(tests) == 0 {
+			return nil, nil, fmt.Errorf("the package has no test under %s", t.tagsText())
+		}
 	}
 	m := &measured{per: map[string]cost{}}
-	var err error
 	if m.empty, err = minCost(ctx, pkgDir, bin, "^$"); err != nil {
 		return nil, nil, err
 	}
