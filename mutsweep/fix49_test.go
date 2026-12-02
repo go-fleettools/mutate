@@ -514,6 +514,9 @@ func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
 	})
 	t.Run("no records directory at all", func(t *testing.T) {
 		work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+		// ⛔ Anything that wrote a ledger relative to the working directory must not
+		// land it in the package directory.
+		t.Chdir(t.TempDir())
 		t.Setenv(recordsEnv, "")
 		t.Setenv("HOME", "")
 		t.Setenv("XDG_CONFIG_HOME", "")

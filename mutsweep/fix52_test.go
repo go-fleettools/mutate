@@ -154,6 +154,17 @@ func TestABaseFileOutOfTheBuildThatTheHeadBuildsAndBreaksIsRefused(t *testing.T)
 	}
 }
 
+// A ledger that exists but cannot be read is an error, not an empty ledger.
+func TestALedgerThatIsADirectoryCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "x.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := readLedgerAt(dir, "x.json", "r"); err == nil {
+		t.Errorf("a directory was read as a ledger: %+v", l)
+	}
+}
+
 func TestUnderADirectory(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
