@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -606,7 +605,8 @@ func TestALedgerThatCannotBeOpenedIsNotATornOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := readLedgerAt(filepath.Join(blocker, "d"), "x.json", "r")
-	if !errors.Is(err, syscall.ENOTDIR) {
+	// ENOTDIR where the platform says so; a refusal of ours where it says "not found".
+	if err == nil || errors.Is(err, os.ErrNotExist) {
 		t.Errorf("err = %v", err)
 	}
 }

@@ -154,6 +154,37 @@ func TestABaseFileOutOfTheBuildThatTheHeadBuildsAndBreaksIsRefused(t *testing.T)
 	}
 }
 
+func TestUnderADirectory(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		path string
+		want bool
+	}{
+		"a directory":           {dir, true},
+		"a path yet to be made": {filepath.Join(dir, "a", "b"), true},
+		"a path under a file":   {filepath.Join(file, "a", "b"), false},
+	} {
+		if got := underADirectory(tc.path); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	old := statPath
+	t.Cleanup(func() { statPath = old })
+	statPath = func(string) (os.FileInfo, error) { return nil, errors.New("no stat") }
+	if underADirectory(filepath.Join(dir, "a")) {
+		t.Error("a root that cannot be read is a directory")
+	}
+	// A ledger "not found" under a place that is no directory is unread, not empty
+	// (what Windows says for a path under a file).
+	if _, err := readLedgerAt(filepath.Join(dir, "none"), "x.json", "r"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 // Which entries apply: the merge base is an ancestor of HEAD, and the branch is
 // this one, or the commit is in HEAD's history, or it is no object here.
 func TestWhichLedgerEntriesApply(t *testing.T) {

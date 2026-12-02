@@ -145,6 +145,11 @@ func readLedgerAt(dir, name, common string) (ledger, error) {
 		return l, merr
 	}
 	if errors.Is(err, fs.ErrNotExist) {
+		// ⛔ Some platforms (Windows) say "not found" for a path under a FILE: only a
+		// directory that is, or could be made, is a ledger not yet written.
+		if !underADirectory(dir) {
+			return l, fmt.Errorf("branch ledger %s: %s is under something that is not a directory", name, dir)
+		}
 		if merr == nil {
 			// ⛔ A ledger was written for this repository and is gone.
 			return l, fmt.Errorf("branch ledger %s is missing, yet %s says one was written: "+
@@ -167,6 +172,24 @@ func readLedgerAt(dir, name, common string) (ledger, error) {
 		return l, fmt.Errorf("branch ledger %s holds %s", name, got.Repo)
 	}
 	return got, nil
+}
+
+// statPath is os.Stat, replaceable by a test.
+var statPath = os.Stat
+
+// underADirectory says whether the nearest existing ancestor of dir (dir itself
+// included) is a directory.
+func underADirectory(dir string) bool {
+	for {
+		if st, err := statPath(dir); err == nil {
+			return st.IsDir()
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
+	}
 }
 
 // addToLedger files the refusals a sweep of branch asked about.
