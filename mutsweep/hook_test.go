@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +24,28 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv(recordsEnv, dir)
+	before := packageDirEntries()
 	code := m.Run()
 	os.RemoveAll(dir)
+	// ⛔ No test may leave a file in the package directory: a ledger or a marker
+	// written relative to the working directory landed there twice.
+	for name := range packageDirEntries() {
+		if !before[name] {
+			fmt.Fprintf(os.Stderr, "FAIL: a test left %q in the package directory\n", name)
+			os.RemoveAll(name)
+			code = 1
+		}
+	}
 	os.Exit(code)
+}
+
+func packageDirEntries() map[string]bool {
+	got := map[string]bool{}
+	es, _ := os.ReadDir(".")
+	for _, e := range es {
+		got[e.Name()] = true
+	}
+	return got
 }
 
 func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {

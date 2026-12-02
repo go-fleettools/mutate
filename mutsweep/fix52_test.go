@@ -160,8 +160,13 @@ func TestALedgerThatIsADirectoryCannotBeRead(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "x.json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := readLedgerAt(dir, "x.json", "r"); err == nil {
-		t.Errorf("a directory was read as a ledger: %+v", l)
+	l, err := readLedgerAt(dir, "x.json", "r")
+	if err == nil {
+		t.Fatalf("a directory was read as a ledger: %+v", l)
+	}
+	// The read's own error, not a parse of the empty bytes it left behind.
+	if strings.Contains(err.Error(), "branch ledger") {
+		t.Errorf("err = %v", err)
 	}
 }
 
@@ -185,7 +190,15 @@ func TestUnderADirectory(t *testing.T) {
 	}
 	old := statPath
 	t.Cleanup(func() { statPath = old })
-	statPath = func(string) (os.FileInfo, error) { return nil, errors.New("no stat") }
+	calls := 0
+	statPath = func(string) (os.FileInfo, error) {
+		// A walk that never reaches the root would loop for ever: after a bound
+		// it sees a directory, so the loop ends and the assertion below fails.
+		if calls++; calls > 1000 {
+			return old(dir)
+		}
+		return nil, errors.New("no stat")
+	}
 	if underADirectory(filepath.Join(dir, "a")) {
 		t.Error("a root that cannot be read is a directory")
 	}
