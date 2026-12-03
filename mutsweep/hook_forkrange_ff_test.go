@@ -52,6 +52,27 @@ func TestABranchWithNoMergeBaseIsJudgedAsTheFastForwardOfItsOwnRef(t *testing.T)
 	}
 }
 
+func TestAFastForwardBaseNeedsExactlyOneCleanDestination(t *testing.T) {
+	work := orphanPushed(t)
+	if got := fastForwardBase(work, []string{"origin/ob"}, ""); got == "" {
+		t.Fatal("one destination, a fast-forward: no base")
+	}
+	for name, tc := range map[string]struct {
+		dests []string
+		bad   string
+	}{
+		"none":      {nil, ""},
+		"two":       {[]string{"origin/ob", "origin/fresh"}, ""},
+		"misread":   {[]string{"origin/ob"}, "a reason"},
+		"no such":   {[]string{"origin/fresh"}, ""},
+		"misread 0": {nil, "a reason"},
+	} {
+		if got := fastForwardBase(work, tc.dests, tc.bad); got != "" {
+			t.Errorf("%s: base %q, want none", name, got)
+		}
+	}
+}
+
 func TestAFastForwardBaseIsRefusedWhenThePushIsNotOne(t *testing.T) {
 	work := orphanPushed(t)
 	if _, err := judge(work, "origin", "fresh"); err == nil || !strings.Contains(err.Error(), "origin/main") {

@@ -249,10 +249,8 @@ func fastForwardBase(root string, dests []string, bad string) string {
 	if bad != "" || len(dests) != 1 {
 		return ""
 	}
-	out, err := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
-	if err != nil {
-		return ""
-	}
+	// A ref that does not exist gives "", which is no ancestor of HEAD either.
+	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
 	tip := strings.TrimSpace(string(out))
 	if _, err := gitOut(root, "merge-base", "--is-ancestor", tip, "HEAD"); err != nil {
 		return ""
