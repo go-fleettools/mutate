@@ -24,27 +24,46 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv(recordsEnv, dir)
-	before := packageDirEntries()
+	// The tests' remotes are bare repositories in a temporary directory: an
+	// absolute path stands for a network URL here. A relative path, `.`, is
+	// still this disk (forkrange.go).
+	isNetworkURL = func(u string) bool { return realNetworkURL(u) || filepath.IsAbs(u) }
+	before := packageDirState()
 	code := m.Run()
 	os.RemoveAll(dir)
 	// ⛔ No test may leave a file in the package directory: a ledger or a marker
-	// written relative to the working directory landed there twice.
-	for name := range packageDirEntries() {
-		if !before[name] {
-			fmt.Fprintf(os.Stderr, "FAIL: a test left %q in the package directory\n", name)
-			os.RemoveAll(name)
+	// written relative to the working directory landed there twice. The walk is
+	// recursive and compares size and modification time, so a write inside
+	// testdata/ and a modified file are seen too.
+	after := packageDirState()
+	for name, st := range after {
+		if was, ok := before[name]; !ok || was != st {
+			fmt.Fprintf(os.Stderr, "FAIL: a test left or changed %q in the package directory\n", name)
+			code = 1
+		}
+	}
+	for name := range before {
+		if _, ok := after[name]; !ok {
+			fmt.Fprintf(os.Stderr, "FAIL: a test removed %q from the package directory\n", name)
 			code = 1
 		}
 	}
 	os.Exit(code)
 }
 
-func packageDirEntries() map[string]bool {
-	got := map[string]bool{}
-	es, _ := os.ReadDir(".")
-	for _, e := range es {
-		got[e.Name()] = true
-	}
+// packageDirState is every path under the working directory with the size and
+// modification time that identify its content.
+func packageDirState() map[string]string {
+	got := map[string]string{}
+	filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			got[p] = fmt.Sprintf("%v %d %d", d.IsDir(), info.Size(), info.ModTime().UnixNano())
+		}
+		return nil
+	})
 	return got
 }
 
@@ -58,18 +77,18 @@ func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {
 		cmd, cwd string
 		want     []push
 	}{
-		{"gitpush -u origin x", "/a", []push{{dir: "/a"}}},
-		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b")}}},
+		{"gitpush -u origin x", "/a", []push{{dir: "/a", args: "-u origin x"}}},
+		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b"), args: "origin x"}}},
 		{"cd sub && gitpush", "/a", []push{{dir: p("/a/sub")}}},
 		{"ls; cd /c; gitpush", "/a", []push{{dir: p("/c")}}},
-		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone")}}},
+		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone"), args: "-u origin x"}}},
 		{"cd /b && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true}}},
 		// Only =1 is the waiver: a variable that is merely PRESENT is not a decision.
 		{"MUTSWEEP_SKIP=0 gitpush", "/a", []push{{dir: "/a"}}},
 		{"GITSAFE_ALLOW_STALE_BASE=1 gitpush", "/a", []push{{dir: "/a"}}},
 		// #26: HEAD moved earlier in the same line. The first is the line that
 		// went through unjudged on go-tex/engine par-token-runaway.
-		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit"}}},
+		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit", args: "-u origin x"}}},
 		{"git -C /r -c core.x=y cherry-pick abc; gitpush", "/a", []push{{dir: "/a", moved: "git cherry-pick"}}},
 		{"cd /b && git switch -c y && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true, moved: "git switch"}}},
 		// After the push, or not moving HEAD, it is not counted.

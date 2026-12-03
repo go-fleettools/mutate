@@ -93,6 +93,9 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// args is what follows `gitpush`: remote and refspecs, which name the
+	// remote ref the push overwrites.
+	args string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -152,7 +155,7 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " ")})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -232,6 +235,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	notes     []string            // what range was judged, when it is not the wide one: said
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -247,12 +251,34 @@ func judgedFiles(list []byte) []string {
 }
 
 // judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+//
+// args are the words after `gitpush`: they say which remote ref the push
+// overwrites, and so which commits it adds (forkrange.go). With none, the
+// branch's own push ref is assumed.
+func judge(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
+	}
+	// base (the merge base with the remote's default branch) is the WIDE base.
+	// Only the mutation-coverage range narrows below it: a ref that holds the
+	// commits says they were fetched or pushed, not that the gate judged them, so
+	// a deleted refusal is always read against the wide base.
+	wide := base
+	dests, bad := destinations(v.root, strings.Join(args, " "))
+	rg := pushRange(v.root, dests, bad)
+	if rg.ok {
+		base = rg.base
+		// Said only when it CHANGES the verdict's scope: the hook runs before
+		// every push on the machine, and a line that says what the old rule
+		// would have said is noise on all of them.
+		if base != wide {
+			v.notes = append(v.notes, "range in "+v.root+": "+rg.why)
+		}
+	} else if rg.said != "" {
+		v.notes = append(v.notes, "range in "+v.root+": the old origin/* base is used, "+rg.said)
 	}
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
@@ -261,7 +287,7 @@ func judge(dir string) (verdictOf, error) {
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}
-	judgeRemoved(&v, base, false)
+	judgeRemoved(&v, wide, false)
 	return v, nil
 }
 
@@ -632,6 +658,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 			said = append(said, "NOT JUDGED "+u)
 		}
 		said = append(said, v.allowed...)
+		said = append(said, v.notes...)
 		removals = append(removals, v.removed...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
@@ -662,7 +689,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judge(ps.dir, ps.args)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue

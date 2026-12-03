@@ -1,0 +1,304 @@
+package main
+
+// What a push ADDS, as opposed to how far HEAD is from one named branch.
+//
+// The first version of the hook judged HEAD against the merge-base with
+// origin/HEAD, origin/main or origin/master. On a fork that is the fork's own
+// default branch, and a branch cut from the UPSTREAM project's development
+// branch is hundreds of commits away from it: every line upstream wrote was
+// demanded to be swept (usbarmory/tamago#157: three commits pushed, three
+// upstream files demanded).
+//
+// The range is now the commits a push would add -- those reachable from HEAD
+// that no remote-tracking ref of a NETWORK remote already holds -- and the base
+// is where they hang off the rest of the history:
+//
+//	git rev-list --boundary HEAD --not [--exclude=<remote>/<dest>] --remotes=<remote>...
+//
+// (git-rev-list(1): --not reverses what follows, --remotes=<name> pretends
+// every refs/remotes/<name>/ ref is on the command line, --exclude removes the
+// refs matching its glob from the NEXT --remotes, --boundary also prints, with
+// a leading `-`, the excluded commits the listed ones sit on). The base is the
+// boundary commit that no other boundary commit is an ancestor of
+// (git-merge-base(1) --independent): with a merge of main into the branch that
+// is main's tip, not the old fork point, so main's own lines are not asked for.
+//
+// The range NARROWS the verdict only when every step of this is certain.
+// Otherwise the old rule applies (the merge base with the remote's default branch, as before this range), said:
+//   - the destination is not "a configured network remote plus a branch" after
+//     the words of the command are read the way a shell would (a URL, a
+//     redirection, `-C`, `--repo`, `$var`, a quoted word that is not plain, a
+//     remote whose fetch refspec does not fill refs/remotes/<name>/*, `--all`,
+//     `--mirror`, a refspec that is not a branch, a detached HEAD);
+//   - HEAD's commits are ALL on another remote ref: that ref says they were
+//     fetched, not that anyone judged them, so it cannot excuse them;
+//   - the commits hang off several independent places of the remote history;
+//   - there is a root commit, or more commits than maxRangeCommits.
+//
+// A remote whose URL is a local path (`git remote add self .`) never vouches
+// for anything, and is never a destination that narrows: it is this disk.
+//
+// The destination is excluded because it is the ref this push overwrites: an
+// amended or force-replaced branch is judged from where it left its fork point,
+// not from the push before.
+//
+// ⚠ KNOWN LIMITS, accepted:
+//   - A merge of an UNFETCHED upstream still counts the lines it merged: those
+//     commits are on no remote ref this clone knows. Fetch first.
+//   - A remote-tracking ref is trusted: a stale or hand-made one under a network
+//     remote that holds HEAD's commits makes them "already pushed". The old rule
+//     had the same weakness (a forged refs/remotes/origin/main silenced it): it
+//     is a limit of reading refs, not of this range.
+//   - A branch stacked on a pushed branch is judged on its own commits only:
+//     the others were judged when they were pushed.
+//   - Whatever a refusal the commits DELETE needs is read on every path
+//     (judgeRemoved), against the old base.
+
+import (
+	"fmt"
+	"strings"
+)
+
+// maxRangeCommits bounds the listing: a history with more unpushed commits
+// than this is judged by the old rule, said, instead of read whole.
+var maxRangeCommits = 10000 // a variable so a test can lower it
+
+// isNetworkURL says whether a remote URL leaves this disk: https, http, ssh, git
+// or the scp form user@host:path. A path, `.` or file:// does not. It is a
+// variable so the tests, whose remotes are bare repositories in a temporary
+// directory, can call an absolute path a network remote.
+var isNetworkURL = realNetworkURL
+
+func realNetworkURL(u string) bool {
+	for _, p := range []string{"https://", "http://", "ssh://", "git://"} {
+		if strings.HasPrefix(u, p) {
+			return true
+		}
+	}
+	at, colon, slash := strings.Index(u, "@"), strings.Index(u, ":"), strings.Index(u, "/")
+	return at > 0 && colon > at+1 && (slash < 0 || slash > colon)
+}
+
+// remoteNetwork reads every `remote.<name>.url` in ONE call: configured remote
+// names, and whether all their URLs are network URLs.
+func remoteNetwork(root string) map[string]bool {
+	out, _ := gitOut(root, "config", "--get-regexp", `^remote\..*\.url$`) // no remote: exit 1, no output, an empty map
+	nets := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		key, url, ok := strings.Cut(l, " ")
+		if !ok {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
+		net, seen := nets[name]
+		nets[name] = (net || !seen) && isNetworkURL(strings.TrimSpace(url))
+	}
+	return nets
+}
+
+// pushWords reads the words of a gitpush command line the way a shell would,
+// as far as that is safe: redirections are dropped, a word wrapped in one pair
+// of quotes is unwrapped, and a word still holding anything a shell would
+// expand or interpret is a reason to stop, because its value is not its text.
+func pushWords(args string) (words []string, bad string) {
+	f := strings.Fields(args)
+	for i := 0; i < len(f); i++ {
+		w := f[i]
+		if op := strings.TrimLeft(w, "0123456789"); strings.HasPrefix(op, "<") || strings.HasPrefix(op, ">") {
+			if strings.Trim(op, "<>&|") == "" {
+				i++ // `> file`, `< file`: the next word is the target
+			}
+			continue
+		}
+		if len(w) >= 2 && (w[0] == '"' || w[0] == '\'') && w[len(w)-1] == w[0] {
+			w = w[1 : len(w)-1]
+		}
+		if strings.ContainsAny(w, "$`(){}<>&\\'\"*?[~!#;|") {
+			return nil, fmt.Sprintf("the word %s is not plain text, a shell may expand it", f[i])
+		}
+		words = append(words, w)
+	}
+	return words, ""
+}
+
+// destinations names the remote-tracking refs (without refs/remotes/) that a
+// push with these gitpush arguments would overwrite. When it cannot, it returns
+// no refs and the reason: judge then uses the old base and says why.
+func destinations(root, args string) (dests []string, bad string) {
+	f, bad := pushWords(args)
+	if bad != "" {
+		return nil, bad
+	}
+	var pos []string
+	for i := 0; i < len(f); i++ {
+		switch {
+		case f[i] == "--all" || f[i] == "--mirror":
+			return nil, "`" + f[i] + "` pushes more than one branch"
+		case f[i] == "-C" || f[i] == "-c" || f[i] == "--repo" || strings.HasPrefix(f[i], "--repo="):
+			return nil, "`" + f[i] + "` changes the repository or the remote this push goes to"
+		case f[i] == "-o" || f[i] == "--push-option" || f[i] == "--receive-pack" || f[i] == "--exec":
+			i++ // the option's value
+		case strings.HasPrefix(f[i], "-"):
+		default:
+			pos = append(pos, f[i])
+		}
+	}
+	branch := ""
+	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		branch = strings.TrimSpace(string(out))
+	}
+	remote := ""
+	if len(pos) > 0 {
+		remote, pos = pos[0], pos[1:]
+	}
+	if remote == "" {
+		remote = pushRemote(root, branch)
+	}
+	net, configured := remoteNetwork(root)[remote]
+	switch {
+	case !configured || !isBranchName(root, remote):
+		return nil, fmt.Sprintf("%q is not a configured remote name", remote)
+	case !net:
+		return nil, fmt.Sprintf("remote %q is not at a network URL, so it cannot vouch for anything", remote)
+	case !fetchesIntoTracking(root, remote):
+		return nil, fmt.Sprintf("remote %q does not fetch into refs/remotes/%s/*", remote, remote)
+	}
+	for _, spec := range pos {
+		spec = strings.TrimPrefix(spec, "+")
+		_, dst, hasDst := strings.Cut(spec, ":")
+		if !hasDst {
+			dst = spec
+		}
+		if dst == "HEAD" && branch != "" {
+			dst = branch
+		}
+		dst = strings.TrimPrefix(dst, "refs/heads/")
+		if !isBranchName(root, dst) || dst == "HEAD" {
+			return nil, fmt.Sprintf("refspec %q does not name a branch", spec)
+		}
+		dests = append(dests, remote+"/"+dst)
+	}
+	switch {
+	case len(dests) > 0:
+		return dests, ""
+	case branch == "":
+		return nil, "HEAD is detached and no refspec names the destination"
+	}
+	if t, err := gitOut(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{push}"); err == nil {
+		if r := strings.TrimSpace(string(t)); strings.HasPrefix(r, remote+"/") {
+			return []string{r}, ""
+		}
+	}
+	return []string{remote + "/" + branch}, ""
+}
+
+// fetchesIntoTracking reports whether remote's fetch refspec is the usual
+// refs/heads/* -> refs/remotes/<remote>/*, which is what makes
+// <remote>/<branch> the ref a push to <branch> overwrites.
+func fetchesIntoTracking(root, remote string) bool {
+	out, _ := gitOut(root, "config", "--get-all", "remote."+remote+".fetch") // none: no output, false
+	want := "refs/heads/*:refs/remotes/" + remote + "/*"
+	for _, l := range strings.Fields(string(out)) {
+		if strings.TrimPrefix(l, "+") == want {
+			return true
+		}
+	}
+	return false
+}
+
+// isBranchName reports whether name is a branch name git accepts. "@" alone, a
+// reflog-style "@{" and a heads/, tags/ or remotes/ prefix are refused: they
+// name something else.
+func isBranchName(root, name string) bool {
+	if name == "@" || strings.Contains(name, "@{") || strings.HasPrefix(name, "refs/") {
+		return false
+	}
+	for _, p := range []string{"heads/", "tags/", "remotes/"} {
+		if strings.HasPrefix(name, p) {
+			return false
+		}
+	}
+	_, err := gitOut(root, "check-ref-format", "refs/heads/"+name)
+	return err == nil
+}
+
+// pushRemote is the remote a bare `gitpush` sends branch to.
+func pushRemote(root, branch string) string {
+	keys := []string{"remote.pushDefault"}
+	if branch != "" {
+		keys = []string{"branch." + branch + ".pushRemote", "remote.pushDefault", "branch." + branch + ".remote"}
+	}
+	for _, k := range keys {
+		if out, err := gitOut(root, "config", "--get", k); err == nil {
+			if r := strings.TrimSpace(string(out)); r != "" {
+				return r
+			}
+		}
+	}
+	return "origin"
+}
+
+// rangeOf is what pushRange concluded.
+type rangeOf struct {
+	base string // the commit the push is judged against
+	why  string // said when base differs from the old one
+	ok   bool   // false: use the old base
+	said string // why the old base is used, when the user must be told
+}
+
+// pushRange takes the range described at the top of this file. Cases where it
+// cannot (a root commit, an unborn HEAD) fall back in silence, as before; the
+// others say why.
+func pushRange(root string, dests []string, bad string) rangeOf {
+	if bad != "" {
+		return rangeOf{said: bad}
+	}
+	args := []string{"rev-list", "--boundary", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}
+	nets := 0
+	for name, net := range remoteNetwork(root) {
+		if !net || !isBranchName(root, name) { // a name that is also a glob would widen the match
+			continue
+		}
+		nets++
+		for _, d := range dests {
+			args = append(args, "--exclude="+d) // git refuses * ? [ and \ in a ref name: d is its own glob
+		}
+		args = append(args, "--remotes="+name)
+	}
+	if nets == 0 {
+		return rangeOf{said: "no remote is at a network URL to tell what was already pushed"}
+	}
+	out, err := gitOut(root, args...)
+	if err != nil {
+		return rangeOf{}
+	}
+	var commits int
+	var boundary []string
+	for _, l := range strings.Fields(string(out)) {
+		if strings.HasPrefix(l, "-") {
+			boundary = append(boundary, l[1:])
+		} else {
+			commits++
+		}
+	}
+	switch {
+	case commits == 0:
+		return rangeOf{said: "every commit of HEAD is on a remote ref other than " + strings.Join(dests, ", ") + ", which says it was fetched, not that it was judged"}
+	case commits >= maxRangeCommits:
+		return rangeOf{said: fmt.Sprintf("%d or more commits are not on any remote ref", maxRangeCommits)}
+	case len(boundary) == 0:
+		return rangeOf{} // a root commit: nothing to hang the range on
+	}
+	// An error leaves tops empty: no one base, the same answer as several.
+	tops, _ := gitOut(root, append([]string{"merge-base", "--independent"}, boundary...)...)
+	if t := strings.Fields(string(tops)); len(t) != 1 {
+		return rangeOf{said: fmt.Sprintf("the %d commit(s) hang off %d unrelated points of the remote history", commits, len(t))}
+	}
+	base := strings.TrimSpace(string(tops))
+	short := base
+	if len(short) > 10 {
+		short = short[:10]
+	}
+	return rangeOf{ok: true, base: base, why: fmt.Sprintf("judging the %d commit(s) of HEAD that no remote ref other than %s holds, against %s",
+		commits, strings.Join(dests, ", "), short)}
+}
