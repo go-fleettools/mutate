@@ -259,15 +259,25 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
+	dests, bad := destinations(root, strings.Join(args, " "))
 	if err != nil {
-		return v, err
+		// No merge base with the default branch: a fast-forward of the branch's own
+		// remote ref is a base the gate can judge from, and is the wide base too.
+		ff := ""
+		if root != "" {
+			ff = fastForwardBase(root, dests, bad)
+		}
+		if ff == "" {
+			return v, err
+		}
+		base = ff
+		v.notes = append(v.notes, "range in "+root+": no merge base with the default branch, judging the fast-forward of "+dests[0]+" ("+ff[:10]+")")
 	}
 	// base (the merge base with the remote's default branch) is the WIDE base.
 	// Only the mutation-coverage range narrows below it: a ref that holds the
 	// commits says they were fetched or pushed, not that the gate judged them, so
 	// a deleted refusal is always read against the wide base.
 	wide := base
-	dests, bad := destinations(v.root, strings.Join(args, " "))
 	rg := pushRange(v.root, dests, bad)
 	if rg.ok {
 		base = rg.base

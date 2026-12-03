@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 	// The tests' remotes are bare repositories in a temporary directory: an
 	// absolute path stands for a network URL here. A relative path, `.`, is
 	// still this disk (forkrange.go).
-	isNetworkURL = func(u string) bool { return realNetworkURL(u) || filepath.IsAbs(u) }
+	isNetworkURL = func(u string) bool { return realNetworkURL(u) || filepath.IsAbs(u) || strings.HasPrefix(u, "/") }
 	before := packageDirState()
 	code := m.Run()
 	os.RemoveAll(dir)

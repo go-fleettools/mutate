@@ -238,6 +238,28 @@ func pushRemote(root, branch string) string {
 	return "origin"
 }
 
+// fastForwardBase is the base of a branch whose history shares NO merge base with
+// the remote's default branch (a fork whose branches descend from an upstream
+// tag): the commit the pushed branch's own remote-tracking ref holds, when that
+// ref exists and is an ancestor of HEAD, that is, when the push is a
+// fast-forward and the commits it adds are exactly those after it. "" for a
+// branch that is new on the remote or a push that is not a fast-forward: the
+// refusal for a missing base then stands.
+func fastForwardBase(root string, dests []string, bad string) string {
+	if bad != "" || len(dests) != 1 {
+		return ""
+	}
+	out, err := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	tip := strings.TrimSpace(string(out))
+	if _, err := gitOut(root, "merge-base", "--is-ancestor", tip, "HEAD"); err != nil {
+		return ""
+	}
+	return tip
+}
+
 // rangeOf is what pushRange concluded.
 type rangeOf struct {
 	base string // the commit the push is judged against
