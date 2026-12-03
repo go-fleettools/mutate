@@ -89,7 +89,10 @@ jobs:
       - name: govulncheck, judged by vulngate
         run: |
           set -eu
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          # govulncheck is a tool of the side module tools/govulncheck (v1.10.0;
+          # v1.1.4 crashes under Go 1.27).
+          BIN="$(go env GOPATH)/bin"
+          GOBIN="$BIN" go -C tools/govulncheck install tool
           # ⛔ The pin is bumped for the NOTE, not for the judgment. Measured
           # 2026-10-18: cmd/vulngate and internal/fleet are byte-identical
           # between v0.18.1 and v0.20.1 -- built with -buildvcs=false the two
@@ -99,11 +102,10 @@ jobs:
           # what this pass reports" on every run, which is true about the count
           # and false about the consequence. A warning that cannot matter is the
           # one that teaches people to read past the warnings that can.
-          go install github.com/go-fleettools/fleettools/cmd/vulngate@v0.72.0
-          BIN="$(go env GOPATH)/bin"
+          # vulngate is a tool of the side module tools/vulngate (pinned there).
           "$BIN/govulncheck" -format json ./... > /tmp/vuln.json || true
           test -s /tmp/vuln.json || { echo "::error::govulncheck wrote nothing at all"; exit 1; }
-          "$BIN/vulngate" -go "$(go env GOVERSION)" /tmp/vuln.json
+          go tool -modfile=tools/vulngate/go.mod vulngate -go "$(go env GOVERSION)" /tmp/vuln.json
 
   # ⛔ 100 % OF THE STATEMENTS mutsweep and the in-module packages it imports
   # (internal/atomicwrite). ONE `go test` invocation over both packages, so
@@ -122,9 +124,10 @@ jobs:
       - name: coverage
         run: |
           set -eu
-          go install github.com/go-fleettools/fleettools/cmd/covblocks@v0.161.0
           go test -count=1 -coverpkg=./mutsweep,./internal/atomicwrite -coverprofile=cover.out ./mutsweep ./internal/atomicwrite
-          "$(go env GOPATH)/bin/covblocks" --max 0 cover.out
+          # covblocks is a tool of the side module tools/covblocks (pinned
+          # there): go run pkg@version hits sum.golang.org for the LATEST tag.
+          go tool -modfile=tools/covblocks/go.mod covblocks --max 0 cover.out
 
   # The tool's whole claim is that it can tell a caught mutation from a
   # surviving one. Asserting that against ITSELF, end to end through the

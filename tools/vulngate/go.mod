@@ -1,0 +1,15 @@
+module github.com/go-fleettools/mutate/tools/vulngate
+
+// Side module pinning a fleet tool for "go tool vulngate": "go run pkg@version"
+// asks sum.golang.org about the LATEST release and broke on every new tag.
+go 1.27.4
+
+tool github.com/go-fleettools/fleettools/cmd/vulngate
+
+require (
+	github.com/go-fleettools/fleettools v0.72.0 // indirect
+	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+	github.com/spf13/cobra v1.10.2 // indirect
+	github.com/spf13/pflag v1.0.10 // indirect
+	golang.org/x/mod v0.42.0 // indirect
+)
