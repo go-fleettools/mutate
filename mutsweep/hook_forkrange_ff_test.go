@@ -106,6 +106,7 @@ func TestAFastForwardBaseNeedsExactlyOneCleanDestination(t *testing.T) {
 	}{
 		"none":      {nil, ""},
 		"two":       {[]string{"origin/ob", "origin/fresh"}, ""},
+		"two, last": {[]string{"origin/fresh", "origin/ob"}, ""},
 		"misread":   {[]string{"origin/ob"}, "a reason"},
 		"no such":   {[]string{"origin/fresh"}, ""},
 		"misread 0": {nil, "a reason"},
