@@ -5,9 +5,19 @@ package main
 // Its own remote-tracking ref is one when the push is a fast-forward.
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// addUpstream adds a second network remote, "upstream", where a fork's upstream
+// tag lives: the only kind of remote that may vouch for a fork point.
+func addUpstream(t *testing.T, work string) {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "upstream.git")
+	gitIn(t, filepath.Dir(bare), "init", "--bare", "-b", "main", bare)
+	gitIn(t, work, "remote", "add", "upstream", bare)
+}
 
 // orphanPushed leaves work on an orphan branch "ob" (no common ancestor with
 // main), pushed to origin, with one more commit on top adding h.go.
@@ -22,7 +32,8 @@ func orphanPushed(t *testing.T) string {
 	gitIn(t, work, "add", ".")
 	gitIn(t, work, "commit", "-m", "the upstream tag")
 	gitIn(t, work, "push", "origin", "ob")
-	gitIn(t, work, "push", "origin", "ob:upstreamtag") // the tag commit is on another ref: the fork point
+	addUpstream(t, work)
+	gitIn(t, work, "push", "upstream", "ob:upstreamtag") // the tag commit is on ANOTHER remote: the fork point
 	writeIn(t, work, "h.go", strings.Replace(upstreamGuard, "Upstream", "Mine", 1))
 	gitIn(t, work, "add", ".")
 	gitIn(t, work, "commit", "-m", "mine")
@@ -57,7 +68,8 @@ func TestAWaivedNoBasePushDoesNotHideItsDeletionFromTheNextOne(t *testing.T) {
 	writeIn(t, work, "g.go", guarded)
 	gitIn(t, work, "add", ".")
 	gitIn(t, work, "commit", "-m", "the upstream tag")
-	gitIn(t, work, "push", "origin", "ob:upstreamtag")
+	addUpstream(t, work)
+	gitIn(t, work, "push", "upstream", "ob:upstreamtag")
 	writeIn(t, work, "g.go", unguarded)
 	gitIn(t, work, "commit", "-am", "drop the guard")
 	gitIn(t, work, "push", "origin", "ob") // the waived push
@@ -71,12 +83,41 @@ func TestAWaivedNoBasePushDoesNotHideItsDeletionFromTheNextOne(t *testing.T) {
 	if got := strings.Join(removedOf(v), "|"); got != "g.go:Total  if len(xs) == 0" {
 		t.Errorf("removed = %q: the waived push hid the deletion", got)
 	}
-	// Without a fork point (the tag commit is on no other ref) there is nothing to
-	// read the removals from: the refusal stands.
-	gitIn(t, work, "push", "origin", "--delete", "upstreamtag")
-	gitIn(t, work, "fetch", "--prune", "origin")
-	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "origin/main") {
-		t.Errorf("no fork point: err = %v, want the missing-base refusal", err)
+	// A throwaway branch of the DESTINATION remote holding the deletion does not
+	// vouch for it, whatever it holds.
+	gitIn(t, work, "push", "origin", "HEAD~1:refs/heads/throwaway")
+	if v, err := judge(work, "origin", "ob"); err != nil || len(removedOf(v)) != 1 {
+		t.Errorf("a throwaway of the destination hid the deletion: removed %v, err %v", removedOf(v), err)
+	}
+	// Without a fork point on ANOTHER remote there is nothing to read the removals
+	// from: the refusal stands, in one line that says so, and the destination's
+	// own refs are never the fallback.
+	gitIn(t, work, "push", "upstream", "--delete", "upstreamtag")
+	gitIn(t, work, "fetch", "--prune", "upstream")
+	gitIn(t, work, "push", "origin", "HEAD~1:refs/heads/upstreamtag")
+	_, err = judge(work, "origin", "ob")
+	if err == nil || !strings.Contains(err.Error(), "origin/main") || !strings.Contains(err.Error(), `no remote other than "origin"`) {
+		t.Errorf("no fork point: err = %v, want the missing-base refusal naming the remote", err)
+	}
+}
+
+func TestOnlyTheDestinationsOwnRemoteIsNeverAForkPoint(t *testing.T) {
+	work := orphanPushed(t)
+	if fp := forkPoint(work, "origin"); !fp.ok {
+		t.Errorf("the other remote holds the tag commit: %+v", fp)
+	}
+	if fp := forkPoint(work, "upstream"); !fp.ok {
+		t.Errorf("seen from upstream, origin is the other remote and holds the tag commit: %+v", fp)
+	}
+	if fp := forkPoint(work, "nobody"); !fp.ok {
+		t.Errorf("a name that is no remote skips nothing: %+v", fp)
+	}
+	if got := destRemote(work, "-u upstream ob"); got != "upstream" {
+		t.Errorf("destRemote = %q", got)
+	}
+	gitIn(t, work, "config", "branch.ob.pushRemote", "upstream")
+	if got := destRemote(work, ""); got != "upstream" {
+		t.Errorf("bare push: destRemote = %q", got)
 	}
 }
 
@@ -135,5 +176,56 @@ func TestAFastForwardBaseIsRefusedWhenThePushIsNotOne(t *testing.T) {
 	}
 	if got := fastForwardBase(work, []string{"origin/ob"}, "", "origin +ob"); got != "" {
 		t.Errorf("origin/ob is no ancestor of the rewritten branch, base %q", got)
+	}
+}
+
+// git reads any unambiguous abbreviation of a long option and bundles short ones,
+// so the options are read from an allow-list of exact spellings, not refused by a
+// list of them.
+func TestOnlyKnownSpellingsOfAnOptionAreRead(t *testing.T) {
+	work := orphanPushed(t)
+	for _, line := range []string{
+		"origin --al", "origin --branche", "origin --mirro", "origin -fo -o evil:ob",
+		"origin --push-opt -o evil:ob", "origin ob --tags", "origin --tag", "origin --delete",
+		"origin -d", "origin --receive-pack=x", "origin --exec=x", "origin --force-with-leas",
+	} {
+		args := strings.Fields(line)
+		if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "origin/main") {
+			t.Errorf("%q: err = %v, want the missing-base refusal", line, err)
+		}
+	}
+	for _, line := range []string{
+		"-f origin ob", "--force-with-lease=ob:abc origin ob", "-u -q -v origin ob", "-n origin ob",
+		"--no-verify --follow-tags --atomic origin ob", "-o evil:ob origin ob", "--push-option=x origin ob",
+		"--force-with-lease --force-if-includes origin ob",
+	} {
+		if _, err := judge(work, strings.Fields(line)...); err != nil {
+			t.Errorf("%q: %v, a known flag", line, err)
+		}
+	}
+}
+
+// A push refspec in the configuration decides what `gitpush origin` sends.
+func TestAConfiguredPushRefspecIsNotAPushOfHead(t *testing.T) {
+	for _, set := range [][]string{
+		{"remote.origin.push", "refs/heads/evil:refs/heads/ob"},
+		{"remote.origin.mirror", "true"},
+		{"push.default", "matching"},
+	} {
+		work := orphanPushed(t)
+		gitIn(t, work, "config", set[0], set[1])
+		for _, args := range [][]string{{"origin"}, {}} {
+			if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "origin/main") {
+				t.Errorf("%v with %v: err = %v, want the missing-base refusal", args, set, err)
+			}
+		}
+		if _, err := judge(work, "origin", "ob"); err != nil && set[0] != "remote.origin.mirror" {
+			t.Errorf("a refspec on the line wins over %v: %v", set, err)
+		}
+	}
+	work := orphanPushed(t)
+	gitIn(t, work, "config", "push.default", "simple")
+	if _, err := judge(work, "origin"); err != nil {
+		t.Errorf("push.default simple sends HEAD: %v", err)
 	}
 }

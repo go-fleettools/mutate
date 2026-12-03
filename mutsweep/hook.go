@@ -281,13 +281,16 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	wide := base
 	rg := pushRange(v.root, dests, bad)
 	if noBase != nil {
-		// The own ref already holds whatever an earlier waived push sent, so
-		// removals are read from the true fork point (the range's base), never
-		// from that ref. With no fork point there is nothing to read them from.
-		if !rg.ok {
-			return v, noBase
+		// The destination remote already holds whatever an earlier waived push, or a
+		// throwaway branch, sent: removals are read from a fork point that ONLY
+		// ANOTHER remote vouches for, never from the destination's refs. With none
+		// there is nothing to read them from, and the refusal stands.
+		remote := destRemote(v.root, strings.Join(args, " "))
+		fp := forkPoint(v.root, remote)
+		if !fp.ok {
+			return v, fmt.Errorf("%w (and no remote other than %q holds the fork point, so removals cannot be read)", noBase, remote)
 		}
-		wide = rg.base
+		wide = fp.base
 	} else if rg.ok {
 		base = rg.base
 		// Said only when it CHANGES the verdict's scope: the hook runs before

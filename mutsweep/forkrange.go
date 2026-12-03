@@ -58,8 +58,12 @@ package main
 //   - With no merge base with the default branch, the branch's own remote-tracking
 //     ref is the coverage base when the push is a fast-forward of HEAD (one
 //     destination, a source that is HEAD or the current branch), and removals
-//     are read from the range's fork point; without one the refusal stands. A
-//     forged own tracking ref is trusted, as a forged origin/main is.
+//     are read from a fork point that only ANOTHER network remote vouches for
+//     (no ref of the destination's remote does, or a throwaway branch there
+//     would hide a deletion); without one the refusal stands. A forged own
+//     tracking ref is trusted, as a forged origin/main is.
+//   - On the normal path (a merge base exists) the refspec source is not read:
+//     `gitpush origin feature` from main is judged on HEAD (pre-existing).
 //   - A remote named like another's prefix and sub-path (origin/self at a local
 //     URL) matches --remotes=origin: forgery class, not closed.
 
@@ -130,6 +134,21 @@ func pushWords(args string) (words []string, bad string) {
 	return words, ""
 }
 
+// safeFlags are the exact option spellings that change neither what is pushed
+// nor where, and take no value.
+var safeFlags = map[string]bool{
+	"-f": true, "--force": true, "-u": true, "--set-upstream": true,
+	"-q": true, "--quiet": true, "-v": true, "--verbose": true,
+	"--no-verify": true, "--follow-tags": true, "--atomic": true,
+	"-n": true, "--dry-run": true, "--force-with-lease": true,
+	"--force-if-includes": true, "--no-thin": true, "--thin": true,
+	"--progress": true, "--porcelain": true,
+}
+
+func safeFlag(w string) bool {
+	return safeFlags[w] || strings.HasPrefix(w, "--force-with-lease=") || strings.HasPrefix(w, "--push-option=")
+}
+
 // pushPositionals are the words of a gitpush command line that are not options:
 // the remote, then the refspecs. A reason instead when the line cannot be read
 // or pushes more than one branch.
@@ -144,9 +163,15 @@ func pushPositionals(args string) (pos []string, bad string) {
 			return nil, "`" + f[i] + "` pushes more than one branch"
 		case f[i] == "-C" || f[i] == "-c" || f[i] == "--repo" || strings.HasPrefix(f[i], "--repo="):
 			return nil, "`" + f[i] + "` changes the repository or the remote this push goes to"
-		case f[i] == "-o" || f[i] == "--push-option" || f[i] == "--receive-pack" || f[i] == "--exec":
+		case f[i] == "-o" || f[i] == "--push-option":
 			i++ // the option's value
 		case strings.HasPrefix(f[i], "-"):
+			// git accepts any unambiguous abbreviation of a long option and bundles
+			// short ones (`-fo -o x`), so no list of spellings to refuse can be
+			// complete: only these exact, known-harmless spellings are read.
+			if !safeFlag(f[i]) {
+				return nil, "`" + f[i] + "` is not an option this gate knows to leave the refspecs alone (git reads abbreviations and bundles)"
+			}
 		default:
 			pos = append(pos, f[i])
 		}
@@ -176,7 +201,24 @@ func sendsHead(root, args string) bool {
 			return false
 		}
 	}
+	if len(pos) <= 1 && pushConfigured(root, destRemote(root, args)) {
+		return false // no refspec on the line, but the configuration names some
+	}
 	return true
+}
+
+// pushConfigured reports whether the configuration, not the command line, says
+// what a push to remote sends: remote.<name>.push, remote.<name>.mirror or
+// push.default=matching.
+func pushConfigured(root, remote string) bool {
+	if out, err := gitOut(root, "config", "--get-all", "remote."+remote+".push"); err == nil && strings.TrimSpace(string(out)) != "" {
+		return true
+	}
+	if out, err := gitOut(root, "config", "--bool", "--get", "remote."+remote+".mirror"); err == nil && strings.TrimSpace(string(out)) == "true" {
+		return true
+	}
+	out, err := gitOut(root, "config", "--get", "push.default")
+	return err == nil && strings.TrimSpace(string(out)) == "matching"
 }
 
 // destinations names the remote-tracking refs (without refs/remotes/) that a
@@ -295,11 +337,7 @@ func fastForwardBase(root string, dests []string, bad, args string) string {
 	}
 	// Only the one destination is looked at; a ref that does not exist gives "",
 	// which is no ancestor of HEAD either.
-	ref := ""
-	for _, d := range dests {
-		ref = d
-	}
-	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+ref+"^{commit}")
+	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
 	tip := strings.TrimSpace(string(out))
 	if _, err := gitOut(root, "merge-base", "--is-ancestor", tip, "HEAD"); err != nil {
 		return ""
@@ -319,13 +357,37 @@ type rangeOf struct {
 // cannot (a root commit, an unborn HEAD) fall back in silence, as before; the
 // others say why.
 func pushRange(root string, dests []string, bad string) rangeOf {
+	return rangeSkipping(root, dests, bad, "")
+}
+
+// forkPoint is the range of a branch with no merge base with the default branch,
+// read for its REMOVALS: no ref of the remote the push goes to may vouch for it
+// (a throwaway branch of that remote holding a deletion would hide it), only the
+// other network remotes do. With none, it is not ok and the refusal stands.
+func forkPoint(root, remote string) rangeOf {
+	return rangeSkipping(root, nil, "", remote)
+}
+
+// destRemote is the remote the gitpush arguments send to.
+func destRemote(root, args string) string {
+	if pos, _ := pushPositionals(args); len(pos) > 0 {
+		return pos[0]
+	}
+	branch := ""
+	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		branch = strings.TrimSpace(string(out))
+	}
+	return pushRemote(root, branch)
+}
+
+func rangeSkipping(root string, dests []string, bad, skip string) rangeOf {
 	if bad != "" {
 		return rangeOf{said: bad}
 	}
 	args := []string{"rev-list", "--boundary", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}
 	nets := 0
 	for name, net := range remoteNetwork(root) {
-		if !net || !isBranchName(root, name) { // a name that is also a glob would widen the match
+		if !net || name == skip || !isBranchName(root, name) { // a name that is also a glob would widen the match
 			continue
 		}
 		nets++
