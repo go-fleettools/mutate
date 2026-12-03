@@ -229,7 +229,9 @@ type verdictOf struct {
 	generated []string            // generated code: skipped, said
 	removed   []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
 	allowed   []string            // removals a Refusal-Removed trailer answers, with the reason: said
-	notes     []string            // refusals that left with a deleted function: said
+	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
+	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
+	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -247,20 +249,10 @@ func judgedFiles(list []byte) []string {
 // judge reads what a push from dir would send and decides each file.
 func judge(dir string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	root, base, err := baseOf(dir)
+	v.root = root
 	if err != nil {
 		return v, err
-	}
-	v.root = strings.TrimSpace(string(top))
-	base := ""
-	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
-		if out, err := gitOut(v.root, "merge-base", "HEAD", ref); err == nil {
-			base = strings.TrimSpace(string(out))
-			break
-		}
-	}
-	if base == "" {
-		return v, fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", v.root)
 	}
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
@@ -269,7 +261,39 @@ func judge(dir string) (verdictOf, error) {
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}
-	judgeRemoved(&v, base)
+	judgeRemoved(&v, base, false)
+	return v, nil
+}
+
+// baseOf is the repository's root and the merge base of HEAD with the remote's
+// default branch.
+func baseOf(dir string) (root, base string, err error) {
+	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", err
+	}
+	root = strings.TrimSpace(string(top))
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if out, err := gitOut(root, "merge-base", "HEAD", ref); err == nil {
+			return root, strings.TrimSpace(string(out)), nil
+		}
+	}
+	return root, "", fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", root)
+}
+
+// judgeRemovals is the removal check alone, for a push that comes after a commit
+// of the same command: the commit it sends does not exist yet, so the HEAD side is
+// the working tree (what `git commit -a` would take). The trailers are the ones of
+// base..HEAD, so a trailer written by that same command's commit is not seen: the
+// remedy is to commit first and push as a command of its own.
+func judgeRemovals(dir string) (verdictOf, error) {
+	v := verdictOf{}
+	root, base, err := baseOf(dir)
+	v.root = root
+	if err != nil {
+		return v, err
+	}
+	judgeRemoved(&v, base, true)
 	return v, nil
 }
 
@@ -504,7 +528,7 @@ func refuseUncovered(stderr io.Writer, refusal []string) {
 // way through (a trailer with a reason, public in history) and no other: there is
 // no variable for this, and the waiver above does not reach it.
 func refuseRemovals(stderr io.Writer, removals []removal) {
-	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base has.")
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base, or a sweep of this branch, has.")
 	fmt.Fprintln(stderr)
 	asked := map[string]bool{}
 	var keys []string
@@ -530,6 +554,51 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "There is no variable that skips this.")
 }
 
+// refuseUnreadable prints the refusal for a package the removal check cannot read:
+// a file the build includes does not parse, so what the push deletes cannot be
+// told. It is not waivable -- a file that does not parse is the way to switch the
+// check off.
+func refuseUnreadable(stderr io.Writer, broken []string) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — a Go file the build includes does not parse,")
+	fmt.Fprintln(stderr, "so the refusals it deletes cannot be compared with the base.")
+	fmt.Fprintln(stderr)
+	for _, b := range broken {
+		fmt.Fprintln(stderr, "  unreadable  "+b)
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Fix the syntax error (a file the build does NOT include is not read). There is no")
+	fmt.Fprintln(stderr, "variable that skips this.")
+}
+
+// refuseFailed prints the refusal for a push whose base git could not be asked
+// about: what it deletes is unknown, and unknown is not a pass.
+func refuseFailed(stderr io.Writer, failed []string) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — git could not be read, so the refusals it")
+	fmt.Fprintln(stderr, "deletes cannot be compared with the base (NOT JUDGED is not a pass).")
+	fmt.Fprintln(stderr)
+	for _, f := range failed {
+		fmt.Fprintln(stderr, "  git said  "+f)
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Fix what git reports. To push anyway, knowing nothing was compared:")
+	fmt.Fprintln(stderr, "  "+skipEnv+"=1 gitpush ...   (it is shown to the user)")
+}
+
+// refuseUnreadState prints the refusal for a branch ledger that cannot be read:
+// what this branch's sweeps asked about is unknown, so a guard deleted since
+// cannot be told. UNREAD is not a pass.
+func refuseUnreadState(stderr io.Writer, unread []string) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — the ledger of the refusals this branch has swept")
+	fmt.Fprintln(stderr, "is UNREAD, so a guard deleted since its sweep cannot be told from one never written.")
+	fmt.Fprintln(stderr)
+	for _, u := range unread {
+		fmt.Fprintln(stderr, "  unread  "+u)
+	}
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Repair or remove the file named above (it lives under the user config directory,")
+	fmt.Fprintln(stderr, "mutsweep/records/branches) and sweep the branch again. There is no variable that skips this.")
+}
+
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
@@ -546,8 +615,39 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
+	var broken, unread, failed []string
+	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
+	// and a package that cannot be read are answered by a trailer or a fix, never
+	// by the variable, so they are read BEFORE it, on every path. What git could
+	// not be asked is refused too, and only the explicit waiver passes it, said.
+	absorb := func(v verdictOf, skip bool) {
+		if skip {
+			for _, f := range v.failed {
+				said = append(said, "NOT JUDGED, WAIVED by "+skipEnv+"=1: "+f)
+			}
+		} else {
+			failed = append(failed, v.failed...)
+		}
+		for _, u := range v.unjudged {
+			said = append(said, "NOT JUDGED "+u)
+		}
+		said = append(said, v.allowed...)
+		removals = append(removals, v.removed...)
+		broken = append(broken, v.broken...)
+		unread = append(unread, v.unread...)
+	}
+	// ⛔ A push the gate cannot even find a base for (no origin ref, a remote not
+	// named origin) is judged by nothing: refused like any git failure.
+	unjudgeable := func(ps push, err error) {
+		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
+	}
 	for _, ps := range pushes {
 		if ps.moved != "" {
+			if v, err := judgeRemovals(ps.dir); err != nil {
+				unjudgeable(ps, err)
+			} else {
+				absorb(v, ps.skip)
+			}
 			// Refused, not allowed: this is not a surface the hook cannot read but
 			// one it would read WRONG — the HEAD it sees is not the one pushed —
 			// and the remedy is free and certain.
@@ -564,20 +664,14 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		v, err := judge(ps.dir)
 		if err != nil {
-			said = append(said, "NOT JUDGED in "+ps.dir+": "+err.Error())
+			unjudgeable(ps, err)
 			continue
-		}
-		for _, u := range v.unjudged {
-			said = append(said, "NOT JUDGED "+u)
 		}
 		for _, g := range v.generated {
 			said = append(said, "skipped (generated): "+g)
 		}
-		said = append(said, v.notes...)
-		said = append(said, v.allowed...)
-		// ⛔ A deleted refusal is answered by a trailer in a commit, never by the
-		// waiver: ps.skip is not read for it, on purpose.
-		removals = append(removals, v.removed...)
+		// ⛔ ps.skip is not read for these, on purpose.
+		absorb(v, ps.skip)
 		if len(v.refused) == 0 {
 			continue
 		}
@@ -605,9 +699,18 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 {
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
+		}
+		if len(failed) > 0 {
+			refuseFailed(stderr, failed)
+		}
+		if len(unread) > 0 {
+			refuseUnreadState(stderr, unread)
+		}
+		if len(broken) > 0 {
+			refuseUnreadable(stderr, broken)
 		}
 		if len(refusal) > 0 {
 			refuseUncovered(stderr, refusal)

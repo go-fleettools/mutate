@@ -159,11 +159,16 @@ func storeRecord(r record) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
+		return err
+	}
+	return writeAtomic(dir, r.SHA256+".json", b)
+}
+
+// writeAtomic files b as dir/name through a temporary file and a rename.
+func writeAtomic(dir, name string, b []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	tmp, err := createRecordTemp(dir, ".record-*")
@@ -179,7 +184,7 @@ func storeRecord(r record) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, r.SHA256+".json"))
+	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }
 
 // writeRecords files what a delete-mode sweep established, one record per file.
@@ -226,6 +231,9 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 				}
 			}
 			if err := storeRecord(rec); err != nil {
+				return err
+			}
+			if err := noteBranch(p, src, rs); err != nil {
 				return err
 			}
 			continue
@@ -285,6 +293,9 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		}
 		rec.Needed, rec.At = kept, now
 		if err := storeRecord(rec); err != nil {
+			return err
+		}
+		if err := noteBranch(p, src, rs); err != nil {
 			return err
 		}
 	}

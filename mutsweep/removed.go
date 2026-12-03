@@ -10,25 +10,40 @@ package main
 // very tool. The waiver variable has a gate of its own (guard-bash, a REASON and
 // not a boolean); this is the other half: the DELETION has one too.
 //
+// # WHAT A REFUSAL IS HERE
+//
+// A refusal is a condition AND what it returns: the pair (function, condition)
+// names it, and its body, as tokens with the string and character literals
+// blanked, says what it does. `return 0, errors.New("x")` made `return 0, nil` is
+// the refusal turned into a success, which is a removal; a changed MESSAGE is not.
+// An `if` whose condition can never be true (`false && C`, `!true`) is no refusal
+// at all, so neutralising a guard that way is a removal too.
+//
 // # WHAT IS "GONE", AND WHAT IS NOT
 //
 // For every non-test Go file the push modifies or deletes, the refusals of the
 // BASE (the merge base with the remote's default branch) are read with the very
 // walk the sweep uses (guardsOfFile), grouped by the function around them, and
-// compared with the pushed tree. A refusal is the pair (function, condition
-// text), never a line number, so reformatting and moving code around does not
-// move it. A base refusal is NOT gone when the same function at HEAD still has a
-// refusal with that condition, or when a function it calls (transitively, within
-// the package at HEAD) has one: moving a check into a helper is the restructure
-// the refusal text itself recommends, and refusing it would punish the fix.
+// compared with the pushed tree. A base refusal is NOT gone when:
 //
-// A condition EDITED in place (`n < 0` made `n < 1`) matches nothing by text, and
-// is not a removal either: the function still has as many refusals of its own as
-// it had, and the edited line is exactly what the sweep judges as a changed
-// refusal. So the text match is followed by a count: the unmatched base refusals
-// are answered one by one by the function's own refusals the base did not have,
-// and only the rest are gone. A function that ends with fewer refusals of its own
-// than it began with, once what moved into its callees is counted, lost one.
+//   - the same function still has it, same condition and same body;
+//   - a function it calls (transitively, within the package) has a refusal with
+//     that condition that the BASE's functions of that name did not have: moving a
+//     check into a helper is the restructure the refusal text itself recommends,
+//     but a helper that already had the check does not answer a deletion;
+//   - the function is gone or renamed, or moved to another file, and a function
+//     that did not exist in the base has the same refusal (condition and body);
+//   - its condition was edited in place, and the function still has a refusal
+//     with that body the base did not have: the sweep judges the edited line;
+//   - it was merged with others into one `a || b`, every operand being one of the
+//     removed conditions with the same body.
+//
+// Only the files the NATIVE build includes are read, on either side (go/build,
+// exactly as the sweep and the go tool agree). A file the build leaves out is not
+// part of the package. But a file it includes that does not PARSE at HEAD makes
+// the package unreadable, and that is a refusal: it is the way to turn the check
+// off (a broken sibling, a constraint typo). A base that does not parse is only
+// said, because refusing it would deadlock the very push that repairs it.
 //
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
@@ -37,32 +52,36 @@ package main
 //     is read as deleted, and the remedy is a trailer with that reason. The
 //     direction is deliberate: a false refusal costs a sentence in public, a false
 //     allowance costs the guard.
-//   - the count lets one thing through: deleting a guard while ADDING an unrelated
-//     one to the same function reads as an edit. The new one is a changed refusal,
-//     so it is swept and must be held, but the deletion is not seen.
+//   - the count lets one thing through: deleting a guard while ADDING one with the
+//     same body to the same function reads as an edit. The new one is a changed
+//     refusal, so it is swept and must be held, but the deletion is not seen.
 //   - a callee is found by its NAME among the package's functions, so two types
 //     with a method of one name are one candidate: this errs toward allowing.
-//   - one level of the AST: a refusal whose `if` stops being a refusal (its body
-//     no longer ends in a return) is gone, which is right, and one that becomes a
-//     chain of `else if` is whatever guardsOfFile says it is.
-//   - a function that no longer exists in the file leaves its refusals with it:
-//     that is a removed feature or a rename, and is SAID to the user, not refused,
-//     unless the same condition survives anywhere in the package. A whole deleted
-//     file is read the same way. Judging those as deletions would refuse ordinary
-//     cleanups, and a gate that has to be answered every day teaches answering.
-//   - only the package's own directory at HEAD is looked at, so a check moved to
-//     another package is not found, and is a removal here.
+//   - one new function can answer the same refusal of two changed files.
+//   - only the package's own directory is looked at, so a check moved to another
+//     package is not found, and is a removal here.
 //   - the trailer is matched by file and function exactly as the refusal prints
 //     them; it covers every refusal deleted from that function in this push.
+//   - `false` is read as the predeclared constant: a shadowed one is not seen.
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
+	"go/printer"
+	"go/scanner"
 	"go/token"
 	"go/types"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
 	"path"
-	"sort"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -73,24 +92,54 @@ const trailerKey = "Refusal-Removed"
 // package-level var.
 const packageLevel = "(package level)"
 
+// readDir is os.ReadDir behind a name: a directory that was listed and cannot be
+// read is a race no test can arrange.
+var readDir = os.ReadDir
+
+// ref is one refusal: its condition, what its body does, and the operands of a
+// top-level `||` in the condition.
+type ref struct {
+	cond string
+	body string
+	ors  []string
+	line int // where the `if` starts; not part of what the refusal is (id)
+}
+
+func (r ref) id() string { return r.cond + "\x00" + r.body }
+
 // fnRefusals is one function's refusals and what it calls.
 type fnRefusals struct {
-	bare  string   // the name a call spells
-	conds []string // the conditions of its refusals, as guardsOfIf renders them
+	bare  string // the name a call spells
+	refs  []ref
 	calls []string // the names it calls
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
 type removal struct {
-	file string // repo-relative, slash-separated
-	fn   string // Name, or Type.Name for a method, whatever its receiver's pointer-ness
-	cond string
+	file    string // repo-relative, slash-separated
+	fn      string // Name, or Type.Name for a method, whatever its receiver's pointer-ness
+	cond    string
+	changed bool // the function still has the condition, but returns something else
 }
 
-func (r removal) String() string { return r.file + ":" + r.fn + "  if " + r.cond }
+func (r removal) String() string {
+	s := r.file + ":" + r.fn + "  if " + r.cond
+	if r.changed {
+		s += "  (its returned value or error changed)"
+	}
+	return s
+}
 
 // trailerKeyOf is how a trailer names a removal.
 func (r removal) trailerKeyOf() string { return r.file + ":" + r.fn }
+
+// parseError is a file the build includes that does not parse.
+type parseError struct {
+	file string
+	err  error
+}
+
+func (e *parseError) Error() string { return e.file + ": " + e.err.Error() }
 
 // funcKey names a function the way a trailer does.
 func funcKey(fd *ast.FuncDecl) string {
@@ -114,6 +163,85 @@ func calleeName(fun ast.Expr) string {
 	return ""
 }
 
+// norm is an expression as guardsOfIf renders a condition.
+func norm(fset *token.FileSet, e ast.Expr) string {
+	var b strings.Builder
+	printer.Fprint(&b, fset, e)
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// orsOf is the operands of the top-level `||` of a condition.
+func orsOf(fset *token.FileSet, e ast.Expr) []string {
+	if b, ok := e.(*ast.BinaryExpr); ok && b.Op == token.LOR {
+		return append(orsOf(fset, b.X), orsOf(fset, b.Y)...)
+	}
+	return []string{norm(fset, e)}
+}
+
+// alwaysFalse reads the conditions that no input makes true: `false`, and the
+// constant folds of && || ! over true and false.
+func alwaysFalse(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return alwaysFalse(x.X)
+	case *ast.Ident:
+		return x.Name == "false"
+	case *ast.UnaryExpr:
+		return x.Op == token.NOT && alwaysTrue(x.X)
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case token.LAND:
+			return alwaysFalse(x.X) || alwaysFalse(x.Y)
+		case token.LOR:
+			return alwaysFalse(x.X) && alwaysFalse(x.Y)
+		}
+	}
+	return false
+}
+
+// alwaysTrue is alwaysFalse's mirror.
+func alwaysTrue(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return alwaysTrue(x.X)
+	case *ast.Ident:
+		return x.Name == "true"
+	case *ast.UnaryExpr:
+		return x.Op == token.NOT && alwaysFalse(x.X)
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case token.LAND:
+			return alwaysTrue(x.X) && alwaysTrue(x.Y)
+		case token.LOR:
+			return alwaysTrue(x.X) || alwaysTrue(x.Y)
+		}
+	}
+	return false
+}
+
+// bodyTokens is what a refusal's block does, as tokens: whitespace and comments
+// are gone, and a string or character literal is blanked, so a reworded message
+// is the same refusal and `errors.New("x")` made `nil` is not.
+func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
+	text := src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset]
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
+	var out []string
+	for {
+		_, tok, lit := s.Scan()
+		switch {
+		case tok == token.EOF:
+			return strings.Join(out, " ")
+		case tok == token.STRING || tok == token.CHAR:
+			out = append(out, `""`)
+		case tok.IsLiteral():
+			out = append(out, lit)
+		default:
+			out = append(out, tok.String())
+		}
+	}
+}
+
 // funcsOf groups the refusals of one file by their function.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
@@ -132,6 +260,13 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
+	ifAt := map[string]*ast.IfStmt{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if i, ok := n.(*ast.IfStmt); ok {
+			ifAt[fmt.Sprint(fset.Position(i.Pos()).Line, "\x00", norm(fset, i.Cond))] = i
+		}
+		return true
+	})
 	for _, d := range f.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
@@ -145,152 +280,275 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		}
 	}
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
+		// guardsOfIf names an `if` by where it starts and what it asks, so the
+		// statement is always found.
+		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
+		if alwaysFalse(ifs.Cond) {
+			continue // a guard that cannot fire refuses nothing
+		}
 		fr := out[packageLevel]
 		for _, fd := range decls {
 			if g.line >= fset.Position(fd.Pos()).Line && g.line <= fset.Position(fd.End()).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
 			}
 		}
-		fr.conds = append(fr.conds, g.cond)
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line})
 	}
 	return out, nil
 }
 
-// calleeConds is the conditions of the refusals of every function fn calls,
-// transitively, among the package's.
-func calleeConds(fn *fnRefusals, byName map[string][]*fnRefusals) []string {
-	var conds []string
+// pkgFuncs is the refusals of a package: file (repo-relative) -> function key.
+type pkgFuncs map[string]map[string]*fnRefusals
+
+// take removes the first ref that ok accepts, and says whether there was one.
+func take(refs *[]ref, ok func(ref) bool) bool {
+	if i := slices.IndexFunc(*refs, ok); i >= 0 {
+		*refs = slices.Delete(*refs, i, i+1)
+		return true
+	}
+	return false
+}
+
+// freshConds counts, per function name and condition, the refusals the head has
+// beyond the base: what a callee ADDED, as opposed to what it always had.
+func freshConds(base, head pkgFuncs) map[string]int {
+	count := map[string]int{}
+	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
+		for _, fns := range pkg {
+			for _, fn := range fns {
+				for _, r := range fn.refs {
+					count[fn.bare+"\x00"+r.cond] += sign
+				}
+			}
+		}
+	}
+	return count
+}
+
+// newCallee is the conditions of the refusals that every function fn calls,
+// transitively, among the package's, has ADDED (see freshConds).
+func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string]int) map[string]int {
+	left := maps.Clone(fresh)
+	got := map[string]int{}
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
 			for _, c := range byName[name] {
-				if !seen[c] {
-					seen[c] = true
-					conds = append(conds, c.conds...)
-					queue = append(queue, c)
+				if seen[c] {
+					continue
 				}
+				seen[c] = true
+				for _, r := range c.refs {
+					if k := c.bare + "\x00" + r.cond; left[k] > 0 {
+						left[k]--
+						got[r.cond]++
+					}
+				}
+				queue = append(queue, c)
 			}
 		}
 	}
-	return conds
+	return got
 }
 
-// removedFrom compares one file's base functions with the pushed ones. head is
-// the file as pushed (nil when the push deletes it) and pkg every file of its
-// package as pushed, head among them.
-//
-// gone is the refusals the push removed; left the ones that went with a function
-// that no longer exists and are found nowhere else in the package.
-func removedFrom(file string, base, head map[string]*fnRefusals, pkg []map[string]*fnRefusals) (gone, left []removal) {
+// answered settles the base refusals of a function that still exists and that
+// neither it nor its callees kept as they were. spare is what the function has
+// that the base did not.
+func answered(file, key string, unmatched, spare []ref) []removal {
+	done := make([]bool, len(unmatched))
+	// Merged: `if a {X}; if b {X}` made `if a || b {X}`.
+	for si := 0; si < len(spare); si++ {
+		if len(spare[si].ors) < 2 {
+			continue
+		}
+		var used []int
+		for _, op := range spare[si].ors {
+			j := -1
+			for i, u := range unmatched {
+				if !done[i] && !slices.Contains(used, i) && u.cond == op && u.body == spare[si].body {
+					j = i
+					break
+				}
+			}
+			if j < 0 {
+				break
+			}
+			used = append(used, j)
+		}
+		if len(used) == len(spare[si].ors) {
+			for _, j := range used {
+				done[j] = true
+			}
+			spare = slices.Delete(spare, si, si+1)
+			si--
+		}
+	}
+	var gone []removal
+	for i, u := range unmatched {
+		switch {
+		case done[i]:
+		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
+			gone = append(gone, removal{file, key, u.cond, true})
+		case take(&spare, func(r ref) bool { return r.body == u.body }):
+			// The condition was edited in place: the sweep judges the edited line.
+		default:
+			gone = append(gone, removal{file, key, u.cond, false})
+		}
+	}
+	return gone
+}
+
+// removedFrom compares one file's base functions with the pushed package.
+func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
 	byName := map[string][]*fnRefusals{}
-	have := map[string]bool{}
-	for _, fns := range pkg {
-		for _, fn := range fns {
+	var pool []ref // the refusals of functions the base did not have
+	for f, fns := range head {
+		for key, fn := range fns {
 			byName[fn.bare] = append(byName[fn.bare], fn)
-			for _, c := range fn.conds {
-				have[c] = true
+			if base[f][key] == nil {
+				pool = append(pool, fn.refs...)
 			}
 		}
 	}
-	keys := make([]string, 0, len(base))
-	for k := range base {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		now, kept := head[key]
-		if !kept {
-			for _, c := range base[key].conds {
-				if !have[c] {
-					left = append(left, removal{file, key, c})
+	var gone []removal
+	for _, key := range slices.Sorted(maps.Keys(base[file])) {
+		was := base[file][key]
+		now := head[file][key]
+		if now == nil {
+			// The function is gone, renamed, or moved to another file: its
+			// refusals are answered only by the same refusal in a NEW function.
+			for _, b := range was.refs {
+				if !take(&pool, func(r ref) bool { return r.id() == b.id() }) {
+					gone = append(gone, removal{file, key, b.cond, false})
 				}
 			}
 			continue
 		}
-		own, helped := map[string]int{}, map[string]int{}
-		for _, c := range now.conds {
-			own[c]++
-		}
-		for _, c := range calleeConds(now, byName) {
-			helped[c]++
-		}
-		var unmatched []string
-		for _, c := range base[key].conds {
+		spare := slices.Clone(now.refs)
+		helped := newCallee(now, byName, fresh)
+		var unmatched []ref
+		for _, b := range was.refs {
 			switch {
-			case own[c] > 0:
-				own[c]--
-			case helped[c] > 0:
-				helped[c]--
+			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
+			case helped[b.cond] > 0:
+				helped[b.cond]--
 			default:
-				unmatched = append(unmatched, c)
+				unmatched = append(unmatched, b)
 			}
 		}
-		// What `own` still holds is a refusal of this function that the base did
-		// not have: a condition edited in place (`n < 0` made `n < 1`), or a new
-		// guard. Each answers ONE unmatched refusal, so an edit is not a removal --
-		// the sweep judges the edited line, which is the changed refusal -- while a
-		// function that ends with fewer refusals than it began with has lost one.
-		spare := 0
-		for _, n := range own {
-			spare += n
-		}
-		for _, c := range unmatched[min(spare, len(unmatched)):] {
-			gone = append(gone, removal{file, key, c})
-		}
+		gone = append(gone, answered(file, key, unmatched, spare)...)
 	}
-	return gone, left
+	return gone
 }
 
-// packageAt reads every non-test Go file of dir as HEAD holds it.
-func packageAt(root, dir string) (map[string]map[string]*fnRefusals, error) {
-	args := []string{"ls-tree", "--name-only", "HEAD"}
-	if dir != "." {
-		args = append(args, dir+"/")
+// source is where a package is read from: a git ref's tree, or, with ref "", the
+// working tree.
+type source struct{ root, ref string }
+
+// names lists the entries of dir, repo-relative.
+func (s source) names(dir string) ([]string, error) {
+	if s.ref != "" {
+		args := []string{"ls-tree", "--name-only", s.ref}
+		if dir != "." {
+			args = append(args, dir+"/")
+		}
+		list, err := gitOut(s.root, args...)
+		return strings.Fields(string(list)), err
 	}
-	list, err := gitOut(root, args...)
+	entries, err := readDir(filepath.Join(s.root, filepath.FromSlash(dir)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // a directory the push deletes
+	}
+	var out []string
+	for _, e := range entries {
+		out = append(out, path.Join(dir, e.Name()))
+	}
+	return out, err
+}
+
+// read is one file, by the repo-relative name names gave.
+func (s source) read(name string) ([]byte, error) {
+	if s.ref != "" {
+		return gitOut(s.root, "show", s.ref+":"+name)
+	}
+	return readSource(filepath.Join(s.root, filepath.FromSlash(name)))
+}
+
+// pkgRead is a package as one source holds it: the refusals and the bytes of every
+// file the native build includes.
+type pkgRead struct {
+	funcs pkgFuncs
+	src   map[string][]byte
+}
+
+// pkgOf reads every non-test Go file of dir, whatever its build constraint. A file
+// the native build includes that does not parse is a *parseError; one it leaves
+// out and that does not parse holds no refusal anyone can read, and is skipped.
+func pkgOf(s source, dir string) (pkgRead, error) {
+	names, err := s.names(dir)
 	if err != nil {
-		return nil, err
+		return pkgRead{}, err
 	}
-	out := map[string]map[string]*fnRefusals{}
-	for _, n := range strings.Fields(string(list)) {
+	all := map[string][]byte{}
+	for _, n := range names {
 		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
 			continue
 		}
-		src, err := gitOut(root, "show", "HEAD:"+n)
+		if all[n], err = s.read(n); err != nil {
+			return pkgRead{}, err
+		}
+	}
+	ctx := build.Default
+	ctx.OpenFile = func(p string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
+	}
+	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
-			return nil, err
+			return pkgRead{}, &parseError{n, err}
 		}
-		if out[n], err = funcsOf(dir, path.Base(n), src); err != nil {
-			return nil, fmt.Errorf("%s: %v", n, err)
+		// ⛔ A file the build leaves out is judged all the same: a guard in
+		// g_windows.go or behind a tag is a guard, and deleting it from a host that
+		// does not build it must not pass. Only its PARSE failure is not a refusal.
+		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		if err != nil {
+			if ok {
+				return pkgRead{}, &parseError{n, err}
+			}
+			continue
 		}
+		out.funcs[n], out.src[n] = funcs, all[n]
 	}
 	return out, nil
 }
 
 // removalsIn is what the push removes from one file it modifies or deletes.
-func removalsIn(root, base, f string) (gone, left []removal, err error) {
-	old, err := gitOut(root, "show", base+":"+f)
-	if err != nil {
-		return nil, nil, err
-	}
-	if isGenerated(old) {
-		return nil, nil, nil // regenerated, not edited: the generator is what holds it
-	}
+// broken says err is a file of the HEAD side that the build includes and that does
+// not parse: a refusal, where any other err is only said.
+func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
-	was, err := funcsOf(dir, path.Base(f), old)
+	old, err := pkgOf(was, dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, false, err
 	}
-	pkg, err := packageAt(root, dir)
+	// A file the base does not hold (new, or unparsable and left out of its build)
+	// has nothing to lose, but its HEAD side is still read: it may be built, and
+	// broken, now.
+	oldSrc := old.src[f]
+	cur, err := pkgOf(now, dir)
 	if err != nil {
-		return nil, nil, err
+		var pe *parseError
+		return nil, errors.As(err, &pe), err
 	}
-	var all []map[string]*fnRefusals
-	for _, fns := range pkg {
-		all = append(all, fns)
+	// What a callee ADDED is read against the real base, before the ledger.
+	fresh := freshConds(old.funcs, cur.funcs)
+	// What this branch's sweeps asked about counts as the base's: see ledger.go.
+	overlay(old.funcs, f, swept)
+	if isGenerated(oldSrc) && isGenerated(cur.src[f]) {
+		return nil, false, nil // regenerated, not edited: the generator is what holds it
 	}
-	gone, left = removedFrom(f, was, pkg[f], all)
-	return gone, left, nil
+	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:
@@ -311,31 +569,50 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	return why, nil
 }
 
-// judgeRemoved fills v.removed, v.allowed and v.notes from what the push deletes.
-func judgeRemoved(v *verdictOf, base string) {
-	list, err := gitOut(v.root, "diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go")
+// judgeRemoved fills v.removed, v.allowed and v.broken from what the push
+// deletes. With worktree the HEAD side is the working tree, for a push the hook
+// meets before the commit it sends exists.
+func judgeRemoved(v *verdictOf, base string, worktree bool) {
+	head, args := "HEAD", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	if worktree {
+		head, args = "", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+	}
+	list, err := gitOut(v.root, args...)
 	if err != nil {
-		v.unjudged = append(v.unjudged, "refusals removed: "+err.Error())
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
+	swept, err := branchLedger(v.root)
+	if err != nil {
+		v.unread = append(v.unread, err.Error())
+	}
+	files := judgedFiles(list)
+	for _, f := range slices.Sorted(maps.Keys(swept)) {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
 	var gone []removal
-	for _, f := range judgedFiles(list) {
-		g, left, err := removalsIn(v.root, base, f)
-		if err != nil {
+	for _, f := range files {
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, swept[f])
+		switch {
+		case broken:
+			v.broken = append(v.broken, err.Error()) // a *parseError names its file
+		case errors.As(err, new(*parseError)):
+			// A BASE that does not parse is said: refusing it would deadlock the
+			// push that repairs it. Git failing to answer is not that.
 			v.unjudged = append(v.unjudged, f+": "+err.Error())
-			continue
+		case err != nil:
+			v.failed = append(v.failed, f+": "+err.Error())
 		}
 		gone = append(gone, g...)
-		for _, r := range left {
-			v.notes = append(v.notes, "refusal left with its removed function: "+r.String())
-		}
 	}
 	if len(gone) == 0 {
 		return
 	}
 	why, err := removalTrailers(v.root, base)
 	if err != nil {
-		v.unjudged = append(v.unjudged, "refusals removed: "+err.Error())
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
 	for _, r := range gone {
