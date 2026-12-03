@@ -393,7 +393,7 @@ func pushRange(root string, dests []string, bad string) rangeOf {
 }
 
 // maxVouchTips bounds the tips one forkPoint call passes to git.
-const maxVouchTips = 5000
+var maxVouchTips = 5000
 
 // lsRemoteTimeout bounds the one network call forkPoint makes per remote.
 var lsRemoteTimeout = 20 * time.Second

@@ -5,6 +5,7 @@ package main
 // Its own remote-tracking ref is one when the push is a fast-forward.
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -363,5 +364,61 @@ func TestAnUnrelatedAdvertisedTipDoesNotVouch(t *testing.T) {
 	gitIn(t, work, "checkout", "ob")
 	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "no voucher for the fork point") || !strings.Contains(err.Error(), "no other remote advertises") {
 		t.Errorf("err = %v, want no voucher: no other remote advertises", err)
+	}
+}
+
+// revLists counts the rev-list calls a test's git makes.
+func revLists(t *testing.T) *int {
+	t.Helper()
+	n := new(int)
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if len(args) > 0 && args[0] == "rev-list" {
+			*n++
+		}
+		return nil, nil, false
+	})
+	return n
+}
+
+// No tip, or more tips than git is handed, is no voucher and costs no rev-list.
+func TestTheTipsOfAVoucherAreBounded(t *testing.T) {
+	work, _ := orphanDeleted(t)
+	addUpstream(t, work)
+	n := revLists(t)
+	if rg := forkPoint(work, "origin"); rg.ok || *n != 0 {
+		t.Errorf("no tips: ok %v after %d rev-list(s)", rg.ok, *n)
+	}
+	gitIn(t, work, "push", "upstream", "ob:refs/heads/a", "ob:refs/heads/b")
+	old := maxVouchTips
+	maxVouchTips = 1
+	t.Cleanup(func() { maxVouchTips = old })
+	if rg := forkPoint(work, "origin"); rg.ok || *n != 0 {
+		t.Errorf("2 tips over a bound of 1: ok %v after %d rev-list(s)", rg.ok, *n)
+	}
+	maxVouchTips = old
+	if forkPoint(work, "origin"); *n != 1 {
+		t.Errorf("under the bound: %d rev-list(s), want 1", *n)
+	}
+}
+
+// A rev-list that fails says nothing: not the "every commit is held" reading.
+func TestAFailedRangeListSaysNothing(t *testing.T) {
+	work, _ := orphanDeleted(t)
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if len(args) > 0 && args[0] == "rev-list" {
+			return nil, errors.New("boom"), true
+		}
+		return nil, nil, false
+	})
+	if rg := readRange(work, []string{"rev-list", "HEAD"}, "x"); rg != (rangeOf{}) {
+		t.Errorf("readRange = %+v, want the empty range", rg)
+	}
+}
+
+// pushRange does not read the range of arguments it was told it cannot read.
+func TestPushRangeRefusesWhatCouldNotBeRead(t *testing.T) {
+	work, _ := orphanDeleted(t)
+	if rg := pushRange(work, []string{"refs/remotes/origin/ob"}, "bad words"); rg.ok || rg.said != "bad words" {
+		t.Errorf("pushRange = %+v, want said \"bad words\"", rg)
 	}
 }
