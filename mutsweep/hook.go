@@ -138,24 +138,37 @@ func headMover(f []string) string {
 func pushesIn(command, cwd string) []push {
 	dir := cwd
 	moved := ""
+	var exported []string
 	var out []push
 	for _, seg := range splitSegments(command) {
 		f := strings.Fields(seg)
 		skip := false
+		var gitEnv []string // GIT_* the command line sets: git reads them, the gate does not
+		if len(f) > 0 && f[0] == "export" {
+			f = f[1:]
+			for len(f) > 0 && isAssignment(f[0]) {
+				exported = append(exported, gitAssignment(f[0])...)
+				f = f[1:]
+			}
+			continue
+		}
 		for len(f) > 0 && isAssignment(f[0]) {
 			if f[0] == skipEnv+"=1" {
 				skip = true
 			}
+			gitEnv = append(gitEnv, gitAssignment(f[0])...)
 			f = f[1:]
 		}
 		if len(f) == 0 {
+			exported = append(exported, gitEnv...) // `GIT_X=y` alone sets a shell variable git may read
 			continue
 		}
 		switch {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " ")})
+			words := append(append(append([]string{}, exported...), gitEnv...), f[1:]...)
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(words, " ")})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -170,6 +183,16 @@ func pushesIn(command, cwd string) []push {
 func splitSegments(command string) []string {
 	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
 	return strings.Split(r.Replace(command), "\x00")
+}
+
+// gitAssignment is the word itself when it sets a GIT_* variable (GIT_CONFIG_COUNT,
+// GIT_CONFIG_PARAMETERS, GIT_DIR, GIT_SSH_COMMAND…), which git reads and the gate
+// does not: it travels in the push's arguments, where pushWords refuses it.
+func gitAssignment(w string) []string {
+	if strings.HasPrefix(w, "GIT_") {
+		return []string{w}
+	}
+	return nil
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -288,7 +311,7 @@ func judge(dir string, args ...string) (verdictOf, error) {
 		remote := destRemote(v.root, strings.Join(args, " "))
 		fp := forkPoint(v.root, remote)
 		if !fp.ok {
-			return v, fmt.Errorf("%w (and no remote other than %q holds the fork point, so removals cannot be read)", noBase, remote)
+			return v, fmt.Errorf("no voucher for the fork point of this branch: no repository other than %q (by address, a server advertising it now) holds it, so what the push deletes cannot be read (%s; %v)", remote, fp.said, noBase)
 		}
 		wide = fp.base
 	} else if rg.ok {

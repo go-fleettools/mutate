@@ -96,7 +96,7 @@ func TestAWaivedNoBasePushDoesNotHideItsDeletionFromTheNextOne(t *testing.T) {
 	gitIn(t, work, "fetch", "--prune", "upstream")
 	gitIn(t, work, "push", "origin", "HEAD~1:refs/heads/upstreamtag")
 	_, err = judge(work, "origin", "ob")
-	if err == nil || !strings.Contains(err.Error(), "origin/main") || !strings.Contains(err.Error(), `no remote other than "origin"`) {
+	if err == nil || !strings.Contains(err.Error(), "origin/main") || !strings.Contains(err.Error(), `no voucher for the fork point`) {
 		t.Errorf("no fork point: err = %v, want the missing-base refusal naming the remote", err)
 	}
 }
@@ -234,5 +234,134 @@ func TestAConfiguredPushRefspecIsNotAPushOfHead(t *testing.T) {
 	gitIn(t, work, "config", "push.default", "simple")
 	if _, err := judge(work, "origin"); err != nil {
 		t.Errorf("push.default simple sends HEAD: %v", err)
+	}
+}
+
+const guardedU = "package g\n\nimport \"errors\"\n\nfunc Total(xs []int) (int, error) {\n\tif len(xs) == 0 {\n\t\treturn 0, errors.New(\"empty\")\n\t}\n\treturn len(xs), nil\n}\n"
+
+// orphanDeleted is an orphan branch "ob" whose second commit deletes a guard,
+// pushed once to origin (the waived push), with a harmless commit on top. The
+// tag commit is on no remote: upstream is added by the caller, and tags nothing.
+func orphanDeleted(t *testing.T) (work, tag string) {
+	t.Helper()
+	t.Setenv(recordsEnv, t.TempDir())
+	work = newPushRepo(t)
+	gitIn(t, work, "checkout", "--orphan", "ob")
+	gitIn(t, work, "rm", "-rf", "--quiet", ".")
+	writeIn(t, work, "go.mod", "module example.com/g\n\ngo 1.27\n")
+	writeIn(t, work, "g.go", guardedU)
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "the upstream tag")
+	tag = strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	writeIn(t, work, "g.go", "package g\n\nfunc Total(xs []int) (int, error) {\n\treturn len(xs), nil\n}\n")
+	gitIn(t, work, "commit", "-am", "drop the guard")
+	gitIn(t, work, "push", "origin", "ob") // the waived push
+	writeIn(t, work, "h.go", "package g\n\nfunc H() int { return 1 }\n")
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "on top")
+	return work, tag
+}
+
+func noVoucher(t *testing.T, work string, args ...string) {
+	t.Helper()
+	if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "no voucher for the fork point") || !strings.Contains(err.Error(), "origin/main") {
+		t.Errorf("%v: err = %v, want the no-voucher refusal", args, err)
+	}
+}
+
+// Two names for the destination's own repository are one repository.
+func TestAnotherNameForTheDestinationDoesNotVouchForIt(t *testing.T) {
+	work, _ := orphanDeleted(t)
+	url := strings.TrimSpace(gitIn(t, work, "remote", "get-url", "origin"))
+	gitIn(t, work, "remote", "add", "mirror", url)
+	gitIn(t, work, "fetch", "mirror")
+	noVoucher(t, work, "origin", "ob")
+	// the address spelled otherwise: a trailing slash, and an insteadOf alias
+	gitIn(t, work, "remote", "set-url", "mirror", url+"/")
+	noVoucher(t, work, "origin", "ob")
+	gitIn(t, work, "config", "url."+url+".insteadOf", url+"-alias")
+	gitIn(t, work, "remote", "set-url", "mirror", url+"-alias")
+	noVoucher(t, work, "origin", "ob")
+	// pushurl: a remote that PUSHES to the destination is the destination
+	gitIn(t, work, "remote", "set-url", "mirror", filepath.Join(t.TempDir(), "elsewhere.git"))
+	gitIn(t, work, "remote", "set-url", "--push", "mirror", url)
+	noVoucher(t, work, "origin", "ob")
+}
+
+// A tracking ref is written by the pusher; only what a server advertises vouches.
+func TestAForgedTrackingRefDoesNotVouch(t *testing.T) {
+	work, tag := orphanDeleted(t)
+	addUpstream(t, work) // a server that advertises nothing
+	gitIn(t, work, "update-ref", "refs/remotes/upstream/forged", tag)
+	noVoucher(t, work, "origin", "ob")
+	// ...and a server that fails to answer is no voucher either
+	gitIn(t, work, "remote", "set-url", "upstream", filepath.Join(t.TempDir(), "gone.git"))
+	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "ls-remote upstream failed") {
+		t.Errorf("a dead server: err = %v", err)
+	}
+	// the server advertises the tag commit: it vouches, and the deletion is read
+	gitIn(t, work, "remote", "set-url", "upstream", filepath.Join(t.TempDir(), "up2.git"))
+	gitIn(t, filepath.Dir(work), "init", "--bare", "-b", "main", strings.TrimSpace(gitIn(t, work, "remote", "get-url", "upstream")))
+	gitIn(t, work, "push", "upstream", tag+":refs/heads/tag")
+	v, err := judge(work, "origin", "ob")
+	if err != nil || len(removedOf(v)) != 1 {
+		t.Errorf("an advertised tag commit: removed %v, err %v", removedOf(v), err)
+	}
+}
+
+func TestRemoteAddressesAreNormalised(t *testing.T) {
+	same := [][]string{
+		{"https://github.com/o/r.git", "HTTPS://GitHub.com/o/r/", "https://user@github.com/o/r"},
+		{"git@github.com:o/r.git", "ssh://git@github.com/o/r", "github.com:o/r"},
+		{"/a/b/c.git/", "/a/b/c"},
+	}
+	for _, g := range same {
+		for _, u := range g[1:] {
+			if normalURL(u) != normalURL(g[0]) {
+				t.Errorf("%q = %q, but %q", u, normalURL(u), normalURL(g[0]))
+			}
+		}
+	}
+	if normalURL("https://github.com/o/r") == normalURL("https://github.com/o/q") {
+		t.Error("two repositories are one")
+	}
+}
+
+// git reads GIT_CONFIG_* from the command's environment; the gate does not.
+func TestAGitVariableOfTheCommandIsNotReadByTheGate(t *testing.T) {
+	cfg := "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=evil:ob"
+	for _, cmd := range []string{
+		cfg + " gitpush origin",
+		"export " + cfg + "; gitpush origin",
+		cfg + "\ngitpush origin",
+		"GIT_CONFIG_PARAMETERS=x gitpush origin ob",
+	} {
+		ps := pushesIn(cmd, "/w")
+		if len(ps) != 1 || !strings.Contains(ps[0].args, "GIT_CONFIG") {
+			t.Fatalf("%q: pushes %+v", cmd, ps)
+		}
+		if _, bad := pushWords(ps[0].args); !strings.Contains(bad, "which git reads") {
+			t.Errorf("%q: bad = %q", cmd, bad)
+		}
+	}
+	work := orphanPushed(t)
+	if _, err := judge(work, "GIT_CONFIG_COUNT=1", "origin", "ob"); err == nil || !strings.Contains(err.Error(), "origin/main") {
+		t.Errorf("a GIT_ variable on the line: err = %v, want the missing-base refusal", err)
+	}
+	if ps := pushesIn("FOO=1 MUTSWEEP_SKIP=1 gitpush origin", "/w"); len(ps) != 1 || ps[0].args != "origin" || !ps[0].skip {
+		t.Errorf("other assignments stay out of the arguments: %+v", ps)
+	}
+}
+
+// A server that advertises only history unrelated to HEAD vouches for nothing.
+func TestAnUnrelatedAdvertisedTipDoesNotVouch(t *testing.T) {
+	work, _ := orphanDeleted(t)
+	addUpstream(t, work)
+	gitIn(t, work, "checkout", "--orphan", "other")
+	gitIn(t, work, "commit", "--allow-empty", "-m", "unrelated")
+	gitIn(t, work, "push", "upstream", "other")
+	gitIn(t, work, "checkout", "ob")
+	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "no voucher for the fork point") || !strings.Contains(err.Error(), "no other remote advertises") {
+		t.Errorf("err = %v, want no voucher: no other remote advertises", err)
 	}
 }

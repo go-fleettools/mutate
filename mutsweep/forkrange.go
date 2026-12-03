@@ -58,18 +58,29 @@ package main
 //   - With no merge base with the default branch, the branch's own remote-tracking
 //     ref is the coverage base when the push is a fast-forward of HEAD (one
 //     destination, a source that is HEAD or the current branch), and removals
-//     are read from a fork point that only ANOTHER network remote vouches for
-//     (no ref of the destination's remote does, or a throwaway branch there
-//     would hide a deletion); without one the refusal stands. A forged own
-//     tracking ref is trusted, as a forged origin/main is.
+//     are read from a fork point that only ANOTHER repository vouches for: a
+//     remote whose normalised fetch URL (after insteadOf) and push URL differ
+//     from the destination's, and whose SERVER advertises the tip now (git
+//     ls-remote, heads and tags, timeout, bounded). A tracking ref never
+//     vouches; an ls-remote failure is no voucher and the push is refused.
+//     A forged own tracking ref is still trusted for coverage.
+//   - A waived throwaway push to a WRITABLE upstream also vouches, since the
+//     upstream then advertises it; the gate cannot tell the two apart.
+//   - GIT_* assignments before the command (also via export) can carry a push
+//     refspec the hook never reads: they make the push "cannot be read".
 //   - On the normal path (a merge base exists) the refspec source is not read:
 //     `gitpush origin feature` from main is judged on HEAD (pre-existing).
 //   - A remote named like another's prefix and sub-path (origin/self at a local
 //     URL) matches --remotes=origin: forgery class, not closed.
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // maxRangeCommits bounds the listing: a history with more unpushed commits
@@ -117,6 +128,9 @@ func pushWords(args string) (words []string, bad string) {
 	f := strings.Fields(args)
 	for i := 0; i < len(f); i++ {
 		w := f[i]
+		if len(gitAssignment(w)) > 0 && isAssignment(w) {
+			return nil, fmt.Sprintf("the command sets %s, which git reads (a push refspec, an insteadOf) and this gate does not", strings.SplitN(w, "=", 2)[0])
+		}
 		if op := strings.TrimLeft(w, "0123456789"); strings.HasPrefix(op, "<") || strings.HasPrefix(op, ">") {
 			if strings.Trim(op, "<>&|") == "" {
 				i++ // `> file`, `< file`: the next word is the target
@@ -357,15 +371,141 @@ type rangeOf struct {
 // cannot (a root commit, an unborn HEAD) fall back in silence, as before; the
 // others say why.
 func pushRange(root string, dests []string, bad string) rangeOf {
-	return rangeSkipping(root, dests, bad, "")
+	if bad != "" {
+		return rangeOf{said: bad}
+	}
+	args := []string{"rev-list", "--boundary", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}
+	nets := 0
+	for name, net := range remoteNetwork(root) {
+		if !net || !isBranchName(root, name) { // a name that is also a glob would widen the match
+			continue
+		}
+		nets++
+		for _, d := range dests {
+			args = append(args, "--exclude="+d) // git refuses * ? [ and \ in a ref name: d is its own glob
+		}
+		args = append(args, "--remotes="+name)
+	}
+	if nets == 0 {
+		return rangeOf{said: "no remote is at a network URL to tell what was already pushed"}
+	}
+	return readRange(root, args, "a remote ref other than "+strings.Join(dests, ", "))
+}
+
+// maxVouchTips bounds the tips one forkPoint call passes to git.
+const maxVouchTips = 5000
+
+// lsRemoteTimeout bounds the one network call forkPoint makes per remote.
+var lsRemoteTimeout = 20 * time.Second
+
+// lsRemote lists the commits a remote's SERVER advertises right now, heads and
+// tags only. It is a variable so a test can say what a server advertises.
+var lsRemote = func(root, remote string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), lsRemoteTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--heads", "--tags", remote)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var tips []string
+	for _, l := range strings.Split(string(out), "\n") {
+		sha, ref, ok := strings.Cut(l, "\t")
+		if ok && len(sha) >= 40 && !strings.HasSuffix(ref, "^{}") {
+			tips = append(tips, sha)
+		}
+	}
+	return tips, nil
+}
+
+// normalURL makes two spellings of one repository address equal: scheme and host
+// in lower case, no user, no trailing slash, no .git.
+func normalURL(u string) string {
+	u = strings.TrimSpace(u)
+	scheme := ""
+	if s, rest, ok := strings.Cut(u, "://"); ok {
+		scheme, u = strings.ToLower(s)+"://", rest
+	}
+	if at := strings.Index(u, "@"); at >= 0 && (scheme != "" || strings.Contains(u[at:], ":")) {
+		u = u[at+1:]
+	}
+	host, path := u, ""
+	if i := strings.IndexAny(u, "/:"); i >= 0 && scheme != "" || (i >= 0 && u[i] == ':') {
+		host, path = u[:i], u[i:]
+	}
+	if scheme == "" && path == "" {
+		return strings.TrimSuffix(strings.TrimRight(filepath.ToSlash(filepath.Clean(u)), "/"), ".git")
+	}
+	if scheme == "ssh://" || scheme == "git://" || scheme == "http://" || scheme == "https://" {
+		path = strings.TrimPrefix(path, ":")
+	}
+	path = strings.TrimPrefix(strings.TrimPrefix(path, ":"), "/")
+	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+	return strings.ToLower(host) + "/" + path
+}
+
+// remoteIdentity is every address a remote is reached by, fetch and push, after
+// insteadOf and pushInsteadOf, normalised: two names with one address are one remote.
+func remoteIdentity(root, name string) map[string]bool {
+	ids := map[string]bool{}
+	for _, flag := range []string{"", "--push"} {
+		args := []string{"remote", "get-url", "--all"}
+		if flag != "" {
+			args = append(args, flag)
+		}
+		out, _ := gitOut(root, append(args, name)...) // an unknown remote has none: no identity
+		for _, u := range strings.Split(string(out), "\n") {
+			if u = strings.TrimSpace(u); u != "" {
+				ids[normalURL(u)] = true
+			}
+		}
+	}
+	return ids
 }
 
 // forkPoint is the range of a branch with no merge base with the default branch,
-// read for its REMOVALS: no ref of the remote the push goes to may vouch for it
-// (a throwaway branch of that remote holding a deletion would hide it), only the
-// other network remotes do. With none, it is not ok and the refusal stands.
+// read for its REMOVALS. What vouches is what ANOTHER repository's server
+// advertises right now (git ls-remote), never a remote-tracking ref (the pusher
+// writes those) and never the repository the push goes to, under any name: a
+// remote whose normalised address, fetch or push, equals one of the destination's
+// is the destination. The range is HEAD's commits that no advertised tip holds,
+// so its fork point is an ancestor of a tip a server shows. With none, it is not
+// ok and the refusal stands.
 func forkPoint(root, remote string) rangeOf {
-	return rangeSkipping(root, nil, "", remote)
+	dest := remoteIdentity(root, remote)
+	var tips []string
+	said := "no other repository (by address, not by name) is a remote of this clone"
+	for name, net := range remoteNetwork(root) {
+		if !net || name == remote || !isBranchName(root, name) {
+			continue
+		}
+		same := false
+		for id := range remoteIdentity(root, name) {
+			same = same || dest[id]
+		}
+		if same {
+			continue
+		}
+		t, err := lsRemote(root, name)
+		if err != nil {
+			said = fmt.Sprintf("git ls-remote %s failed: %v", name, err)
+			continue
+		}
+		tips = append(tips, t...)
+		said = "no other remote advertises a commit this clone holds"
+	}
+	if len(tips) == 0 || len(tips) > maxVouchTips {
+		return rangeOf{said: said}
+	}
+	// --ignore-missing: a tip whose object is not here vouches for nothing.
+	args := append([]string{"rev-list", "--boundary", "--ignore-missing", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}, tips...)
+	rg := readRange(root, args, "an advertised tip")
+	if !rg.ok && rg.said == "" {
+		rg.said = said
+	}
+	return rg
 }
 
 // destRemote is the remote the gitpush arguments send to.
@@ -380,25 +520,9 @@ func destRemote(root, args string) string {
 	return pushRemote(root, branch)
 }
 
-func rangeSkipping(root string, dests []string, bad, skip string) rangeOf {
-	if bad != "" {
-		return rangeOf{said: bad}
-	}
-	args := []string{"rev-list", "--boundary", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}
-	nets := 0
-	for name, net := range remoteNetwork(root) {
-		if !net || name == skip || !isBranchName(root, name) { // a name that is also a glob would widen the match
-			continue
-		}
-		nets++
-		for _, d := range dests {
-			args = append(args, "--exclude="+d) // git refuses * ? [ and \ in a ref name: d is its own glob
-		}
-		args = append(args, "--remotes="+name)
-	}
-	if nets == 0 {
-		return rangeOf{said: "no remote is at a network URL to tell what was already pushed"}
-	}
+// readRange runs the rev-list of a range and reads the base the commits hang off.
+// held names what holds the commits that are left out, for the message.
+func readRange(root string, args []string, held string) rangeOf {
 	out, err := gitOut(root, args...)
 	if err != nil {
 		return rangeOf{}
@@ -414,7 +538,7 @@ func rangeSkipping(root string, dests []string, bad, skip string) rangeOf {
 	}
 	switch {
 	case commits == 0:
-		return rangeOf{said: "every commit of HEAD is on a remote ref other than " + strings.Join(dests, ", ") + ", which says it was fetched, not that it was judged"}
+		return rangeOf{said: "every commit of HEAD is on " + held + ", which says it was fetched, not that it was judged"}
 	case commits >= maxRangeCommits:
 		return rangeOf{said: fmt.Sprintf("%d or more commits are not on any remote ref", maxRangeCommits)}
 	case len(boundary) == 0:
@@ -430,6 +554,6 @@ func rangeSkipping(root string, dests []string, bad, skip string) rangeOf {
 	if len(short) > 10 {
 		short = short[:10]
 	}
-	return rangeOf{ok: true, base: base, why: fmt.Sprintf("judging the %d commit(s) of HEAD that no remote ref other than %s holds, against %s",
-		commits, strings.Join(dests, ", "), short)}
+	return rangeOf{ok: true, base: base, why: fmt.Sprintf("judging the %d commit(s) of HEAD that no %s holds, against %s",
+		commits, strings.TrimPrefix(held, "a "), short)}
 }
