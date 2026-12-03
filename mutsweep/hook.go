@@ -272,7 +272,7 @@ func judge(dir string, args ...string) (verdictOf, error) {
 			return v, err
 		}
 		base = ff
-		v.notes = append(v.notes, "range in "+root+": no merge base with the default branch, judging the fast-forward of "+dests[0]+" ("+ff[:min(10, len(ff))]+")")
+		v.notes = append(v.notes, "range in "+root+": no merge base with the default branch, judging the fast-forward of "+strings.Join(dests, ",")+" ("+ff[:min(10, len(ff))]+")")
 	}
 	// base (the merge base with the remote's default branch) is the WIDE base.
 	// Only the mutation-coverage range narrows below it: a ref that holds the

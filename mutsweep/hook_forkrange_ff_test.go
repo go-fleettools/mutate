@@ -132,4 +132,7 @@ func TestAFastForwardBaseIsRefusedWhenThePushIsNotOne(t *testing.T) {
 	if _, err := judge(work, "origin", "ob"); err == nil {
 		t.Errorf("a rewritten branch was judged from origin/ob")
 	}
+	if got := fastForwardBase(work, []string{"origin/ob"}, "", "origin +ob"); got != "" {
+		t.Errorf("origin/ob is no ancestor of the rewritten branch, base %q", got)
+	}
 }

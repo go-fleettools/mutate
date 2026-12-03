@@ -290,11 +290,14 @@ func pushRemote(root, branch string) string {
 // branch that is new on the remote or a push that is not a fast-forward: the
 // refusal for a missing base then stands.
 func fastForwardBase(root string, dests []string, bad, args string) string {
-	if bad != "" || len(dests) != 1 || !sendsHead(root, args) {
+	if bad != "" || len(dests) != 1 {
+		return ""
+	}
+	if !sendsHead(root, args) {
 		return ""
 	}
 	// A ref that does not exist gives "", which is no ancestor of HEAD either.
-	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
+	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+strings.Join(dests, ",")+"^{commit}")
 	tip := strings.TrimSpace(string(out))
 	if _, err := gitOut(root, "merge-base", "--is-ancestor", tip, "HEAD"); err != nil {
 		return ""
