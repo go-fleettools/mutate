@@ -152,8 +152,15 @@ func TestAFastForwardBaseNeedsExactlyOneCleanDestination(t *testing.T) {
 		"no such":   {[]string{"origin/fresh"}, ""},
 		"misread 0": {nil, "a reason"},
 	} {
-		if got := fastForwardBase(work, tc.dests, tc.bad, "origin ob"); got != "" {
-			t.Errorf("%s: base %q, want none", name, got)
+		// A refusal that is only a panic after its guard is gone is no refusal: the
+		// panic is turned into the assertion.
+		got, panicked := "", any(nil)
+		func() {
+			defer func() { panicked = recover() }()
+			got = fastForwardBase(work, tc.dests, tc.bad, "origin ob")
+		}()
+		if panicked != nil || got != "" {
+			t.Errorf("%s: base %q (panic %v), want none", name, got, panicked)
 		}
 	}
 }
