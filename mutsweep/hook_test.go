@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -33,8 +34,8 @@ func TestMain(m *testing.M) {
 	os.RemoveAll(dir)
 	// ⛔ No test may leave a file in the package directory: a ledger or a marker
 	// written relative to the working directory landed there twice. The walk is
-	// recursive and compares size and modification time, so a write inside
-	// testdata/ and a modified file are seen too.
+	// recursive and compares size and a content hash, so a write inside
+	// testdata/ and a same-size rewrite are seen too.
 	after := packageDirState()
 	for name, st := range after {
 		if was, ok := before[name]; !ok || was != st {
@@ -60,7 +61,13 @@ func packageDirState() map[string]string {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
-			got[p] = fmt.Sprintf("%v %d %d", d.IsDir(), info.Size(), info.ModTime().UnixNano())
+			sum := ""
+			if !d.IsDir() {
+				if b, err := os.ReadFile(p); err == nil {
+					sum = fmt.Sprintf("%x", sha256.Sum256(b))
+				}
+			}
+			got[p] = fmt.Sprintf("%v %d %s", d.IsDir(), info.Size(), sum)
 		}
 		return nil
 	})

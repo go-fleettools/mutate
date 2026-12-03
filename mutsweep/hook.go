@@ -260,12 +260,13 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	root, base, err := baseOf(dir)
 	v.root = root
 	dests, bad := destinations(root, strings.Join(args, " "))
+	noBase := err
 	if err != nil {
 		// No merge base with the default branch: a fast-forward of the branch's own
-		// remote ref is a base the gate can judge from, and is the wide base too.
+		// remote ref is the base for COVERAGE (the commits the push adds).
 		ff := ""
 		if root != "" {
-			ff = fastForwardBase(root, dests, bad)
+			ff = fastForwardBase(root, dests, bad, strings.Join(args, " "))
 		}
 		if ff == "" {
 			return v, err
@@ -279,7 +280,15 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	// a deleted refusal is always read against the wide base.
 	wide := base
 	rg := pushRange(v.root, dests, bad)
-	if rg.ok {
+	if noBase != nil {
+		// The own ref already holds whatever an earlier waived push sent, so
+		// removals are read from the true fork point (the range's base), never
+		// from that ref. With no fork point there is nothing to read them from.
+		if !rg.ok {
+			return v, noBase
+		}
+		wide = rg.base
+	} else if rg.ok {
 		base = rg.base
 		// Said only when it CHANGES the verdict's scope: the hook runs before
 		// every push on the machine, and a line that says what the old rule

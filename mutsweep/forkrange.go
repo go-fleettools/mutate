@@ -49,10 +49,19 @@ package main
 //     remote that holds HEAD's commits makes them "already pushed". The old rule
 //     had the same weakness (a forged refs/remotes/origin/main silenced it): it
 //     is a limit of reading refs, not of this range.
-//   - A branch stacked on a pushed branch is judged on its own commits only:
-//     the others were judged when they were pushed.
+//   - A branch stacked on a pushed branch is judged on its own commits only for
+//     coverage. The commits underneath were pushed, which does NOT mean they were
+//     judged: a push made with plain git or under the gate's waiver was at most
+//     shown. (Partial vouching narrows: g.go,h.go becomes h.go.)
 //   - Whatever a refusal the commits DELETE needs is read on every path
 //     (judgeRemoved), against the old base.
+//   - With no merge base with the default branch, the branch's own remote-tracking
+//     ref is the coverage base when the push is a fast-forward of HEAD (one
+//     destination, a source that is HEAD or the current branch), and removals
+//     are read from the range's fork point; without one the refusal stands. A
+//     forged own tracking ref is trusted, as a forged origin/main is.
+//   - A remote named like another's prefix and sub-path (origin/self at a local
+//     URL) matches --remotes=origin: forgery class, not closed.
 
 import (
 	"fmt"
@@ -121,18 +130,17 @@ func pushWords(args string) (words []string, bad string) {
 	return words, ""
 }
 
-// destinations names the remote-tracking refs (without refs/remotes/) that a
-// push with these gitpush arguments would overwrite. When it cannot, it returns
-// no refs and the reason: judge then uses the old base and says why.
-func destinations(root, args string) (dests []string, bad string) {
+// pushPositionals are the words of a gitpush command line that are not options:
+// the remote, then the refspecs. A reason instead when the line cannot be read
+// or pushes more than one branch.
+func pushPositionals(args string) (pos []string, bad string) {
 	f, bad := pushWords(args)
 	if bad != "" {
 		return nil, bad
 	}
-	var pos []string
 	for i := 0; i < len(f); i++ {
 		switch {
-		case f[i] == "--all" || f[i] == "--mirror":
+		case f[i] == "--all" || f[i] == "--branches" || f[i] == "--mirror":
 			return nil, "`" + f[i] + "` pushes more than one branch"
 		case f[i] == "-C" || f[i] == "-c" || f[i] == "--repo" || strings.HasPrefix(f[i], "--repo="):
 			return nil, "`" + f[i] + "` changes the repository or the remote this push goes to"
@@ -142,6 +150,42 @@ func destinations(root, args string) (dests []string, bad string) {
 		default:
 			pos = append(pos, f[i])
 		}
+	}
+	return pos, ""
+}
+
+// sendsHead reports whether the push these arguments describe sends what HEAD
+// is: no refspec, or one whose source is HEAD or the current branch. The gate
+// judges HEAD, so any other source (`evil:feature`) is a push it has not read.
+func sendsHead(root, args string) bool {
+	pos, bad := pushPositionals(args)
+	if bad != "" {
+		return false
+	}
+	branch := ""
+	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		branch = strings.TrimSpace(string(out))
+	}
+	for i, spec := range pos {
+		if i == 0 {
+			continue // the remote
+		}
+		src, _, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
+		src = strings.TrimPrefix(src, "refs/heads/")
+		if src != "HEAD" && (branch == "" || src != branch) {
+			return false
+		}
+	}
+	return true
+}
+
+// destinations names the remote-tracking refs (without refs/remotes/) that a
+// push with these gitpush arguments would overwrite. When it cannot, it returns
+// no refs and the reason: judge then uses the old base and says why.
+func destinations(root, args string) (dests []string, bad string) {
+	pos, bad := pushPositionals(args)
+	if bad != "" {
+		return nil, bad
 	}
 	branch := ""
 	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
@@ -245,8 +289,8 @@ func pushRemote(root, branch string) string {
 // fast-forward and the commits it adds are exactly those after it. "" for a
 // branch that is new on the remote or a push that is not a fast-forward: the
 // refusal for a missing base then stands.
-func fastForwardBase(root string, dests []string, bad string) string {
-	if bad != "" || len(dests) != 1 {
+func fastForwardBase(root string, dests []string, bad, args string) string {
+	if bad != "" || len(dests) != 1 || !sendsHead(root, args) {
 		return ""
 	}
 	// A ref that does not exist gives "", which is no ancestor of HEAD either.
