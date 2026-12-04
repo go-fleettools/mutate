@@ -259,6 +259,54 @@ func TestUnlistedCommandsCarryingTheNameAreRefused(t *testing.T) {
 	}
 }
 
+// Guards that stand between the walker and a nil or empty value: each input
+// below reaches one, and the answer is asserted, not merely survived.
+func TestGuardsAgainstEmptyValuesAnswerRatherThanCrash(t *testing.T) {
+	cwd := t.TempDir()
+	// A pipe whose right side holds nodes that are not commands (allInert).
+	noPanic(t, "pipe into a statement list", func() {
+		if code, _, errb, _ := review58Run("echo gitpush | cat | cat", cwd); code != 0 {
+			t.Errorf("a pipe of readers: exit %d, want 0\n%s", code, errb)
+		}
+	})
+	// A call with no command word: an assignment alone, and one beside a name.
+	noPanic(t, "a bare assignment", func() {
+		if code, _, errb, _ := review58Run("X=1; echo gitpush", cwd); code != 0 {
+			t.Errorf("a bare assignment: exit %d, want 0\n%s", code, errb)
+		}
+	})
+	noPanic(t, "a bare assignment in a pipe", func() {
+		if code, _, errb, _ := review58Run("echo gitpush | X=1", cwd); code != 0 {
+			t.Errorf("an assignment after a pipe: exit %d, want 0\n%s", code, errb)
+		}
+	})
+	// A wrapper that leaves no command: nothing to judge, so nothing refused;
+	// a command word must not be read from an empty argv.
+	noPanic(t, "a wrapper with no command", func() {
+		for _, c := range []string{"env; echo gitpush", "nohup", "time", "env X=1", "nice -n 5"} {
+			if code, _, errb, _ := review58Run(c, cwd); code != 0 {
+				t.Errorf("%q: exit %d, want 0\n%s", c, code, errb)
+			}
+		}
+	})
+	noPanic(t, "wordText of no word", func() {
+		if got, whole := wordText(nil); got != "" || !whole {
+			t.Errorf("wordText(nil) = %q %v, want \"\" true", got, whole)
+		}
+	})
+	noPanic(t, "a double-quoted word with an expansion", func() {
+		got, whole := wordText(firstWord(t, `"a$X" y`))
+		if got != "a" || whole {
+			t.Errorf(`wordText("a$X") = %q %v, want "a" false`, got, whole)
+		}
+	})
+	noPanic(t, "braces of a word without a brace", func() {
+		if braces("abc") || braces("") {
+			t.Error("braces of a word with no brace is true")
+		}
+	})
+}
+
 // getopt accepts an abbreviation of a long option of env only when it is
 // unambiguous.
 func TestEnvLongOptionsResolveOnlyWhenUnambiguous(t *testing.T) {
