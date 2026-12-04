@@ -103,6 +103,9 @@ type ref struct {
 	body string
 	ors  []string
 	line int // where the `if` starts; not part of what the refusal is (id)
+	// swept marks a refusal that came from the ledger, not from the base's tree: a
+	// guard of this branch's own, whose body is a draft's. See removedFrom.
+	swept bool
 }
 
 func (r ref) id() string { return r.cond + "\x00" + r.body }
@@ -292,7 +295,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 				fr = get(funcKey(fd), fd.Name.Name)
 			}
 		}
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, false})
 	}
 	return out, nil
 }
@@ -430,6 +433,10 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		for _, b := range was.refs {
 			switch {
 			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
+			case b.swept && slices.ContainsFunc(now.refs, func(r ref) bool { return r.cond == b.cond }):
+				// ⛔ A guard of this branch's sweeps that HEAD still holds with the same
+				// condition is not removed: its body is a draft's, and the base never
+				// had it to be weakened.
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:
