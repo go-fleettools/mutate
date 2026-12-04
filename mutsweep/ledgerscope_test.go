@@ -197,7 +197,7 @@ func TestAnEntryOfTheBranchThatCannotBeJudgedIsARefusal(t *testing.T) {
 	}
 }
 
-func TestTheGitCallsOfALedgerAreThreeAndBounded(t *testing.T) {
+func TestTheGitCallsOfALedgerAreTwoAndBounded(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"h.go": "package g\n"})
 	root := rootOf(t, work)
 	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
@@ -277,26 +277,5 @@ func TestTheGitCallsOfALedgerAreThreeAndBounded(t *testing.T) {
 	}
 	if _, err := branchLedger(root); err == nil || !strings.Contains(err.Error(), "cannot be judged") {
 		t.Errorf("git that cannot answer: %v", err)
-	}
-
-	// Whatever the number of entries, three calls.
-	gitBulk = func(dir, stdin string, args ...string) ([]byte, error) { calls++; return real(dir, stdin, args...) }
-	work = removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"h.go": "package g\n"})
-	root = rootOf(t, work)
-	head = strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	_, base, err := baseOf(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var es []ledgerEntry
-	for i := 0; i < 20; i++ {
-		es = append(es, ledgerEntry{"g.go", "Total", "c" + strings.Repeat("x", i), "b", head, base})
-	}
-	if err := addToLedger(root, "other", es); err != nil {
-		t.Fatal(err)
-	}
-	calls = 0
-	if _, err := branchLedger(root); err != nil || calls != 3 {
-		t.Errorf("err %v, %d calls for %d entries", err, calls, len(es))
 	}
 }

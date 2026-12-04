@@ -433,10 +433,10 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		for _, b := range was.refs {
 			switch {
 			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
-			case b.swept && slices.ContainsFunc(now.refs, func(r ref) bool { return r.cond == b.cond }):
-				// ⛔ A guard of this branch's sweeps that HEAD still holds with the same
-				// condition is not removed: its body is a draft's, and the base never
-				// had it to be weakened.
+			case b.swept && slices.ContainsFunc(now.refs, func(r ref) bool { return strings.Contains(r.cond, b.cond) }):
+				// ⛔ A guard of the ledger that HEAD still holds with the same condition,
+				// or one that contains it (a draft edited before its commit), is not
+				// removed: its body is a draft's, and the base never had it.
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:
@@ -594,8 +594,24 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.unread = append(v.unread, err.Error())
 	}
 	files := judgedFiles(list)
+	var touched []string // what the push changes at all, asked once and only if needed
+	asked := false
 	for _, f := range slices.Sorted(maps.Keys(swept)) {
-		if !slices.Contains(files, f) {
+		if slices.Contains(files, f) {
+			continue
+		}
+		if !asked {
+			asked = true
+			all, err := gitOut(v.root, append(slices.Clone(args[:3]), args[4:]...)...)
+			if err != nil {
+				v.failed = append(v.failed, "refusals removed: "+err.Error())
+				return
+			}
+			touched = judgedFiles(all)
+		}
+		// ⛔ A ledger entry's file the push does not touch holds no guard the push
+		// removed, whatever a sibling branch swept there.
+		if slices.Contains(touched, f) {
 			files = append(files, f)
 		}
 	}
