@@ -239,6 +239,19 @@ func TestTheGitCallsOfALedgerAreTwoAndBounded(t *testing.T) {
 	if _, err := reachOf(root, []string{fakeID}); err == nil || !strings.Contains(err.Error(), "answered 2 lines") {
 		t.Errorf("a miscount: %v", err)
 	}
+	gitBulk = func(string, string, ...string) ([]byte, error) { return []byte("a\n"), nil }
+	if _, err := reachOf(root, []string{fakeID, head}); err == nil || !strings.Contains(err.Error(), "answered 1 lines") {
+		t.Errorf("too few answers: %v", err)
+	}
+	gitBulk = func(_ string, _ string, args ...string) ([]byte, error) {
+		if args[0] == "cat-file" {
+			return nil, errors.New("cat-file failed")
+		}
+		return nil, nil
+	}
+	if _, err := reachOf(root, []string{fakeID}); err == nil || !strings.Contains(err.Error(), "cat-file failed") {
+		t.Errorf("cat-file: %v", err)
+	}
 	gitBulk = func(_ string, _ string, args ...string) ([]byte, error) {
 		if args[0] == "rev-list" {
 			return nil, errors.New("rev-list failed")
