@@ -438,8 +438,8 @@ func TestARemoteNamedLikeAnOptionIsNeverAskedAbout(t *testing.T) {
 	if tips, err := lsRemote(work, "--refs"); err == nil {
 		t.Errorf("lsRemote(--refs) listed %v: the name was read as an option", tips)
 	}
-	if ids := remoteIdentity(work, "--push"); len(ids) != 0 {
-		t.Errorf("remoteIdentity(--push) = %v", ids)
+	if ids, _, ok := remoteIdentity(work, "--push"); ok || len(ids) != 0 {
+		t.Errorf("remoteIdentity(--push) = %v, %v: an unknown remote has no identity", ids, ok)
 	}
 }
 

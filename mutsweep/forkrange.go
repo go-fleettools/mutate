@@ -75,13 +75,14 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -403,7 +404,7 @@ var lsRemoteTimeout = 20 * time.Second
 // lsRemote lists the commits a remote's SERVER advertises right now, heads and
 // tags only. It is a variable so a test can say what a server advertises.
 var lsRemote = func(root, remote string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), lsRemoteTimeout)
+	ctx, cancel := boundCtx(lsRemoteTimeout)
 	defer cancel()
 	// --end-of-options: a remote named --refs or -q is a name, not an option.
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--heads", "--tags", "--end-of-options", remote)
@@ -412,6 +413,9 @@ var lsRemote = func(root, remote string) ([]string, error) {
 	out := &capWriter{max: lsRemoteMax}
 	cmd.Stdout = out
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%w (%v)", errDeadline, ctx.Err())
+	}
 	if out.over {
 		return nil, fmt.Errorf("more than %d bytes of output", lsRemoteMax)
 	}
@@ -500,20 +504,33 @@ func normalURL(u string) string {
 	case i >= 0 && u[i] == ':': // host:path, the scp spelling
 		host, path = u[:i], u[i+1:]
 	default: // a local path
-		return strings.TrimSuffix(strings.TrimRight(filepath.ToSlash(filepath.Clean(u)), "/"), ".git")
+		return trimDotGit(strings.TrimRight(filepath.ToSlash(filepath.Clean(u)), "/"))
 	}
 	host = strings.TrimPrefix(strings.ToLower(host), "www.")
+	if host == "ssh.github.com" { // GitHub's ssh over port 443 is github.com
+		host = "github.com"
+	}
 	var segs []string
 	for _, s := range strings.Split(path, "/") {
 		if s != "" {
 			segs = append(segs, s)
 		}
 	}
-	path = strings.TrimSuffix(strings.Join(segs, "/"), ".git")
+	path = trimDotGit(strings.Join(segs, "/"))
 	if host == "github.com" { // owner and repository are case-blind there
 		path = strings.ToLower(path)
 	}
 	return host + "/" + path
+}
+
+// trimDotGit drops one trailing .git, in any case. The case of a path on other
+// hosts (GHE, GitLab) is kept: whether it is blind is the host's setting, and
+// treating two paths as one is the unsafe error, so they stay two (a stated limit).
+func trimDotGit(p string) string {
+	if n := len(p) - 4; n >= 0 && strings.EqualFold(p[n:], ".git") {
+		return p[:n]
+	}
+	return p
 }
 
 // defaultPort is a port that says nothing: the scheme implies it.
@@ -521,21 +538,29 @@ var defaultPort = map[string]bool{"22": true, "80": true, "443": true, "9418": t
 
 // remoteIdentity is every address a remote is reached by, fetch and push, after
 // insteadOf and pushInsteadOf, normalised: two names with one address are one remote.
-func remoteIdentity(root, name string) map[string]bool {
-	ids := map[string]bool{}
+// network says every address the remote is FETCHED from, after insteadOf, is a
+// network URL: a remote rewritten to a local path or file:// is a disk. ok is
+// false when git could not say: such a remote has no identity, and an empty one
+// must never read as "equal to nothing".
+func remoteIdentity(root, name string) (ids map[string]bool, network, ok bool) {
+	ids, network = map[string]bool{}, true
 	for _, flag := range []string{"", "--push"} {
 		args := []string{"remote", "get-url", "--all"}
 		if flag != "" {
 			args = append(args, flag)
 		}
-		out, _ := gitOut(root, append(args, "--end-of-options", name)...) // an unknown remote has none: no identity
+		out, err := gitOut(root, append(args, "--end-of-options", name)...)
+		if err != nil {
+			return nil, false, false
+		}
 		for _, u := range strings.Split(string(out), "\n") {
 			if u = strings.TrimSpace(u); u != "" {
 				ids[normalURL(u)] = true
+				network = network && (flag != "" || isNetworkURL(u))
 			}
 		}
 	}
-	return ids
+	return ids, network, true
 }
 
 // forkPoint is the range of a branch with no merge base with the default branch,
@@ -547,27 +572,64 @@ func remoteIdentity(root, name string) map[string]bool {
 // so its fork point is an ancestor of a tip a server shows. With none, it is not
 // ok and the refusal stands.
 func forkPoint(root, remote string) rangeOf {
-	dest := remoteIdentity(root, remote)
-	var tips []string
+	nets := remoteNetwork(root)
+	dest := map[string]bool{normalURL(remote): true} // a URL given instead of a name is its own address
+	if _, configured := nets[remote]; configured {
+		ids, _, ok := remoteIdentity(root, remote)
+		if !ok {
+			return rangeOf{said: fmt.Sprintf("the address of the destination %s cannot be read, so no other remote can be told from it", remote)}
+		}
+		dest = ids
+	}
 	said := "no other repository (by address, not by name) is a remote of this clone"
-	for name, net := range remoteNetwork(root) {
+	var names []string
+	for name, net := range nets {
 		if !net || name == remote || !isBranchName(root, name) {
 			continue
 		}
-		same := false
-		for id := range remoteIdentity(root, name) {
-			same = same || dest[id]
-		}
-		if same {
+		ids, network, ok := remoteIdentity(root, name)
+		if !ok || !network { // unreadable, or a disk behind insteadOf: not another server
 			continue
 		}
-		t, err := lsRemote(root, name)
-		if err != nil {
+		same := false
+		for id := range ids {
+			same = same || dest[id]
+		}
+		if !same {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	// One deadline for all of them, and all at once: the hook is killed at 30 s
+	// and a killed hook lets the push through.
+	type listing struct {
+		tips []string
+		err  error
+	}
+	got := make([]listing, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i].tips, got[i].err = lsRemote(root, name)
+		}()
+	}
+	wg.Wait()
+	var tips, slow []string
+	for i, name := range names {
+		if err := got[i].err; err != nil {
+			if errors.Is(err, errDeadline) {
+				slow = append(slow, name)
+			}
 			said = fmt.Sprintf("git ls-remote %s failed: %v", name, err)
 			continue
 		}
-		tips = append(tips, t...)
+		tips = append(tips, got[i].tips...)
 		said = "no other remote advertises a commit this clone holds"
+	}
+	if len(slow) > 0 {
+		return rangeOf{said: fmt.Sprintf("deadline: git ls-remote %s did not answer in time (the whole judgement has %v)", strings.Join(slow, ", "), hookBudget)}
 	}
 	if len(tips) == 0 || len(tips) > maxVouchTips {
 		return rangeOf{said: said}

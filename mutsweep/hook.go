@@ -63,7 +63,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,7 +74,36 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// hookBudget is the time the WHOLE judgement of one hook call may take, every
+// git and network call included. Claude Code kills a hook after 30 s and then
+// lets the tool call through, so a slow hook fails OPEN: the judgement must end,
+// with a refusal, well before that.
+var hookBudget = 20 * time.Second
+
+// hookDeadline is when the judgement in progress must be over; zero when none is
+// (the tests that call judge directly).
+var hookDeadline time.Time
+
+// errDeadline says a call was cut off by hookDeadline.
+var errDeadline = errors.New("the hook's deadline ran out")
+
+// boundCtx is a context that ends at hookDeadline, or sooner when max says so
+// (max <= 0: no sooner).
+func boundCtx(max time.Duration) (context.Context, context.CancelFunc) {
+	dl := hookDeadline
+	if max > 0 {
+		if at := time.Now().Add(max); dl.IsZero() || at.Before(dl) {
+			dl = at
+		}
+	}
+	if dl.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), dl)
+}
 
 // skipEnv is the waiver's variable, as a command prefix.
 const skipEnv = "MUTSWEEP_SKIP"
@@ -235,10 +266,16 @@ func resolveDir(dir, arg string) string {
 // merge-base that worked, or a file the diff just listed that HEAD does not
 // hold, cannot be arranged in a real repository.
 var gitOut = func(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	ctx, cancel := boundCtx(0)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.WaitDelay = time.Second
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), errDeadline)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 	}
@@ -673,6 +710,8 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
+	hookDeadline = time.Now().Add(hookBudget)
+	defer func() { hookDeadline = time.Time{} }()
 	var p hookPayload
 	if err := json.NewDecoder(in).Decode(&p); err != nil {
 		return systemMessage(stdout, "mutsweep gate: NOT JUDGED, the hook payload could not be read ("+
