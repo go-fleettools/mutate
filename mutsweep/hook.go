@@ -89,6 +89,8 @@ type hookPayload struct {
 type push struct {
 	dir  string
 	skip bool
+	// viaC: dir was moved by gitpush's own -C/--dir, which must name a work tree.
+	viaC bool
 	// moved names a git command earlier in the same line that moves HEAD
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
@@ -137,14 +139,7 @@ func pushesIn(command, cwd string) []push {
 	moved := ""
 	var out []push
 	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
-		skip := false
-		for len(f) > 0 && isAssignment(f[0]) {
-			if f[0] == skipEnv+"=1" {
-				skip = true
-			}
-			f = f[1:]
-		}
+		f, skip := unwrap(strings.Fields(seg))
 		if len(f) == 0 {
 			continue
 		}
@@ -152,7 +147,8 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			d, viaC := dirOptions(dir, f[1:])
+			out = append(out, push{dir: d, skip: skip, moved: moved, viaC: viaC})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -162,9 +158,17 @@ func pushesIn(command, cwd string) []push {
 	return out
 }
 
-// splitSegments cuts a command at its control operators. The two-character
-// operators go first, so `||` is not read as two pipes.
+// splitSegments cuts a command at its control operators, outside quotes when
+// the quotes balance (hookwrap.go), so `bash -c 'cd r && gitpush'` stays one
+// segment. The two-character operators go first, so `||` is not two pipes.
 func splitSegments(command string) []string {
+	if s, ok := splitOutsideQuotes(command); ok {
+		return s
+	}
+	return splitNaive(command)
+}
+
+func splitNaive(command string) []string {
 	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
 	return strings.Split(r.Replace(command), "\x00")
 }
@@ -641,7 +645,12 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
+	unreadable := unreadPushes(p.ToolInput.Command)
 	for _, ps := range pushes {
+		if ps.viaC && !isWorkTree(ps.dir) {
+			unreadable = append(unreadable, "gitpush -C "+ps.dir+": not a git work tree")
+			continue
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir); err != nil {
 				unjudgeable(ps, err)
@@ -699,7 +708,12 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+	// ⛔ FAIL CLOSED (hookwrap.go): a push the hook cannot read is refused,
+	// whatever the waiver says: the waiver names a push it found.
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 || len(unreadable) > 0 {
+		if len(unreadable) > 0 {
+			refuseUnreadPush(stderr, unreadable)
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 		}
