@@ -19,8 +19,16 @@ package main
 //
 // An entry applies to a push when its merge base is an ancestor of HEAD AND one of:
 // it was filed from the branch being pushed (so a rebase keeps it), its commit is
-// an ancestor of HEAD (so a new or renamed branch keeps it), or its commit is not
-// an object this repository knows.
+// in the history of THIS branch (an ancestor of HEAD that the push's own base is
+// not: so a new or renamed branch keeps it), or its commit is not an object this
+// repository knows. A commit of the base or before it is no branch's work: the
+// ledger is the repository's, so it holds drafts of the working tree that another
+// branch swept while sitting on an old commit, and that never reached any history.
+// Judging those refused a push that changed nothing (2026-12-03).
+//
+// Git is asked at most maxLedgerProbes questions, each bounded by gitProbeTimeout.
+// A question it cannot answer is a refusal that names the ledger, not a skipped
+// entry.
 //
 // ⚠ LIMITS:
 //
@@ -40,6 +48,7 @@ package main
 //     against a shortcut, not against someone who edits the repository's internals.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,10 +57,12 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ledgerEntry is one refusal a sweep asked about.
@@ -285,38 +296,121 @@ func editedInPlace(was, now *fnRefusals) func(ref) bool {
 	}
 }
 
-// ancestorOfHead says whether commit is an ancestor of (or is) HEAD.
-func ancestorOfHead(root, commit string) bool {
-	_, err := gitOut(root, "merge-base", "--is-ancestor", commit, "HEAD")
-	return err == nil
+// gitProbeTimeout bounds each reachability question put to git.
+var gitProbeTimeout = 10 * time.Second
+
+// maxLedgerProbes bounds the git questions one push puts to answer for a ledger:
+// a ledger that needs more is refused, not half read.
+const maxLedgerProbes = 512
+
+// gitStatus runs git in dir and returns its exit code. The error is for git not
+// answering at all (it could not be run, or it overran gitProbeTimeout): a code
+// is an answer. A variable so a test can make git fail.
+var gitStatus = func(dir string, args ...string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitProbeTimeout)
+	defer cancel()
+	err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case ctx.Err() != nil:
+		return -1, ctx.Err()
+	case errors.As(err, &exit):
+		return exit.ExitCode(), nil
+	}
+	return -1, err
+}
+
+// probe answers reachability questions about the commits of a ledger, each once,
+// and counts the git calls it makes.
+type probe struct {
+	root  string
+	calls int
+	memo  map[string]bool
+}
+
+// ask runs one git question whose exit code is 0 for yes and one of no for no.
+// Any other code, or no answer, is an error: it is never read as a no.
+func (p *probe) ask(key string, no []int, args ...string) (bool, error) {
+	if got, ok := p.memo[key]; ok {
+		return got, nil
+	}
+	if p.calls++; p.calls > maxLedgerProbes {
+		return false, fmt.Errorf("more than %d git questions to answer", maxLedgerProbes)
+	}
+	code, err := gitStatus(p.root, args...)
+	if err == nil && code != 0 && !slices.Contains(no, code) {
+		err = fmt.Errorf("git %s exited %d", strings.Join(args, " "), code)
+	}
+	if err != nil {
+		return false, err
+	}
+	p.memo[key] = code == 0
+	return code == 0, nil
+}
+
+// ancestor says whether commit is an ancestor of (or is) of: exit 1 is no, and so
+// is 128, which git says for a commit it does not hold (a ledger names commits
+// of histories this clone may never have had). The repository itself was read
+// by baseOf before, so 128 is not "not a repository" here.
+func (p *probe) ancestor(commit, of string) (bool, error) {
+	return p.ask("a\x00"+commit+"\x00"+of, []int{1, 128}, "merge-base", "--is-ancestor", commit, of)
+}
+
+// known says whether commit is an object of the repository: git says 1 or 128
+// for one it does not hold.
+func (p *probe) known(commit string) (bool, error) {
+	return p.ask("k\x00"+commit, []int{1, 128}, "cat-file", "-e", commit+"^{commit}")
 }
 
 // branchLedger is the entries of the repository's ledger that apply to the push
-// from root, by file: see the header for what applies.
-func branchLedger(root string) (map[string][]ledgerEntry, error) {
+// from root, by file: see the header for what applies. base is the merge base of
+// the push, the line between this branch's history and everything before it.
+//
+// git failing to answer is an error, and the entries judged before it are
+// returned with it: the caller refuses the push, it never judges "nothing".
+func branchLedger(root, base string) (map[string][]ledgerEntry, error) {
 	out := map[string][]ledgerEntry{}
 	l, err := readLedger(root)
 	here := branchOf(root)
-	based := map[string]bool{}
-	held := map[string]bool{}
+	p := &probe{root: root, memo: map[string]bool{}}
+	// A ledger that failed to read has no branches, so the loop below runs on a
+	// ledger that was read, and the first question git cannot answer ends it.
 	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
 		for _, e := range l.Branches[branch] {
-			if _, seen := based[e.Base]; !seen {
-				based[e.Base] = ancestorOfHead(root, e.Base)
+			apply, qerr := p.ancestor(e.Base, "HEAD")
+			if apply && branch != here && qerr == nil {
+				apply, qerr = onThisBranch(p, e.Commit, base)
 			}
-			if !based[e.Base] {
-				continue
+			if qerr != nil {
+				dir, name, _ := ledgerAt(l.Repo)
+				return out, fmt.Errorf("branch ledger %s cannot be judged (entry %s:%s at %s): %w",
+					filepath.Join(dir, name), e.File, e.Fn, e.Commit, qerr)
 			}
-			if _, seen := held[e.Commit]; !seen {
-				_, known := gitOut(root, "cat-file", "-e", e.Commit+"^{commit}")
-				held[e.Commit] = known != nil || ancestorOfHead(root, e.Commit)
-			}
-			if branch == here || held[e.Commit] {
+			if apply {
 				out[e.File] = append(out[e.File], e)
 			}
 		}
 	}
 	return out, err
+}
+
+// onThisBranch says whether a commit that another branch filed an entry at is
+// this branch's: no object here (its history was rewritten), or in base..HEAD.
+// A commit of the base or before it is no branch's work: an entry filed there was
+// a draft of the working tree that no commit of this history ever held.
+func onThisBranch(p *probe, commit, base string) (bool, error) {
+	known, err := p.known(commit)
+	if !known || err != nil {
+		return !known && err == nil, err
+	}
+	inHead, err := p.ancestor(commit, "HEAD")
+	if !inHead || err != nil {
+		return false, err
+	}
+	inBase, err := p.ancestor(commit, base)
+	return !inBase, err
 }
 
 // overlay adds the ledger's refusals of file f to the base's, where it does not
