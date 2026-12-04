@@ -53,8 +53,22 @@ package main
 //     coverage. The commits underneath were pushed, which does NOT mean they were
 //     judged: a push made with plain git or under the gate's waiver was at most
 //     shown. (Partial vouching narrows: g.go,h.go becomes h.go.)
-//   - Whatever a refusal the commits DELETE needs is read on every path
-//     (judgeRemoved), against the old base.
+//   - Whatever a refusal the commits DELETE needs is read (judgeRemoved) against
+//     the WIDE base, the merge base with origin/HEAD, whoever else holds the
+//     commits: a vouching server narrows only which added lines are judged for
+//     COVERAGE. The one exception is a branch with no merge base at all, whose
+//     removals base can only come from a voucher (next item).
+//   - ANY other network remote the pusher configures, a second fork they own
+//     included, can narrow the COVERAGE range once it advertises the commits
+//     (removals are not narrowed). The hook names that remote and tip in its output.
+//     A remote at a loopback, link-local or private address, a `localhost` or a
+//     bare hostname never vouches (the URL host after insteadOf is read, DNS is
+//     not: any doubt, such as a numeric host spelling, refuses to vouch).
+//   - Every push contacts every such remote once (git ls-remote, the user's own
+//     transports), within lsRemoteTimeout, shorter than the hook's budget: a remote
+//     that does not answer in time simply does not vouch, which judges MORE.
+//   - An ssh host alias (git@gh-work:o/r) is not the same address as github.com,
+//     and GHE/GitLab path case is kept: two addresses, the safe direction.
 //   - With no merge base with the default branch, the branch's own remote-tracking
 //     ref is the coverage base when the push is a fast-forward of HEAD (one
 //     destination, a source that is HEAD or the current branch), and removals
@@ -64,8 +78,9 @@ package main
 //     ls-remote, heads and tags, timeout, bounded). A tracking ref never
 //     vouches; an ls-remote failure is no voucher and the push is refused.
 //     A forged own tracking ref is still trusted for coverage.
-//   - A waived throwaway push to a WRITABLE upstream also vouches, since the
-//     upstream then advertises it; the gate cannot tell the two apart.
+//   - A waived throwaway push to a WRITABLE upstream also vouches (coverage only,
+//     on a branch with a merge base), since the upstream then advertises it; the
+//     gate cannot tell the two apart.
 //   - GIT_* assignments before the command (also via export) can carry a push
 //     refspec the hook never reads: they make the push "cannot be read".
 //   - On the normal path (a merge base exists) the refspec source is not read:
@@ -77,6 +92,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,6 +120,69 @@ func realNetworkURL(u string) bool {
 	}
 	at, colon, slash := strings.Index(u, "@"), strings.Index(u, ":"), strings.Index(u, "/")
 	return at > 0 && colon > at+1 && (slash < 0 || slash > colon)
+}
+
+// publicHost says whether a remote URL's host is somewhere other than this
+// machine or its local network, the only kind of server that may vouch. It is a
+// variable so the tests, whose servers are on 127.0.0.1, can say otherwise.
+var publicHost = realPublicHost
+
+// urlHost is the host of a network URL (scheme://[user@]host[:port]/path or the
+// scp form [user@]host:path), "" when it cannot be told with certainty: an
+// empty host, or more than one `@` (parsers disagree on which one ends the user).
+func urlHost(u string) string {
+	auth := strings.TrimSpace(u)
+	if _, rest, ok := strings.Cut(auth, "://"); ok {
+		auth = rest
+		if s := strings.IndexAny(auth, "/?#"); s >= 0 {
+			auth = auth[:s]
+		}
+	}
+	if strings.Count(auth, "@") > 1 {
+		return ""
+	}
+	if _, after, ok := strings.Cut(auth, "@"); ok {
+		auth = after
+	}
+	if strings.HasPrefix(auth, "[") { // [v6]:port or [v6]:path
+		end := strings.Index(auth, "]")
+		if end < 0 {
+			return ""
+		}
+		return auth[1:end]
+	}
+	if c := strings.Index(auth, ":"); c >= 0 { // :port, or the scp path
+		auth = auth[:c]
+	}
+	if s := strings.Index(auth, "/"); s >= 0 { // the scp form with a slash before any colon
+		auth = auth[:s]
+	}
+	return auth
+}
+
+// realPublicHost reads the URL's host, DNS not consulted. False on any doubt:
+// loopback (127/8, ::1, localhost), link-local (169.254/16, fe80::/10), private
+// (RFC 1918, fc00::/7), shared address space (100.64/10), unspecified or
+// multicast addresses, a bare hostname with no dot, a numeric spelling that is
+// not a plain address (0x7f.1, 127.1, 2130706433), a zone or percent-encoding.
+func realPublicHost(u string) bool {
+	h := strings.TrimSuffix(strings.ToLower(urlHost(u)), ".")
+	if h == "" || strings.ContainsAny(h, "%\\ ") {
+		return false
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1]&0xc0 == 0x40 {
+			return false
+		}
+		return !(ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+			ip.IsUnspecified() || ip.IsMulticast())
+	}
+	dot := strings.LastIndex(h, ".")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || dot < 0 {
+		return false
+	}
+	last := h[dot+1:]
+	return last != "" && (last[0] < '0' || last[0] > '9')
 }
 
 // remoteNetwork reads every `remote.<name>.url` in ONE call: configured remote
@@ -398,8 +477,10 @@ func pushRange(root string, dests []string, bad string) rangeOf {
 // maxVouchTips bounds the tips one forkPoint call passes to git.
 var maxVouchTips = 5000
 
-// lsRemoteTimeout bounds the one network call forkPoint makes per remote.
-var lsRemoteTimeout = 20 * time.Second
+// lsRemoteTimeout bounds the one network call forkPoint makes per remote. It is
+// well inside hookBudget (20 s) so that a remote that does not answer leaves the
+// fallback time to run: it does not vouch, which judges more, never less.
+var lsRemoteTimeout = 8 * time.Second
 
 // lsRemote lists the commits a remote's SERVER advertises right now, heads and
 // tags only. It is a variable so a test can say what a server advertises.
@@ -556,7 +637,7 @@ func remoteIdentity(root, name string) (ids map[string]bool, network, ok bool) {
 		for _, u := range strings.Split(string(out), "\n") {
 			if u = strings.TrimSpace(u); u != "" {
 				ids[normalURL(u)] = true
-				network = network && (flag != "" || isNetworkURL(u))
+				network = network && (flag != "" || (isNetworkURL(u) && publicHost(u)))
 			}
 		}
 	}
@@ -616,7 +697,7 @@ func forkPoint(root, remote string) rangeOf {
 		}()
 	}
 	wg.Wait()
-	var tips, slow []string
+	var tips, owner, slow []string
 	for i, name := range names {
 		if err := got[i].err; err != nil {
 			if errors.Is(err, errDeadline) {
@@ -625,11 +706,15 @@ func forkPoint(root, remote string) rangeOf {
 			said = fmt.Sprintf("git ls-remote %s failed: %v", name, err)
 			continue
 		}
-		tips = append(tips, got[i].tips...)
+		for _, tip := range got[i].tips {
+			tips, owner = append(tips, tip), append(owner, name)
+		}
 		said = "no other remote advertises a commit this clone holds"
 	}
-	if len(slow) > 0 {
-		return rangeOf{said: fmt.Sprintf("deadline: git ls-remote %s did not answer in time (the whole judgement has %v)", strings.Join(slow, ", "), hookBudget)}
+	// A remote that did not answer in time does not vouch: the others still do, or
+	// the old base stands, which judges more. Only the whole deadline refuses.
+	if len(slow) > 0 && len(tips) == 0 {
+		said = fmt.Sprintf("deadline: git ls-remote %s did not answer in time (the whole judgement has %v)", strings.Join(slow, ", "), hookBudget)
 	}
 	if len(tips) == 0 || len(tips) > maxVouchTips {
 		return rangeOf{said: said}
@@ -640,7 +725,28 @@ func forkPoint(root, remote string) rangeOf {
 	if !rg.ok && rg.said == "" {
 		rg.said = said
 	}
+	if rg.ok {
+		rg.why += "; vouched by " + voucher(root, rg.base, tips, owner)
+	}
 	return rg
+}
+
+// maxVouchProbe bounds the advertised tips voucher tests one by one.
+var maxVouchProbe = 200
+
+// voucher names the remote and the advertised tip that hold base, for the
+// message: the first tip that has it as an ancestor (git-merge-base(1)
+// --is-ancestor). A tip whose object is not here, or past the bound, is no name.
+func voucher(root, base string, tips, owner []string) string {
+	for i, tip := range tips {
+		if i >= maxVouchProbe {
+			break
+		}
+		if _, err := gitOut(root, "merge-base", "--is-ancestor", base, tip); err == nil {
+			return "remote " + owner[i] + ", tip " + tip[:10]
+		}
+	}
+	return "remote " + owner[0] + " (or another that answered)"
 }
 
 // destRemote is the remote the gitpush arguments send to.

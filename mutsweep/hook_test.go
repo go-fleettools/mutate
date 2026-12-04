@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 	// absolute path stands for a network URL here. A relative path, `.`, is
 	// still this disk (forkrange.go).
 	isNetworkURL = func(u string) bool { return realNetworkURL(u) || filepath.IsAbs(u) || strings.HasPrefix(u, "/") }
+	// Likewise their servers are on this machine (a bare repository, 127.0.0.1):
+	// the tests of the host rule put realPublicHost back.
+	publicHost = func(string) bool { return true }
 	before := packageDirState()
 	code := m.Run()
 	os.RemoveAll(dir)

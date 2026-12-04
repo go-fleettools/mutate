@@ -337,7 +337,9 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	// base (the merge base with the remote's default branch) is the WIDE base.
 	// Only the mutation-coverage range narrows below it: a ref that holds the
 	// commits says they were fetched or pushed, not that the gate judged them, so
-	// a deleted refusal is always read against the wide base.
+	// a deleted refusal is read against the wide base on every path that has one.
+	// Only the no-merge-base path below takes its removals base from a voucher,
+	// for want of any other.
 	wide := base
 	rg := pushRange(v.root, dests, bad)
 	// What ANOTHER server vouches for is never judged again, whatever the
@@ -350,7 +352,9 @@ func judge(dir string, args ...string) (verdictOf, error) {
 		if vouched.base != wide {
 			v.notes = append(v.notes, "range in "+v.root+": "+vouched.why)
 		}
-		base, wide = vouched.base, vouched.base
+		// The voucher narrows the COVERAGE range only; wide stays where it was, so a
+		// guard a commit deletes is read whoever else holds that commit.
+		base = vouched.base
 	} else if noBase != nil {
 		// The destination remote already holds whatever an earlier waived push, or a
 		// throwaway branch, sent: removals are read from a fork point that ONLY
@@ -480,9 +484,18 @@ func underSkippedDir(f string) bool {
 // before this push and are not its to answer for -- they are judged when their
 // own lines change, and a full sweep remains the way to audit them all.
 func judgeFile(v *verdictOf, base, f string) {
+	// A deadline is a refusal of its own (failed, waivable only in public), never
+	// "NOT JUDGED", which on its own is allowed.
+	unjudged := func(err error) {
+		if errors.Is(err, errDeadline) {
+			v.failed = append(v.failed, f+": "+err.Error())
+			return
+		}
+		v.unjudged = append(v.unjudged, f+": "+err.Error())
+	}
 	src, err := gitOut(v.root, "show", "HEAD:"+f)
 	if err != nil {
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
+		unjudged(err)
 		return
 	}
 	if isGenerated(src) {
@@ -492,7 +505,7 @@ func judgeFile(v *verdictOf, base, f string) {
 	d, name := filepath.Join(v.root, filepath.Dir(f)), filepath.Base(f)
 	in, _, err := partitionByBuild(d, []string{name})
 	if err != nil {
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
+		unjudged(err)
 		return
 	}
 	if len(in) == 0 {
@@ -500,12 +513,12 @@ func judgeFile(v *verdictOf, base, f string) {
 	}
 	gs, err := guardsIn(d, name, src, false)
 	if err != nil {
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
+		unjudged(err)
 		return
 	}
 	changed, err := changedLines(v.root, base, f)
 	if err != nil {
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
+		unjudged(err)
 		return
 	}
 	var mine []guard
