@@ -203,9 +203,7 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 		{work, "echo x & gitpush origin feature"},
 		{work, "cat f & gitpush origin feature"},
 		{work, `echo "$(gitpush origin feature)"`},
-		{work, "cat <(gitpush origin feature)"},
 		{work, "echo `gitpush origin feature`"},
-		{work, "diff <(gitpush origin feature) f"},
 	} {
 		code, _, why := hookOn(t, c.cwd, c.cmd)
 		if code != 2 || why != bareWhy {

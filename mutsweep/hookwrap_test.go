@@ -86,7 +86,6 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		"cat <<EOF\n$(gitpush origin x)\nEOF",
 		"cat > $(gitpush origin x)",
 		"if gitpush origin x; then :; fi",
-		"diff <(gitpush origin x) f",
 		"echo `gitpush origin x`",
 		`echo "$(gitpush origin x 2>&1)"`,
 	} {
@@ -109,7 +108,7 @@ func TestWrappedPushesAreFound(t *testing.T) {
 	}
 	// zsh runs the last element of a pipeline in the current shell: its cd leaks,
 	// so the push after it is in a directory the hook cannot follow.
-	if got, unread := scanCommand("echo a | cd /x; gitpush", "/a"); len(got) != 0 || len(unread) != 1 {
+	if got, unread := scanCommand("echo a | cd /x; gitpush", "/a"); len(got) != 0 || len(unread) == 0 {
 		t.Errorf("a cd ending a pipeline: %+v, unread %q", got, unread)
 	}
 	// And one that does leaks: a block runs in the current shell.
@@ -281,18 +280,12 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		"source ./push.sh",
 		"sh script.sh",
 		`sh -c "git  push origin x"`,
-		"git -c core.x=y log gitpush",
-		"git -C /x -c y=z status gitpush",
-		"git -C /x status gitpush",
-		"git --no-pager log gitpush",
 		"git log gitpush",
 		"git",
 		"go run ./cmd/tool",
 		"go build ./cmd/gitpush",
 		"go",
-		"find . -name gitpush",
 		"rg gitpush x",
-		"man gitpush",
 		"export GIT_PAGER=cat; git log -1",
 		"GIT_DIR=/x true; ls",
 		"cd ~/x && git push origin x",
@@ -309,6 +302,38 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		}
 		if len(got) != 0 {
 			t.Errorf("%q: seen as a push %+v", cmd, got)
+		}
+	}
+}
+
+// Round 4: what the exact list no longer lets pass. Each is a false red that
+// reads the name without running it, accepted so that the list stays small.
+func TestTheExactListRefusesWhatItDoesNotKnow(t *testing.T) {
+	for _, cmd := range []string{
+		"git -c core.x=y log gitpush",
+		"git -C /x -c y=z status gitpush",
+		"git -C /x status gitpush",
+		"git --no-pager log gitpush",
+		"git rebase origin/fix/gitpush",
+		"git submodule status cmd/gitpush",
+		"find . -name gitpush",
+		"man gitpush",
+		"less cmd/gitpush/main.go",
+		"ln -sf ~/go/bin/gitpush ~/.local/bin/gitpush",
+		"install -m 0755 gitpush ~/.local/bin/gitpush",
+		"tree cmd/gitpush",
+		"codesign -dv ~/.local/bin/gitpush",
+		"open https://example.org/cmd/gitpush",
+		"echo gitpush | pbcopy",
+		"awk '/gitpush/' f",
+		"echo gitpush | tee out.txt",
+		"cat ~/.local/bin/gitpush | strings",
+		"diff <(gitpush origin x) f",
+		"for f in cmd/gitpush/*.go; do gofmt -l \"$f\"; done",
+		"f() { grep gitpush \"$1\"; }; f x",
+	} {
+		if _, unread := scanCommand(cmd, "/a"); len(unread) == 0 {
+			t.Errorf("%q: allowed, want refused", cmd)
 		}
 	}
 }
