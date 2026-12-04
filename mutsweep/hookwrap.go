@@ -206,7 +206,7 @@ const scanTime = 4 * time.Second
 
 // maxParsed bounds the bytes parsed over the whole scan: a string run by eval
 // is parsed again, so nested evals multiply the text.
-const maxParsed = 4 << 20
+const maxParsed = 3 << 19
 
 // scanCommand reads a Bash command line: the pushes it runs, and the reasons it
 // holds a push it cannot read. It never panics: a failure of the reader
@@ -239,8 +239,12 @@ const maxScript = 1 << 20
 // recurses once per level (an arithmetic expression of 200 000 parentheses
 // overflows the stack of the process, and no recover catches that), so such a
 // text is never handed to it.
+//
+// A keyword that opens a construct nests without a bracket (`if if if ...`, 300 000
+// of them overflowed the 1 GB stack of a Linux runner), so more than maxDepth of
+// them, nested or not, is refused too.
 func tooDeep(src string) bool {
-	d := 0
+	d, kw := 0, 0
 	for i := 0; i < len(src); i++ {
 		switch src[i] {
 		case '(', '{', '[':
@@ -251,10 +255,25 @@ func tooDeep(src string) bool {
 			if d > 0 {
 				d--
 			}
+		case 'i', 'w', 'u', 'c', 'f', 's', 't':
+			if i == 0 || strings.IndexByte(" \t\n;&|(){}", src[i-1]) >= 0 {
+				end := i
+				for end < len(src) && end-i < 8 && strings.IndexByte(" \t\n;&|(){}", src[end]) < 0 {
+					end++
+				}
+				if openers[src[i:end]] {
+					if kw++; kw > maxDepth {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false
 }
+
+// openers are the keywords that open a construct the parser recurses into.
+var openers = toSet("if", "while", "until", "case", "for", "select", "time", "function")
 
 // scanScript parses src and walks it. A script that does not parse is refused
 // when it names gitpush and allowed otherwise: the old direction, now only for
@@ -718,9 +737,11 @@ func (s *cmdReader) eval(u unwrapped, f, c *state) {
 		args = args[1:]
 	}
 	words := make([]string, 0, len(args))
+	total := 0
 	for _, w := range args {
 		o := operandOf(w)
-		if !o.ok {
+		// the text would be parsed again: past the budget it is not even joined
+		if total += len(o.text) + 1; !o.ok || s.res.parsed+total > maxParsed {
 			s.run(operand{}, f, u)
 			return
 		}

@@ -175,8 +175,11 @@ func TestNestedEvalIsRefusedFast(t *testing.T) {
 	if code != 2 || !strings.Contains(errb, cannotRead) {
 		t.Errorf("exit %d, want 2 with %q: %s", code, cannotRead, errb)
 	}
-	if el := time.Since(start); el > time.Second {
-		t.Errorf("refused in %v, want under 1 s", el)
+	// 0.3 s on a laptop, 1.9 s on a Windows runner before the budget check moved
+	// ahead of the join; the bound is 5 s, far under what 500 re-parses of 900 KB
+	// would cost and under the 30 s the hook is given.
+	if el := time.Since(start); el > 5*time.Second {
+		t.Errorf("refused in %v, want under 5 s", el)
 	}
 }
 
@@ -205,6 +208,56 @@ func TestReaderFailureRefusesOnlyWhenTheNameIsThere(t *testing.T) {
 	}
 	if p, u := scanCommand("ls", "/"); len(p) != 0 || len(u) != 0 {
 		t.Errorf("a command without the name is not refused: %v %v", p, u)
+	}
+}
+
+// A keyword that opens a construct counts as a level, brackets or not; a word
+// that merely starts like one does not.
+func TestKeywordsThatOpenAConstructCountAsDepth(t *testing.T) {
+	for in, want := range map[string]bool{
+		strings.Repeat("if ", maxDepth+1):           true,
+		strings.Repeat("if ", maxDepth):             false,
+		strings.Repeat("time ", maxDepth+1):         true,
+		strings.Repeat("case x in x) ", maxDepth+1): true,
+		strings.Repeat("while;", maxDepth+1):        true,
+		strings.Repeat("until ", maxDepth+1):        true,
+		strings.Repeat("for ", maxDepth+1):          true,
+		strings.Repeat("select ", maxDepth+1):       true,
+		strings.Repeat("function ", maxDepth+1):     true,
+		strings.Repeat("iff ", maxDepth+1):          false,
+		strings.Repeat("xif ", maxDepth+1):          false,
+		strings.Repeat("(if ", maxDepth+1):          true,
+		strings.Repeat("(", maxDepth+1):             true,
+		"echo gitpush origin feature":               false,
+	} {
+		if got := tooDeep(in); got != want {
+			t.Errorf("tooDeep(%.30q...) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// Words that would be parsed past the budget are refused before they are joined.
+func TestEvalPastTheParseBudgetIsRefusedUnjoined(t *testing.T) {
+	var res scanResult
+	res.deadline = time.Now().Add(time.Minute)
+	res.parsed = maxParsed - 10
+	scanScript(&res, "eval gitpush origin feature", &state{}, 0, false)
+	if len(res.unread) == 0 {
+		t.Error("an eval whose text would exceed the budget must be refused")
+	}
+	// the budget itself, for text that is not an eval: refused with its own reason
+	var past scanResult
+	past.deadline = time.Now().Add(time.Minute)
+	past.parsed = maxParsed - 5
+	scanScript(&past, "gitpush origin feature", &state{}, 0, false)
+	if len(past.unread) != 1 || !strings.Contains(past.unread[0], "more text than the reader will parse") {
+		t.Errorf("text past the parse budget: %v", past.unread)
+	}
+	var ok scanResult
+	ok.deadline = time.Now().Add(time.Minute)
+	scanScript(&ok, "eval gitpush origin feature", &state{}, 0, false)
+	if len(ok.pushes) != 1 || len(ok.unread) != 0 {
+		t.Errorf("a small eval is read: %v %v", ok.pushes, ok.unread)
 	}
 }
 
