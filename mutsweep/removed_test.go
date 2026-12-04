@@ -606,7 +606,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			}
 			return work
 		}, func(a []string) bool {
-			return len(a) > 3 && a[0] == "diff" && a[2] == "--no-renames" && a[3] != "--diff-filter=MD"
+			return a[0] == "log"
 		},
 			"NOT JUDGED refusals removed: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
