@@ -237,9 +237,11 @@ func bareZeroReturn(body string) bool {
 			toks = append(toks, t)
 		}
 	}
-	if slices.Index(toks, "return") != 0 { // also false for an empty body
+	if len(toks) == 0 || toks[0] != "return" {
 		return false
 	}
+	// min: the loop reads the same slice whether or not the guard above holds, so
+	// a body of no tokens is a wrong answer, never an index that panics.
 	for _, t := range toks[min(1, len(toks)):] {
 		if !slices.Contains(zeroReturns, t) {
 			return false
