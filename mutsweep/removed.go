@@ -582,7 +582,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	swept, err := branchLedger(v.root, base)
+	swept, err := branchLedger(v.root)
 	if err != nil {
 		v.unread = append(v.unread, err.Error())
 	}
