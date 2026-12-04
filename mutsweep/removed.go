@@ -181,6 +181,73 @@ func orsOf(fset *token.FileSet, e ast.Expr) []string {
 	return []string{norm(fset, e)}
 }
 
+// andTerms is the operands of the top-level `&&` chain of a condition, each
+// normalised; a condition that does not parse is one term of its own text.
+func andTerms(cond string) []string {
+	e, err := parser.ParseExpr(cond)
+	if err != nil {
+		return []string{cond}
+	}
+	fset := token.NewFileSet()
+	var out []string
+	var walk func(x ast.Expr)
+	walk = func(x ast.Expr) {
+		switch y := x.(type) {
+		case *ast.ParenExpr:
+			walk(y.X)
+		case *ast.BinaryExpr:
+			if y.Op == token.LAND {
+				walk(y.X)
+				walk(y.Y)
+				return
+			}
+			out = append(out, norm(fset, x))
+		default:
+			out = append(out, norm(fset, x))
+		}
+	}
+	walk(e)
+	return out
+}
+
+// holds says whether the condition head still asks what the condition entry
+// asked: the same condition, or the entry's `&&` operands all kept and another
+// added (a strengthening). Never a weakening: `entry || x` is not held, and a
+// text that merely CONTAINS the entry (`cerr != nil` for `err != nil`) is not.
+func holds(head, entry string) bool {
+	have := andTerms(head)
+	for _, t := range andTerms(entry) {
+		if !slices.Contains(have, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// zeroReturns are the tokens (see bodyTokens) a bare return of zero values is
+// made of.
+var zeroReturns = []string{"nil", "0", "false", `""`, ","}
+
+// bareZeroReturn says whether a refusal's body (bodyTokens) does nothing but
+// return zero values: a guard whose body became that no longer refuses.
+func bareZeroReturn(body string) bool {
+	var toks []string
+	for _, t := range strings.Fields(body) {
+		if t != "{" && t != "}" && t != ";" {
+			toks = append(toks, t)
+		}
+	}
+	if len(toks) == 0 || toks[0] != "return" {
+		return false
+	}
+	for _, t := range toks[1:] {
+		if !slices.Contains(zeroReturns, t) {
+			return false
+		}
+	}
+	return true
+}
+
 // alwaysFalse reads the conditions that no input makes true: `false`, and the
 // constant folds of && || ! over true and false.
 func alwaysFalse(e ast.Expr) bool {
@@ -429,14 +496,20 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		}
 		spare := slices.Clone(now.refs)
 		helped := newCallee(now, byName, fresh)
-		var unmatched []ref
+		var unmatched, rest []ref
 		for _, b := range was.refs {
+			if !take(&spare, func(r ref) bool { return r.id() == b.id() }) {
+				rest = append(rest, b)
+			}
+		}
+		for _, b := range rest {
 			switch {
-			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
-			case b.swept && slices.ContainsFunc(now.refs, func(r ref) bool { return strings.Contains(r.cond, b.cond) }):
-				// ⛔ A guard of the ledger that HEAD still holds with the same condition,
-				// or one that contains it (a draft edited before its commit), is not
-				// removed: its body is a draft's, and the base never had it.
+			case b.swept && take(&spare, func(r ref) bool { return holds(r.cond, b.cond) && !(bareZeroReturn(r.body) && !bareZeroReturn(b.body)) }):
+				// ⛔ A guard of the ledger that HEAD still holds, with the same
+				// condition or strengthened by an `&&` (a draft edited before its
+				// commit), is not removed: its body is a draft's, and the base never
+				// had it. Each HEAD guard answers ONE entry (take), and a body made a
+				// bare return of a zero value, which the draft's was not, is a removal.
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:
@@ -576,6 +649,73 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	return why, nil
 }
 
+// touchedFiles is the Go files the push names. It asks for the commits' own names,
+// not the net diff, so a guard added and deleted inside the push is still named;
+// -z, so a non-ASCII name is the raw one the ledger holds; and a merge commit is
+// shown against its FIRST parent (what the merge brought onto this branch), so a
+// file only an evil merge changed is named, without the noise of every file the
+// other side changed (those are named by their own commits when the push holds
+// them). With worktree the commit being made is not in the range: the index and
+// working tree against base are named too, added files included.
+func touchedFiles(root, base string, worktree bool) ([]string, error) {
+	out, err := gitOut(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", base+"..HEAD", "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	all := string(out)
+	if worktree {
+		more, err := gitOut(root, "diff", "-z", "--name-only", "--no-renames", base, "--", "*.go")
+		if err != nil {
+			return nil, err
+		}
+		all += "\x00" + string(more)
+	}
+	var names []string
+	for _, n := range strings.Split(all, "\x00") {
+		names = append(names, judgedFiles([]byte(n))...)
+	}
+	return names, nil
+}
+
+// pkgReadOf is a package read once: its refusals, or why it could not be.
+type pkgReadOf struct {
+	read pkgRead
+	err  error
+}
+
+// movedTo says whether a file of the push, in f's directory, now defines a
+// function that a ledger entry of f guards: the draft's function was committed
+// in another file. A package that cannot be read answers true, so that f is
+// judged and the unreadable package is said there.
+func movedTo(root, head, f string, touched []string, entries []ledgerEntry, pkgs map[string]pkgReadOf) bool {
+	dir := path.Dir(f)
+	var near []string
+	for _, t := range touched {
+		if path.Dir(t) == dir {
+			near = append(near, t)
+		}
+	}
+	if len(near) == 0 {
+		return false
+	}
+	p, ok := pkgs[dir]
+	if !ok {
+		p.read, p.err = pkgOf(source{root, head}, dir)
+		pkgs[dir] = p
+	}
+	if p.err != nil {
+		return true
+	}
+	for _, t := range near {
+		for _, e := range entries {
+			if p.read.funcs[t][e.Fn] != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -596,24 +736,22 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	files := judgedFiles(list)
 	var touched []string // what the push changes at all, asked once and only if needed
 	asked := false
+	pkgs := map[string]pkgReadOf{}
 	for _, f := range slices.Sorted(maps.Keys(swept)) {
 		if slices.Contains(files, f) {
 			continue
 		}
 		if !asked {
 			asked = true
-			// The commits' own names, not the net diff: a guard added and deleted
-			// inside the push leaves no net change, and is still a removal.
-			all, err := gitOut(v.root, "log", "--format=", "--name-only", "--no-renames", base+"..HEAD", "--", "*.go")
-			if err != nil {
+			if touched, err = touchedFiles(v.root, base, worktree); err != nil {
 				v.failed = append(v.failed, "refusals removed: "+err.Error())
 				return
 			}
-			touched = judgedFiles(all)
 		}
 		// ⛔ A ledger entry's file the push does not touch holds no guard the push
-		// removed, whatever a sibling branch swept there.
-		if slices.Contains(touched, f) {
+		// removed, whatever a sibling branch swept there. A function the push
+		// moved to another file of the package is the file's own removal.
+		if slices.Contains(touched, f) || movedTo(v.root, head, f, touched, swept[f], pkgs) {
 			files = append(files, f)
 		}
 	}
