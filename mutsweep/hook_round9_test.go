@@ -8,7 +8,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -241,30 +240,32 @@ func TestAMuteRemoteDoesNotStopAnotherFromVouching(t *testing.T) {
 
 // A deadline inside judgeFile refuses on its own: failed, whatever runs next.
 func TestADeadlineInsideJudgeFileRefusesOnItsOwn(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
-	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	real := gitOut
-	t.Cleanup(func() { gitOut = real })
+	real, oldDL := gitOut, hookDeadline
+	t.Cleanup(func() { gitOut, hookDeadline = real, oldDL })
+	// Every git call runs with no deadline, so the removals check that follows
+	// the file cannot fail for the same reason; the budget ends as `git show`
+	// returns, inside judgeFile.
+	hookDeadline = time.Now().Add(time.Hour)
 	gitOut = func(dir string, args ...string) ([]byte, error) {
+		dl := hookDeadline
+		hookDeadline = time.Time{}
+		defer func() { hookDeadline = dl }()
 		if len(args) > 0 && args[0] == "show" {
-			return nil, errors.Join(errDeadline)
+			dl = time.Now().Add(-time.Second)
 		}
 		return real(dir, args...)
 	}
-	v := verdictOf{root: root, refused: map[string][]string{}, only: map[string][]string{}}
-	judgeFile(&v, "HEAD~1", "g.go")
-	if len(v.failed) != 1 || len(v.unjudged) != 0 {
-		t.Errorf("failed %v, unjudged %v: a deadline must be refused, not merely said", v.failed, v.unjudged)
+	v, err := judge(work)
+	if err != nil {
+		t.Fatal(err)
 	}
-	gitOut = func(dir string, args ...string) ([]byte, error) {
-		if len(args) > 0 && args[0] == "show" {
-			return nil, errors.New("boom")
-		}
-		return real(dir, args...)
+	if len(v.failed) != 1 || !strings.Contains(v.failed[0], "g.go") || !strings.Contains(v.failed[0], "deadline") || len(v.removed) != 0 {
+		t.Errorf("failed %v, removed %v: a deadline inside a file must be refused on its own", v.failed, v.removed)
 	}
-	v = verdictOf{root: root, refused: map[string][]string{}, only: map[string][]string{}}
-	judgeFile(&v, "HEAD~1", "g.go")
-	if len(v.failed) != 0 || len(v.unjudged) != 1 {
-		t.Errorf("failed %v, unjudged %v: another git error stays NOT JUDGED", v.failed, v.unjudged)
+	gitOut, hookDeadline = real, time.Time{}
+	if v, err = judge(work); err != nil || len(v.failed) != 0 {
+		t.Errorf("no deadline set, yet failed %v (%v)", v.failed, err)
 	}
 }

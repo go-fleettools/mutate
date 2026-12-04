@@ -105,6 +105,11 @@ func boundCtx(max time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), dl)
 }
 
+// deadlineOver says the judgement's deadline has passed (never when none is set).
+func deadlineOver() bool {
+	return !hookDeadline.IsZero() && !time.Now().Before(hookDeadline)
+}
+
 // skipEnv is the waiver's variable, as a command prefix.
 const skipEnv = "MUTSWEEP_SKIP"
 
@@ -382,6 +387,12 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	}
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
+		// A deadline that ran out inside the file is a refusal of its own (failed,
+		// waivable only in public), not "NOT JUDGED", which alone is allowed: it
+		// must not depend on judgeRemoved running after it and failing the same way.
+		if deadlineOver() {
+			v.failed = append(v.failed, f+": "+errDeadline.Error())
+		}
 	}
 	judgeRemoved(&v, wide, false)
 	return v, nil
@@ -484,18 +495,9 @@ func underSkippedDir(f string) bool {
 // before this push and are not its to answer for -- they are judged when their
 // own lines change, and a full sweep remains the way to audit them all.
 func judgeFile(v *verdictOf, base, f string) {
-	// A deadline is a refusal of its own (failed, waivable only in public), never
-	// "NOT JUDGED", which on its own is allowed.
-	unjudged := func(err error) {
-		if errors.Is(err, errDeadline) {
-			v.failed = append(v.failed, f+": "+err.Error())
-			return
-		}
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
-	}
 	src, err := gitOut(v.root, "show", "HEAD:"+f)
 	if err != nil {
-		unjudged(err)
+		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
 	if isGenerated(src) {
@@ -505,7 +507,7 @@ func judgeFile(v *verdictOf, base, f string) {
 	d, name := filepath.Join(v.root, filepath.Dir(f)), filepath.Base(f)
 	in, _, err := partitionByBuild(d, []string{name})
 	if err != nil {
-		unjudged(err)
+		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
 	if len(in) == 0 {
@@ -513,12 +515,12 @@ func judgeFile(v *verdictOf, base, f string) {
 	}
 	gs, err := guardsIn(d, name, src, false)
 	if err != nil {
-		unjudged(err)
+		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
 	changed, err := changedLines(v.root, base, f)
 	if err != nil {
-		unjudged(err)
+		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
 	var mine []guard
