@@ -96,8 +96,11 @@ func TestARemoteGivenAsAURLFallsBackToTheOldBaseAndSaysSo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "old origin/* base is used") || !strings.Contains(n, "not a configured remote") {
-		t.Errorf("the fallback is not said: %q", n)
+	// Round 8: origin is ANOTHER address than the URL, so its server vouches and
+	// the range is read from it; the verdict is the same, and nothing is said
+	// because the base did not move.
+	if n := strings.Join(v.notes, "\n"); n != "" {
+		t.Errorf("said something where the base did not move: %q", n)
 	}
 	if got := refusedFiles(v); got != "g.go" {
 		t.Errorf("judged %q, want g.go", got)

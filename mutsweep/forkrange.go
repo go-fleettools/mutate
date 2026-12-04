@@ -636,7 +636,7 @@ func forkPoint(root, remote string) rangeOf {
 	}
 	// --ignore-missing: a tip whose object is not here vouches for nothing.
 	args := append([]string{"rev-list", "--boundary", "--ignore-missing", fmt.Sprintf("--max-count=%d", maxRangeCommits), "HEAD", "--not"}, tips...)
-	rg := readRange(root, args, "an advertised tip")
+	rg := readRange(root, args, "a server-advertised tip")
 	if !rg.ok && rg.said == "" {
 		rg.said = said
 	}

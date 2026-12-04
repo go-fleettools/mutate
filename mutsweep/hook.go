@@ -340,13 +340,23 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	// a deleted refusal is always read against the wide base.
 	wide := base
 	rg := pushRange(v.root, dests, bad)
-	if noBase != nil {
+	// What ANOTHER server vouches for is never judged again, whatever the
+	// destination's default branch says (git-rev-list(1) `HEAD --not <tips>`): a
+	// branch stacked on one that carries upstream's commits is judged on the
+	// commits it adds. One ls-remote per other remote, once, for both uses below.
+	remote := destRemote(v.root, strings.Join(args, " "))
+	vouched := forkPoint(v.root, remote)
+	if noBase == nil && vouched.ok {
+		if vouched.base != wide {
+			v.notes = append(v.notes, "range in "+v.root+": "+vouched.why)
+		}
+		base, wide = vouched.base, vouched.base
+	} else if noBase != nil {
 		// The destination remote already holds whatever an earlier waived push, or a
 		// throwaway branch, sent: removals are read from a fork point that ONLY
 		// ANOTHER remote vouches for, never from the destination's refs. With none
 		// there is nothing to read them from, and the refusal stands.
-		remote := destRemote(v.root, strings.Join(args, " "))
-		fp := forkPoint(v.root, remote)
+		fp := vouched
 		if !fp.ok {
 			return v, fmt.Errorf("no voucher for the fork point of this branch: no repository other than %q (by address, a server advertising it now) holds it, so what the push deletes cannot be read (%s; %v)", remote, fp.said, noBase)
 		}
