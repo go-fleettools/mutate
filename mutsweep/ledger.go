@@ -19,16 +19,28 @@ package main
 //
 // An entry applies to a push when its merge base is an ancestor of HEAD AND one of:
 // it was filed from the branch being pushed (so a rebase keeps it), its commit is
-// in the history of THIS branch (an ancestor of HEAD that the push's own base is
-// not: so a new or renamed branch keeps it), or its commit is not an object this
-// repository knows. A commit of the base or before it is no branch's work: the
-// ledger is the repository's, so it holds drafts of the working tree that another
-// branch swept while sitting on an old commit, and that never reached any history.
-// Judging those refused a push that changed nothing (2026-12-03).
+// an ancestor of HEAD (so a new or renamed branch keeps it), or its commit is not
+// an object this repository knows.
 //
-// Git is asked at most maxLedgerProbes questions, each bounded by gitProbeTimeout.
-// A question it cannot answer is a refusal that names the ledger, not a skipped
-// entry.
+// ⛔ AN ENTRY THE BASE ALREADY HOLDS IS SKIPPED (overlay). The ledger is the
+// repository's, so it holds drafts of the working tree that another branch swept
+// while it sat on an old commit, and whose body never reached any history. Such a
+// draft names a commit that is an ancestor of HEAD, so it applied, and its body
+// was in no base, so it read as a refusal the push removed -- on a push that left
+// the function as the base has it (go-hamadryad/hamadryad, 2026-12-03). The test
+// is on CONTENT, never on a branch name (a name is spoofable: a tag of the same
+// name, a case-folding filesystem, `branch -m`): an entry whose file and function
+// the base tree already holds with the SAME condition adds nothing, because that
+// guard is the base's own and the ordinary base-to-head diff judges it, refusing
+// its deletion. Every other entry is judged as before.
+//
+// An entry whose commit or base is not a 40- or 64-digit hex object name cannot be
+// asked about: the ledger is refused, naming the entry. A base that is no object of
+// this repository, on an entry filed from the branch being pushed, is refused too,
+// never dropped in silence. Reachability is answered by ONE `git rev-list HEAD` and
+// ONE `git cat-file --batch-check`, each bounded by gitBulkTimeout and by an output
+// limit, so the ledger's size costs no further git call. Git failing to answer is a
+// refusal that names the ledger, not a skipped entry.
 //
 // ⚠ LIMITS:
 //
@@ -39,6 +51,10 @@ package main
 //   - another branch of the same repository, that never held the commit, does not
 //     see the entries (that is the point of the commit test), so work moved by
 //     cherry-pick is not followed.
+//   - a sibling branch whose commits were pruned (deleted, or squash-merged and
+//     garbage-collected) leaves entries naming no object here, and those apply to
+//     every other branch: the content rule does not clear them unless the base holds
+//     the guard. Sweep the file again, or remove the marker and the ledger.
 //   - two sessions sweeping the same repository at the same instant can lose one's
 //     entries (read, add, rename).
 //   - a ledger that cannot be READ is not a pass: it is a refusal of its own. A
@@ -48,6 +64,7 @@ package main
 //     against a shortcut, not against someone who edits the repository's internals.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -296,125 +313,162 @@ func editedInPlace(was, now *fnRefusals) func(ref) bool {
 	}
 }
 
-// gitProbeTimeout bounds each reachability question put to git.
-var gitProbeTimeout = 10 * time.Second
+// gitBulkTimeout bounds each of the two git calls that answer for a ledger.
+var gitBulkTimeout = 30 * time.Second
 
-// maxLedgerProbes bounds the git questions one push puts to answer for a ledger:
-// a ledger that needs more is refused, not half read.
-const maxLedgerProbes = 512
+// maxBulkOutput bounds what either may print: a history larger than this is
+// refused, not truncated.
+var maxBulkOutput = 64 << 20
 
-// gitStatus runs git in dir and returns its exit code. The error is for git not
-// answering at all (it could not be run, or it overran gitProbeTimeout): a code
-// is an answer. A variable so a test can make git fail.
-var gitStatus = func(dir string, args ...string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitProbeTimeout)
+// capped is a writer that refuses what exceeds its limit, and stops git then.
+type capped struct {
+	buf    bytes.Buffer
+	left   int
+	cancel func()
+	over   bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if len(p) > c.left {
+		c.over = true
+		c.cancel()
+		return 0, errors.New("output over its bound")
+	}
+	c.left -= len(p)
+	return c.buf.Write(p)
+}
+
+// gitBulk runs git in dir with stdin, within gitBulkTimeout and maxBulkOutput. A
+// variable so a test can make git fail.
+var gitBulk = func(dir, stdin string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitBulkTimeout)
 	defer cancel()
-	err := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...).Run()
-	var exit *exec.ExitError
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	out := &capped{left: maxBulkOutput, cancel: cancel}
+	cmd.Stdin, cmd.Stdout = strings.NewReader(stdin), out
+	err := cmd.Run()
 	switch {
-	case err == nil:
-		return 0, nil
+	case out.over:
+		return nil, fmt.Errorf("git %s printed more than %d bytes", strings.Join(args, " "), maxBulkOutput)
 	case ctx.Err() != nil:
-		return -1, ctx.Err()
-	case errors.As(err, &exit):
-		return exit.ExitCode(), nil
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
+	case err != nil:
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	return -1, err
+	return out.buf.Bytes(), nil
 }
 
-// probe answers reachability questions about the commits of a ledger, each once,
-// and counts the git calls it makes.
-type probe struct {
-	root  string
-	calls int
-	memo  map[string]bool
+// reach is what a ledger's commits are to the repository.
+type reach struct {
+	known  map[string]bool // an object (a commit) of this repository
+	inHead map[string]bool // an ancestor of, or, HEAD
 }
 
-// ask runs one git question whose exit code is 0 for yes and one of no for no.
-// Any other code, or no answer, is an error: it is never read as a no.
-func (p *probe) ask(key string, no []int, args ...string) (bool, error) {
-	if got, ok := p.memo[key]; ok {
-		return got, nil
+// validID says whether s is a full object name: 40 (sha-1) or 64 (sha-256) lower-case
+// hex digits. Nothing else is ever handed to git.
+func validID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
 	}
-	if p.calls++; p.calls > maxLedgerProbes {
-		return false, fmt.Errorf("more than %d git questions to answer", maxLedgerProbes)
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// reachOf answers, for every id, with two git calls whatever their number: which
+// are commits of this repository, and which are in the history of HEAD.
+func reachOf(root string, ids []string) (reach, error) {
+	r := reach{known: map[string]bool{}, inHead: map[string]bool{}}
+	var in strings.Builder
+	for _, id := range ids {
+		in.WriteString(id + "^{commit}\n")
 	}
-	code, err := gitStatus(p.root, args...)
-	if err == nil && code != 0 && !slices.Contains(no, code) {
-		err = fmt.Errorf("git %s exited %d", strings.Join(args, " "), code)
-	}
+	out, err := gitBulk(root, in.String(), "cat-file", "--batch-check")
 	if err != nil {
-		return false, err
+		return r, err
 	}
-	p.memo[key] = code == 0
-	return code == 0, nil
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != len(ids) {
+		return r, fmt.Errorf("git cat-file --batch-check answered %d lines to %d questions", len(lines), len(ids))
+	}
+	for i, line := range lines {
+		// "<id> commit <size>", or "<name> missing".
+		r.known[ids[i]] = strings.Fields(line + " - -")[1] == "commit"
+	}
+	out, err = gitBulk(root, "", "rev-list", "--end-of-options", "HEAD")
+	if err != nil {
+		return r, err
+	}
+	for _, id := range strings.Fields(string(out)) {
+		r.inHead[id] = true
+	}
+	return r, nil
 }
 
-// ancestor says whether commit is an ancestor of (or is) of: exit 1 is no, and so
-// is 128, which git says for a commit it does not hold (a ledger names commits
-// of histories this clone may never have had). The repository itself was read
-// by baseOf before, so 128 is not "not a repository" here.
-func (p *probe) ancestor(commit, of string) (bool, error) {
-	return p.ask("a\x00"+commit+"\x00"+of, []int{1, 128}, "merge-base", "--is-ancestor", commit, of)
-}
-
-// known says whether commit is an object of the repository: git says 1 or 128
-// for one it does not hold.
-func (p *probe) known(commit string) (bool, error) {
-	return p.ask("k\x00"+commit, []int{1, 128}, "cat-file", "-e", commit+"^{commit}")
+// idsOf lists the distinct commits and bases of a ledger, or the first entry that
+// names one that is no full object name.
+func idsOf(l ledger) ([]string, error) {
+	seen := map[string]bool{}
+	var ids []string
+	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
+		for _, e := range l.Branches[branch] {
+			for _, id := range []string{e.Commit, e.Base} {
+				if !validID(id) {
+					return nil, fmt.Errorf("cannot read the ledger entry %s:%s (branch %s): %q is not a full object name", e.File, e.Fn, branch, id)
+				}
+				if !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	return ids, nil
 }
 
 // branchLedger is the entries of the repository's ledger that apply to the push
-// from root, by file: see the header for what applies. base is the merge base of
-// the push, the line between this branch's history and everything before it.
+// from root, by file: see the header for what applies.
 //
-// git failing to answer is an error, and the entries judged before it are
-// returned with it: the caller refuses the push, it never judges "nothing".
-func branchLedger(root, base string) (map[string][]ledgerEntry, error) {
+// An entry that cannot be read, or git failing to answer, is an error that names
+// the ledger: the caller refuses the push, it never judges "nothing".
+func branchLedger(root string) (map[string][]ledgerEntry, error) {
 	out := map[string][]ledgerEntry{}
 	l, err := readLedger(root)
+	if err != nil {
+		return out, err
+	}
+	dir, name, _ := ledgerAt(l.Repo)
+	file := filepath.Join(dir, name)
+	ids, err := idsOf(l)
+	if err != nil {
+		return out, fmt.Errorf("branch ledger %s: %w", file, err)
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	r, err := reachOf(root, ids)
+	if err != nil {
+		return out, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
+	}
 	here := branchOf(root)
-	p := &probe{root: root, memo: map[string]bool{}}
-	// A ledger that failed to read has no branches, so the loop below runs on a
-	// ledger that was read, and the first question git cannot answer ends it.
 	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
 		for _, e := range l.Branches[branch] {
-			apply, qerr := p.ancestor(e.Base, "HEAD")
-			if apply && branch != here && qerr == nil {
-				apply, qerr = onThisBranch(p, e.Commit, base)
+			if branch == here && !r.known[e.Base] {
+				// ⛔ The pushed branch's own entry, against a base this repository does
+				// not hold: it is not "another history's", it is unjudgeable.
+				return out, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
 			}
-			if qerr != nil {
-				dir, name, _ := ledgerAt(l.Repo)
-				return out, fmt.Errorf("branch ledger %s cannot be judged (entry %s:%s at %s): %w",
-					filepath.Join(dir, name), e.File, e.Fn, e.Commit, qerr)
-			}
-			if apply {
+			if r.inHead[e.Base] && (branch == here || !r.known[e.Commit] || r.inHead[e.Commit]) {
 				out[e.File] = append(out[e.File], e)
 			}
 		}
 	}
-	return out, err
-}
-
-// onThisBranch says whether a commit that another branch filed an entry at is
-// this branch's: no object here (its history was rewritten), or in base..HEAD.
-// A commit of the base or before it is no branch's work: an entry filed there was
-// a draft of the working tree that no commit of this history ever held.
-func onThisBranch(p *probe, commit, base string) (bool, error) {
-	known, err := p.known(commit)
-	if !known || err != nil {
-		return !known && err == nil, err
-	}
-	inHead, err := p.ancestor(commit, "HEAD")
-	if !inHead || err != nil {
-		return false, err
-	}
-	inBase, err := p.ancestor(commit, base)
-	return !inBase, err
+	return out, nil
 }
 
 // overlay adds the ledger's refusals of file f to the base's, where it does not
-// have them: they are refusals the branch wrote and the base never saw.
+// have them: they are refusals the branch wrote and the base never saw. An entry
+// whose function the base holds with the same CONDITION adds nothing, whatever its
+// body: that guard is the base's own, and the base-to-head diff judges it (see the
+// header).
 func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
 	if base[f] == nil {
 		base[f] = map[string]*fnRefusals{}
@@ -425,9 +479,8 @@ func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
 			fn = &fnRefusals{bare: e.Fn[strings.LastIndex(e.Fn, ".")+1:]}
 			base[f][e.Fn] = fn
 		}
-		r := ref{cond: e.Cond, body: e.Body}
-		if !slices.ContainsFunc(fn.refs, func(x ref) bool { return x.id() == r.id() }) {
-			fn.refs = append(fn.refs, r)
+		if !slices.ContainsFunc(fn.refs, func(x ref) bool { return x.cond == e.Cond }) {
+			fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body})
 		}
 	}
 }
