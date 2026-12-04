@@ -14,3 +14,5 @@ module github.com/go-fleettools/mutate
 //
 // Raised to 1.27.4 on 2026-11-13 for GO-2026-6859 — fix RELEASED in 1.27.4.
 go 1.27.4
+
+require mvdan.cc/sh/v3 v3.14.1

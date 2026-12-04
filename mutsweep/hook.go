@@ -127,61 +127,6 @@ func headMover(f []string) string {
 	return ""
 }
 
-// pushesIn finds the gitpush invocations in a Bash command line.
-//
-// The command is split on && || ; | and newlines, and a `cd` earlier in the
-// chain moves where later segments run, because `cd <clone> && gitpush ...` is
-// how nearly every push on this machine is written. Leading VAR=value words are
-// skipped, and MUTSWEEP_SKIP=1 among them is the waiver.
-//
-// ⚠ This is a reading of the text, not a shell: a push hidden inside a quoted
-// string or an `eval` is not seen, and is therefore ALLOWED. That is the
-// direction this hook fails in whenever it cannot read.
-func pushesIn(command, cwd string) []push {
-	dir := cwd
-	moved := ""
-	var exported []string // GIT_*/HOME=/XDG_CONFIG_HOME= set earlier in the line
-	var out []push
-	for _, seg := range splitSegments(command) {
-		f, skip, envs := unwrap(strings.Fields(seg))
-		if len(f) == 0 { // `GIT_DIR=x` alone sets a shell variable git may read
-			exported = append(exported, envs...)
-			continue
-		}
-		switch {
-		case isExporter(f[0]):
-			exported = append(exported, envs...)
-			exported = append(exported, gitAssignments(f[1:])...)
-		case f[0] == "cd" && len(f) > 1:
-			dir = resolveDir(dir, f[1])
-		case filepath.Base(f[0]) == "gitpush":
-			d, viaC := dirOptions(dir, f[1:])
-			gitEnv := strings.Join(append(append([]string{}, exported...), envs...), " ")
-			out = append(out, push{dir: d, skip: skip, moved: moved, viaC: viaC, gitEnv: gitEnv})
-		default:
-			if m := headMover(f); m != "" && moved == "" {
-				moved = "git " + m
-			}
-		}
-	}
-	return out
-}
-
-// splitSegments cuts a command at its control operators, outside quotes when
-// the quotes balance (hookwrap.go), so `bash -c 'cd r && gitpush'` stays one
-// segment. The two-character operators go first, so `||` is not two pipes.
-func splitSegments(command string) []string {
-	if s, ok := splitOutsideQuotes(command); ok {
-		return s
-	}
-	return splitNaive(command)
-}
-
-func splitNaive(command string) []string {
-	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
-	return strings.Split(r.Replace(command), "\x00")
-}
-
 // isAssignment reports whether a word is a shell variable assignment prefix.
 func isAssignment(w string) bool {
 	name, _, ok := strings.Cut(w, "=")
@@ -625,7 +570,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	// No push in the command: the loop below has nothing to judge, and the
 	// answer is the plain 0 at the end.
-	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
+	pushes, unreadable := scanCommand(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
 	var broken, unread, failed []string
@@ -654,7 +599,6 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
-	unreadable := unreadPushes(p.ToolInput.Command)
 	for _, ps := range pushes {
 		if ps.gitEnv != "" {
 			unreadable = append(unreadable, "gitpush with "+ps.gitEnv+": git reads these, the gate does not")

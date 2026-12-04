@@ -3,9 +3,24 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
 )
+
+// pushesIn is the pushes scanCommand finds, from /a unless told otherwise.
+func pushesIn(command, cwd string) []push {
+	p, _ := scanCommand(command, cwd)
+	return p
+}
+
+// unreadPushes is the reasons scanCommand gives for refusing a command.
+func unreadPushes(command string) []string {
+	_, u := scanCommand(command, "/a")
+	return u
+}
 
 // Each wrapper spelling must reach the push: v0.21.3 judged NOTHING for these
 // (a reviewer of #53 found `brief -n 40 -- gitpush …` going through).
@@ -30,40 +45,203 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		"stdbuf -o L -- gitpush origin x",
 		"/abs/path/gitpush origin x",
 		"brief -n 3 -- env A=1 timeout 9 nice nohup /abs/gitpush x",
+		"eval gitpush origin x",
+		`sh -c "gitpush origin x"`,
+		`bash -lc 'gitpush origin x'`,
+		`env -S "gitpush origin x"`,
+		`env --split-string=gitpush`,
+		`env -Sgitpush\ origin\ x`,
+		`git""push origin x`,
+		`\gitpush origin x`,
+		`'gitpush' origin x`,
+		`$'gitpush' origin x`,
+		`$'\x67itpush' origin x`,
+		"=gitpush origin x",
+		"GITPUSH origin x",
+		"/usr/local/bin/gitpush.exe origin x",
+		"! gitpush origin x",
+		"</dev/null gitpush origin x",
+		"echo start & gitpush origin x",
+		"echo start &! gitpush origin x",
+		"time (gitpush origin x)",
+		"coproc gitpush origin x",
+		"p() { gitpush \"$@\"; }; p origin x",
+		"if true; then gitpush origin x; fi",
+		"for i in 1; do gitpush origin x; done",
+		"while false; do :; done; gitpush origin x",
+		"case x in x) gitpush origin x;; esac",
+		"echo a && \\\n gitpush origin x",
+		"echo a;\tgitpush origin x",
+		"nice --adjustment 5 gitpush origin x",
+		"env -P /x/bin gitpush origin x",
+		"exec 3>&1 gitpush origin x",
+		"noglob gitpush origin x",
+		"echo start # don't stop\ngitpush origin x # it's ready",
+		"ls # say \"hello\ngitpush origin x # world\"",
+		"[[ -n $(gitpush origin x) ]]",
+		"x=$(gitpush origin x)",
+		"x=( $(gitpush origin x) )",
+		"echo $(( $(gitpush origin x) ))",
+		"for i in $(gitpush origin x); do :; done",
+		"case $(gitpush origin x) in *) ;; esac",
+		"cat <<EOF\n$(gitpush origin x)\nEOF",
+		"cat > $(gitpush origin x)",
+		"if gitpush origin x; then :; fi",
+		"diff <(gitpush origin x) f",
+		"echo `gitpush origin x`",
+		`echo "$(gitpush origin x 2>&1)"`,
 	} {
-		got := pushesIn(cmd, "/a")
+		got, unread := scanCommand(cmd, "/a")
 		if len(got) != 1 || got[0].dir != "/a" {
 			t.Errorf("%q: pushes %+v, want one in /a", cmd, got)
 		}
-		if u := unreadPushes(cmd); len(u) != 0 {
-			t.Errorf("%q: also reported unreadable %q", cmd, u)
+		if len(unread) != 0 {
+			t.Errorf("%q: also reported unreadable %q", cmd, unread)
 		}
+	}
+	// A directory change that stays inside its scope does not leak out of it.
+	for _, cmd := range []string{
+		"echo a | cd /x; gitpush", "(cd /x); gitpush", "echo $(cd /x); gitpush", "cd /x & gitpush",
+		"env -C /x true; gitpush", "cd /x </dev/null | cat; gitpush",
+	} {
+		if got := pushesIn(cmd, "/a"); len(got) != 1 || got[0].dir != "/a" {
+			t.Errorf("%q: %+v, want one push in /a", cmd, got)
+		}
+	}
+	// And one that does leaks: a block runs in the current shell.
+	if got := pushesIn("{ cd /x; }; gitpush", "/a"); len(got) != 1 || got[0].dir != filepath.FromSlash("/x") {
+		t.Errorf("a block's cd was lost: %+v", got)
+	}
+	if got := pushesIn(`gitpush -C "$X"`, "/a"); len(got) != 1 || got[0].dir != "" || !got[0].viaC {
+		t.Errorf("an unreadable -C value: %+v", got)
+	}
+	if got := pushesIn(`env -C /x gitpush`, "/a"); len(got) != 1 || got[0].dir != filepath.FromSlash("/x") {
+		t.Errorf("env -C: %+v", got)
 	}
 	// The waiver survives a wrapper, and a wrapped git commit still moves HEAD.
 	if got := pushesIn("env MUTSWEEP_SKIP=1 gitpush", "/a"); len(got) != 1 || !got[0].skip {
 		t.Errorf("waiver lost behind env: %+v", got)
 	}
+	if got := pushesIn(`sh -c "MUTSWEEP_SKIP=1 gitpush"`, "/a"); len(got) != 1 || !got[0].skip {
+		t.Errorf("waiver lost inside sh -c: %+v", got)
+	}
+	if got := pushesIn(`MUTSWEEP_SKIP=1 sh -c "gitpush"`, "/a"); len(got) != 1 || !got[0].skip {
+		t.Errorf("waiver lost in front of sh -c: %+v", got)
+	}
+	if got := pushesIn(`MUTSWEEP_SKIP=1 env -S gitpush`, "/a"); len(got) != 1 || !got[0].skip {
+		t.Errorf("waiver lost in front of env -S: %+v", got)
+	}
 	if got := pushesIn("brief -- git commit -m x && gitpush", "/a"); len(got) != 1 || got[0].moved != "git commit" {
 		t.Errorf("wrapped commit not seen: %+v", got)
 	}
+	if got := pushesIn("(git commit -m x); gitpush", "/a"); len(got) != 1 || got[0].moved != "git commit" {
+		t.Errorf("a commit in a subshell is not seen: %+v", got)
+	}
+	if got := pushesIn("git commit -m x & gitpush", "/a"); len(got) != 1 || got[0].moved != "git commit" {
+		t.Errorf("a background commit is not seen: %+v", got)
+	}
+	if got := pushesIn("git commit -m x && git reset x && gitpush", "/a"); len(got) != 1 || got[0].moved != "git commit" {
+		t.Errorf("the first move is the one named: %+v", got)
+	}
+	if got := pushesIn(`eval "git commit -m x; gitpush"`, "/a"); len(got) != 1 || got[0].moved != "git commit" {
+		t.Errorf("a commit inside eval is not seen: %+v", got)
+	}
 }
 
-// Fail closed: a push the argv reading cannot reach is reported, not allowed.
+// Fail closed: a push the reading cannot reach is reported, not allowed.
 func TestUnreadablePushesAreReported(t *testing.T) {
 	for _, cmd := range []string{
-		`sh -c "gitpush origin x"`,
-		`bash -c 'cd /r && gitpush origin x'`,
 		`xargs gitpush`,
-		`eval gitpush origin x`,
-		`eval "git push origin x"`,
+		`echo origin | xargs gitpush`,
+		`sudo -u me gitpush origin x`,
 		`brief -n 40 gitpush origin x`, // no `--`: the command cannot be found
 		`nice -n gitpush`,              // option eating the word: nothing readable
-		`cp x ~/.local/bin/gitpush`,    // a word with the basename: refused, said
 		`find . -exec gitpush {} +`,
+		`sh gitpush`,
+		`sh <<EOF` + "\ngitpush origin x\nEOF",
+		"cat <<EOF | sh\ngitpush origin x\nEOF",
+		`echo gitpush origin x | sh`,
+		`echo 'gitpush origin x' | zsh -s`,
+		`G=gitpush; $G origin x`,
+		`"$G" origin x # gitpush`,
+		`~/.local/bin/gitpus? origin x`,
+		`~/.local/bin/g*push origin x`,
+		`~/.local/bin/gitpus[h] origin x`,
+		`eval "$X" gitpush`,
+		`eval 'gitpush origin x' "$X"`,
+		`env -S "$X" gitpush`,
+		`sh -c "$X" gitpush`,
+		`sh -c "gitpush origin x"; sh -c "$X"`,
+		`source ./gitpush`,
+		`. ./gitpush`,
+		`alias p=gitpush; p origin x`,
+		`go run ./cmd/gitpush origin x`,
+		`go run github.com/go-gitsafe/gitsafe/cmd/gitpush@latest origin x`,
+		`git -c alias.p='!gitpush origin x' p`,
+		`git bisect run gitpush origin x`,
+		`git submodule foreach 'gitpush origin x'`,
+		`rg --pre gitpush x .`,
+		`man -P 'gitpush origin x' ls`,
+		`less +'!gitpush origin x' f`,
+		`env -u gitpush`, // an env with no command word left, naming gitpush
+		`echo it's; gitpush origin x`,
+		`cd "$X" && gitpush`,
+		`cd - && gitpush`,
+		`cd ~root && gitpush`,
+		`cd /a/* && gitpush`,
+		`popd && gitpush`,
+		`chdir /x && gitpush`,
+		`pushd && gitpush`,
+		`pushd -n /x && gitpush`,
+		`pushd +1 && gitpush`,
+		`if true; then cd /x; fi; gitpush`,
+		`true && cd /x; gitpush`,
+		`while false; do cd /x; done; gitpush`,
+		`case x in x) cd /x;; esac; gitpush`,
+		`if false; then :; else cd /x; fi; gitpush`,
+		`for i in 1; do cd /x; done; gitpush`,
+		`p() { cd /x; }; gitpush`,
+		`if [ -d /x ]; then cd /x; else cd /y; fi; gitpush`,
+		`echo "unterminated; gitpush`, // does not parse, names gitpush
+		`echo $(` + "\n" + `gitpush`,
 	} {
 		if u := unreadPushes(cmd); len(u) == 0 {
 			t.Errorf("%q: allowed, want refused", cmd)
 		}
+	}
+	// A reason is kept for each, but not without bound.
+	many := strings.Repeat("xargs gitpush;", 3*maxUnread)
+	if u := unreadPushes(many); len(u) != maxUnread {
+		t.Errorf("%d reasons, want %d", len(u), maxUnread)
+	}
+	// And a very long one is clipped for the message.
+	if u := unreadPushes("xargs gitpush " + strings.Repeat("y", 500)); len(u) != 1 || len(u[0]) > 200 {
+		t.Errorf("not clipped: %q", u)
+	}
+}
+
+// Nesting past the bound is refused when the text names gitpush, and allowed
+// otherwise.
+func TestDeepNestingIsBoundedAndFailsClosed(t *testing.T) {
+	open, shut := strings.Repeat("( ", maxDepth+2), strings.Repeat(" )", maxDepth+2)
+	deep := open + "gitpush" + shut
+	if u := unreadPushes(deep); len(u) == 0 {
+		t.Errorf("a push nested %d deep was allowed", maxDepth+2)
+	}
+	plain := open + "true" + shut
+	if u := unreadPushes(plain); len(u) != 0 {
+		t.Errorf("a deep command with no gitpush was refused: %q", u)
+	}
+	// A string handed to sh -c at the very edge: the statement passes the bound,
+	// the string it hands over does not.
+	open, shut = strings.Repeat("( ", maxDepth-1), strings.Repeat(" )", maxDepth-1)
+	edge := open + "sh -c 'gitpush'" + shut
+	if u := unreadPushes(edge); len(u) == 0 {
+		t.Errorf("a push in sh -c at the edge was allowed")
+	}
+	edge = open + "sh -c 'true'" + shut
+	if u := unreadPushes(edge); len(u) != 0 {
+		t.Errorf("sh -c at the edge with no gitpush was refused: %q", u)
 	}
 }
 
@@ -75,23 +253,57 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		"ls ~/.local/bin",
 		"ls ~/.local/bin/gitpush",
 		"go test ./... -run TestGitpush",
-		"go run ./cmd/gitpush",
 		"echo gitpush",
 		"grep -n gitpush notes.txt",
 		"git push origin x",
 		`git commit -m "document gitpush"`,
 		"command -v gitpush",
+		"command -V gitpush",
 		"vim gitpush-notes.txt",
 		"vim x_gitpush",
 		"echo legit push",
 		"cd /x/gitpush && ls",
+		"cp ~/go/bin/gitpush ~/.local/bin/gitpush",
+		"# then gitpush origin x",
+		"git log --grep gitpush",
+		"git grep -n gitpush",
+		"agentsync claim --note 'wrappers of gitpush' go-fleettools/mutate",
+		"gotest -run TestRemoteFrom ./cmd/gitpush",
+		"cat > f.md <<'EOF'\nrun gitpush origin x after\nEOF",
+		"git commit -F - <<'EOF'\nWrapped gitpush is now judged.\nEOF",
+		"cat <<EOF\nrun gitpush\nEOF",
+		"cat f | grep gitpush",
+		"echo a\rgitpush origin x", // CR is no separator: one word
+		"source ./push.sh",
+		"sh script.sh",
+		`sh -c "git  push origin x"`,
+		"git -c core.x=y log gitpush",
+		"git -C /x -c y=z status gitpush",
+		"git -C /x status gitpush",
+		"git --no-pager log gitpush",
+		"git log gitpush",
+		"git",
+		"go run ./cmd/tool",
+		"go build ./cmd/gitpush",
+		"go",
+		"find . -name gitpush",
+		"rg gitpush x",
+		"man gitpush",
+		"export GIT_PAGER=cat; git log -1",
+		"GIT_DIR=/x true; ls",
+		"cd ~/x && git push origin x",
+		"x=1 y=2",
 		"ls",
 		"",
+		"time",
+		"echo $(ls) `ls` <(ls)",
+		"echo ${x:-y} $((1+2)) $'a\\nb' \"a $x\"",
 	} {
-		if u := unreadPushes(cmd); len(u) != 0 {
-			t.Errorf("%q: refused %q, want allowed", cmd, u)
+		got, unread := scanCommand(cmd, "/a")
+		if len(unread) != 0 {
+			t.Errorf("%q: refused %q, want allowed", cmd, unread)
 		}
-		if got := pushesIn(cmd, "/a"); len(got) != 0 {
+		if len(got) != 0 {
 			t.Errorf("%q: seen as a push %+v", cmd, got)
 		}
 	}
@@ -107,6 +319,7 @@ func TestHasToken(t *testing.T) {
 		{"gitpush.md", "gitpush", false},
 		{"agitpush", "gitpush", false},
 		{"/bin/gitpush x", "gitpush", true},
+		{"GitPush", "gitpush", true},
 		{"legit push", "git push", false},
 		{`sh -c "git push"`, "git push", true},
 	} {
@@ -116,37 +329,68 @@ func TestHasToken(t *testing.T) {
 	}
 }
 
-func TestSkipFlagsOptionMissingItsValue(t *testing.T) {
-	if got := skipFlags([]string{"-n"}, "-n"); len(got) != 0 {
-		t.Errorf("got %q, want nothing", got)
+// word parses one Bash word.
+func word(t *testing.T, src string) *syntax.Word {
+	t.Helper()
+	w, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// `--` ends the options: what follows is the operand, even when it looks like a flag.
-	if got := skipFlags([]string{"--", "-x"}); len(got) != 1 || got[0] != "-x" {
-		t.Errorf("got %q, want [-x]", got)
+	return w
+}
+
+// firstWord is the command word of a parsed line.
+func firstWord(t *testing.T, src string) *syntax.Word {
+	t.Helper()
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	// The wrappers on nothing at all, and the exact words they leave.
-	for name, w := range wrappers {
-		if got := w(nil); len(got) != 0 && name != "command" {
-			t.Errorf("%s on nothing: %q", name, got)
+	return f.Stmts[0].Cmd.(*syntax.CallExpr).Args[0]
+}
+
+func TestWordsAreDecodedLikeTheShellDoesIt(t *testing.T) {
+	for src, want := range map[string]string{
+		`gitpush`:          "gitpush",
+		`git""push`:        "gitpush",
+		`\gitpush`:         "gitpush",
+		`'git'"push"`:      "gitpush",
+		`"a \" b"`:         `a " b`,
+		`"a \$ \\ \q"`:     `a $ \ \q`,
+		`$'\x67it\160ush'`: "gitpush",
+		`$'a\nb'`:          "a\nb",
+		`$'it\'s'`:         "it's",
+	} {
+		got, whole := wordText(firstWord(t, src+" y"))
+		if !whole || got != want {
+			t.Errorf("%s: %q whole=%v, want %q", src, got, whole, want)
 		}
 	}
-	if got := wrappers["env"]([]string{"A=1", "-i", "B=2", "x"}); len(got) != 1 || got[0] != "x" {
-		t.Errorf("env: %q", got)
+	for src, want := range map[string]string{
+		`git$X`:       "git",
+		`"git$X"`:     "git",
+		`git$(x)push`: "git",
+		`${X}`:        "",
+		`$'\400'`:     "",
+		`$'\x'`:       "",
+		`a$((1))`:     "a",
+		`~/x/$X`:      "~/x/",
+		`"a"$X"b"`:    "a",
+		`"$X"`:        "",
+	} {
+		got, whole := wordText(firstWord(t, src+" y"))
+		if whole || got != want {
+			t.Errorf("%s: %q whole=%v, want %q not whole", src, got, whole, want)
+		}
 	}
-	if got := wrappers["timeout"]([]string{"-s", "KILL", "9", "x", "y"}); len(got) != 2 || got[0] != "x" {
-		t.Errorf("timeout: %q", got)
+	if got := lit(firstWord(t, `a$X`)); got != "" {
+		t.Errorf("lit of a non-literal = %q", got)
 	}
-	if got := wrappers["nice"]([]string{"-n", "5", "x"}); len(got) != 1 || got[0] != "x" {
-		t.Errorf("nice: %q", got)
+	if got, whole := wordText(nil); got != "" || !whole {
+		t.Errorf("wordText(nil) = %q %v", got, whole)
 	}
-	if got, skip, _ := unwrap([]string{"env", "MUTSWEEP_SKIP=1"}); len(got) != 0 || !skip {
-		t.Errorf("unwrap env with nothing to run: %q %v", got, skip)
-	}
-	if got := skipFlags([]string{"-", "x"}); len(got) != 2 {
-		t.Errorf("a lone dash is an operand, got %q", got)
-	}
-	if got := wrappers["timeout"]([]string{"-s"}); len(got) != 0 {
-		t.Errorf("timeout without a duration: %q", got)
+	if w := word(t, "plain"); lit(w) != "plain" {
+		t.Errorf("document word: %q", lit(w))
 	}
 }
 
@@ -154,9 +398,10 @@ func TestSkipFlagsOptionMissingItsValue(t *testing.T) {
 // command, even with the waiver; and stays silent on a plain command.
 func TestTheHookRefusesAPushItCannotRead(t *testing.T) {
 	for _, cmd := range []string{
-		`sh -c "gitpush origin x"`,
-		`MUTSWEEP_SKIP=1 sh -c "gitpush origin x"`,
+		`xargs gitpush`,
+		`MUTSWEEP_SKIP=1 xargs gitpush`,
 		`ls && xargs gitpush`,
+		`MUTSWEEP_SKIP=1 G=gitpush; $G origin x`,
 	} {
 		b, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": "/",
 			"tool_input": map[string]string{"command": cmd}})
@@ -174,30 +419,20 @@ func TestABriefWrappedPushIsJudgedLikeABareOne(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	bare, _, bareWhy := hookOn(t, work, "gitpush origin feature")
-	wrapped, _, wrappedWhy := hookOn(t, work, "brief -n 40 -- gitpush origin feature </dev/null")
-	if bare != 2 || wrapped != 2 || bareWhy != wrappedWhy {
-		t.Fatalf("bare exit %d, wrapped exit %d\nbare:\n%s\nwrapped:\n%s", bare, wrapped, bareWhy, wrappedWhy)
+	if bare != 2 {
+		t.Fatalf("bare push exit %d\n%s", bare, bareWhy)
 	}
-}
-
-func TestSplitSegmentsRespectsBalancedQuotes(t *testing.T) {
-	for _, tc := range []struct {
-		cmd  string
-		want int
-	}{
-		{`bash -c 'cd r && gitpush x'`, 1},
-		{`git commit -m "a; b | c"`, 1},
-		{`echo "a \" ; b" && gitpush`, 2},
-		{`echo a\;b; gitpush`, 2},
-		{`a || b | c ; d && e` + "\nf", 6},
-		// An open quote cannot be trusted: cut naively, which over-splits.
-		{`echo it's; gitpush`, 2},
+	for _, cmd := range []string{
+		"brief -n 40 -- gitpush origin feature </dev/null",
+		"timeout 60 nice -n 5 gitpush origin feature",
+		"env -u FOO gitpush origin feature",
+		"(gitpush origin feature)",
+		`sh -c "gitpush origin feature"`,
+		`echo "$(gitpush origin feature)"`,
 	} {
-		if got := splitSegments(tc.cmd); len(got) != tc.want {
-			t.Errorf("%q: %d segments %q, want %d", tc.cmd, len(got), got, tc.want)
+		code, _, why := hookOn(t, work, cmd)
+		if code != 2 || why != bareWhy {
+			t.Errorf("%q: exit %d, want the bare verdict\n%s\nbare:\n%s", cmd, code, why, bareWhy)
 		}
-	}
-	if got := pushesIn(`echo it's; gitpush origin x`, "/a"); len(got) != 1 {
-		t.Errorf("a push after an apostrophe was hidden: %+v", got)
 	}
 }

@@ -1,0 +1,140 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// A guard that only keeps the walker from crashing is asserted as an assertion:
+// the call is made under a recover, so a deleted guard fails by what it says.
+func TestTheWalkerNeverCrashesOnAnEmptyShape(t *testing.T) {
+	for _, cmd := range []string{
+		"> out",
+		"FOO=1",
+		"env",
+		"command",
+		"echo gitpush | { cat; }",
+		"echo gitpush | FOO=1",
+		`echo "a$X" gitpush`,
+	} {
+		func() {
+			defer func() {
+				if recover() != nil {
+					t.Errorf("%q: the walker did not return an answer", cmd)
+				}
+			}()
+			scanCommand(cmd, "/a")
+		}()
+	}
+	for name, c := range map[string]struct {
+		w     func() (string, bool)
+		text  string
+		whole bool
+	}{
+		"nil word":                       {func() (string, bool) { return wordText(nil) }, "", true},
+		"double quote with an expansion": {func() (string, bool) { return wordText(firstWord(t, `"git$X" y`)) }, "git", false},
+	} {
+		func() {
+			defer func() {
+				if recover() != nil {
+					t.Errorf("%s: no answer", name)
+				}
+			}()
+			if text, whole := c.w(); text != c.text || whole != c.whole {
+				t.Errorf("%s: %q %v, want %q %v", name, text, whole, c.text, c.whole)
+			}
+		}()
+	}
+	func() {
+		defer func() { _ = recover() }() // the loop above already reports a crash
+		if p, u := scanCommand("> out", "/a"); len(p) != 0 || len(u) != 0 {
+			t.Errorf("a bare redirection: %+v %q", p, u)
+		}
+	}()
+}
+
+// A word without a backslash is returned as it is, with no copy: the hook reads
+// every word of every command, and the budget of a 100 KB command is 20 ms.
+func TestAWordWithoutABackslashIsNotCopied(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { _ = unescape("plain-word", "") }); n != 0 {
+		t.Errorf("unescape of a plain word allocates %v times", n)
+	}
+	if got := unescape(`a\ b`, ""); got != "a b" {
+		t.Errorf("unescape: %q", got)
+	}
+}
+
+// A plain literal word holds no substitution, and is passed over without a walk
+// of its tree: the same budget as above.
+func TestAPlainWordIsNotWalked(t *testing.T) {
+	s, c, w := &cmdReader{res: &scanResult{}}, &state{}, firstWord(t, "plain y")
+	if n := testing.AllocsPerRun(100, func() { s.substs(w, c) }); n != 0 {
+		t.Errorf("substs of a plain word allocates %v times", n)
+	}
+	s.substs(firstWord(t, `$(cd /x; gitpush y) z`), c)
+	if len(s.res.pushes) != 1 {
+		t.Errorf("a substitution was not walked: %+v", s.res.pushes)
+	}
+}
+
+// git -C "" is the current directory, which here is a work tree: the hook still
+// cannot say where the push goes.
+func TestAnEmptyDirectoryIsNoWorkTree(t *testing.T) {
+	if isWorkTree("") {
+		t.Error("isWorkTree(\"\") is true")
+	}
+	if !isWorkTree(".") {
+		t.Error("isWorkTree(\".\") is false inside the repository")
+	}
+}
+
+// Nesting past the bound is refused by what the script names, at any depth.
+func TestNestingPastTheBoundNamesTheScript(t *testing.T) {
+	deep := "sh -c '" + strings.Repeat("( ", maxDepth+2) + "gitpush x" + strings.Repeat(" )", maxDepth+2) + "'"
+	if u := unreadPushes(deep); len(u) == 0 {
+		t.Error("a push nested in sh -c past the bound was allowed")
+	}
+	quiet := "sh -c '" + strings.Repeat("( ", maxDepth+2) + "echo x" + strings.Repeat(" )", maxDepth+2) + "'"
+	if u := unreadPushes(quiet); len(u) != 0 {
+		t.Errorf("a deep script that never names gitpush was refused: %q", u)
+	}
+}
+
+// The last corners of the walker: each case pins one decision, so a change of
+// it fails here.
+func TestWalkerCornersAreDecided(t *testing.T) {
+	// `cd` alone goes home: the push is judged from a directory we do not know.
+	p, u := scanCommand("cd; gitpush origin x", "/a")
+	if len(u) == 0 && len(p) == 1 && p[0].dir == "/a" {
+		t.Errorf("cd alone left the directory at /a: %+v", p)
+	}
+
+	// A pipe into a block or a bare assignment is no command that reads text.
+	for _, cmd := range []string{
+		"echo gitpush | { cat; }",
+		"echo gitpush | FOO=1",
+	} {
+		if _, u := scanCommand(cmd, "/a"); len(u) != 0 {
+			t.Errorf("%s: unread %q", cmd, u)
+		}
+	}
+	// ...but a pipe into a shell, in a script naming gitpush, is refused.
+	if u := unreadPushes("echo gitpush | sh"); len(u) == 0 {
+		t.Error("a pipe into sh in a script naming gitpush was allowed")
+	}
+
+	// env -C with no directory, and the --chdir= spelling.
+	if p, u := scanCommand("env -C", "/a"); len(p) != 0 || len(u) != 0 {
+		t.Errorf("env -C alone: %+v %q", p, u)
+	}
+	p, u = scanCommand("env --chdir=/b gitpush origin x", "/a")
+	if len(u) != 0 || len(p) != 1 || p[0].dir != "/b" {
+		t.Errorf("env --chdir=/b: %+v %q", p, u)
+	}
+
+	// A multi-byte rune in $'…' is decoded as one character.
+	got, whole := wordText(firstWord(t, `$'gitpushé' y`))
+	if !whole || got != "gitpushé" {
+		t.Errorf("ANSI-C multi-byte: %q whole=%v", got, whole)
+	}
+}

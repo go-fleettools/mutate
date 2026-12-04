@@ -1,29 +1,76 @@
 package main
 
-// # WRAPPERS, AND THE PUSH THE HOOK CANNOT READ
+// # READING A COMMAND LINE: A PARSER, NOT A SPLITTER
 //
-// pushesIn recognises a push by the first word of a segment. `brief -n 40 --
-// gitpush origin x` begins with `brief`, so v0.21.3 saw no push and judged
-// NOTHING (found by a reviewer of #53). Two layers close it:
+// The hook has to find every `gitpush` a Bash command line RUNS, and refuse the
+// ones it cannot read. v0.21.3 cut the text at `;`, `|`, `&&` and newlines and
+// looked at the first word of each piece; the first fix for that (#58, round 1)
+// added a hand-written quote-aware splitter, and two reviewers broke it within
+// the hour: a comment holding an apostrophe glued two lines, `&` was no
+// separator, `echo "$(gitpush …)"` hid the push under an inert command, a
+// `(cd dir && gitpush)` was judged from the wrong directory, and `git""push`
+// was a word the splitter never joined. Every one is a thing a SHELL PARSER does
+// by construction, so this file uses one: mvdan.cc/sh/v3/syntax, pure Go, the
+// Bash grammar, and walks the tree.
 //
-//  1. unwrap strips a known set of wrappers (brief, env, timeout, nice, nohup,
-//     command, exec, time, stdbuf) to reach the real argv.
-//  2. unreadPushes covers the rest, FAIL CLOSED: a segment whose real command is
-//     not gitpush, and not one known never to run its arguments, but which
-//     carries the token `gitpush` or `git push` anywhere in its text (inside
-//     `sh -c "…"`, `xargs gitpush`, `eval`, a script path…) is REFUSED.
+// # WHAT IT FINDS
 //
-// ⚠ A TOKEN is `gitpush` or `git push` not glued to a name character
-// ([A-Za-z0-9_.-]), so `gitpush.md`, `gitpush-notes` and `TestGitpush` are not
-// one, while `/x/gitpush`, `"gitpush` and `;gitpush` are. A false red costs one
-// rewrite of the command; a false green is an unjudged push.
+// A CallExpr is a push when its command word, once the wrappers are removed
+// (brief, env, timeout, nice, nohup, time, command, builtin, exec, stdbuf,
+// noglob), is a literal whose basename is `gitpush`. Quotes, backslashes and
+// `$'…'` are decoded first (`git""push`, `\gitpush`, `'gitpush'`). Command and
+// process substitutions are walked like any other statement, wherever they sit:
+// in an argument, a redirection, a heredoc body, an assignment, a test.
+//
+// # WHAT IT REFUSES (fail closed, in EXECUTION positions only)
+//
+// A push the hook cannot read is refused, whatever the waiver says. Only a place
+// where text is RUN counts:
+//
+//   - a command word that is not a plain literal (a variable, a substitution, a
+//     glob that matches `gitpush`) in a script that names gitpush anywhere;
+//   - an executor handed text that names gitpush: `sh -c`, `eval` (both PARSED
+//     again when their text is literal), `source`, `xargs`, `find -exec`, `sudo`,
+//     `ssh`, `git -c alias.x=!…`, `git bisect run`, `go run`, a pipe into a shell;
+//   - a wrapper that leaves no command to read, in a command naming gitpush;
+//   - a push that follows a directory change the hook cannot follow
+//     (`cd "$X"`, `popd`, `chdir`, `cd -`, or a `cd` in only one branch);
+//   - a command it cannot parse, when its text names gitpush.
+//
+// A word that only MENTIONS gitpush as the argument of a command that runs
+// nothing (agentsync, grep, echo, git log, a heredoc into cat…) is data and stays
+// allowed, and so does a comment, which the parser drops.
+//
+// ⚠ A TOKEN is `gitpush` not glued to a name character ([A-Za-z0-9_.-]), compared
+// without regard to case (a case-insensitive file system runs `GITPUSH`), so
+// `gitpush.md`, `gitpush-notes` and `TestGitpush` are not one.
+//
+// ⚠ The walk follows control flow only as far as the directory goes: the body of
+// an if, a loop, a case item, the right side of && and ||, a function, and each
+// side of a pipe run on a COPY of the state, and a directory the copy changed
+// leaves the directory after it UNKNOWN. A subshell, a command substitution, a
+// background command and a `sh -c` string scope everything they do. A `{ … }`
+// block does not: in Bash it runs in the current shell.
 
 import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
+
+// maxDepth bounds how deep the walk follows nesting (a statement inside a
+// substitution inside a string run by sh -c …). No command written by hand gets
+// near it; one that does is refused as unreadable, never allowed unread.
+const maxDepth = 512
+
+// maxUnread bounds the reasons kept, so that a huge command cannot print a huge
+// refusal.
+const maxUnread = 20
 
 // refuseUnreadPush says why a command is refused and shows it.
 func refuseUnreadPush(stderr io.Writer, segs []string) {
@@ -35,173 +82,852 @@ func refuseUnreadPush(stderr io.Writer, segs []string) {
 	}
 	fmt.Fprintln(stderr)
 	fmt.Fprintln(stderr, "Write the push as a command of its own: `gitpush <args>`, optionally behind")
-	fmt.Fprintln(stderr, "brief/env/timeout/nice/nohup/command/exec/time/stdbuf, not inside sh -c, eval or xargs.")
+	fmt.Fprintln(stderr, "brief/env/timeout/nice/nohup/command/exec/time/stdbuf, after a plain `cd <dir> &&`,")
+	fmt.Fprintln(stderr, "not inside xargs, find -exec, a variable, or a directory change it cannot follow.")
 }
 
-// inert are the commands that never run their arguments as a command, so a
-// word `gitpush` after them is text. `git` is here because plain `git push` is
-// guard-bash's to refuse, and `git commit -m "… gitpush …"` is a message.
-var inert = map[string]bool{
-	"echo": true, "printf": true, "cat": true, "grep": true, "egrep": true, "rg": true,
-	"ls": true, "head": true, "tail": true, "wc": true, "git": true, "go": true,
-	"man": true, "which": true, "type": true, "less": true, "stat": true,
-	"file": true, "diff": true, "cd": true,
+// state is what the statements before a point have left behind.
+type state struct {
+	dir      string   // where the next command runs
+	unknown  bool     // dir cannot be told
+	exported []string // GIT_*, HOME=, XDG_CONFIG_HOME= and PATH= set for what follows
+	moved    string   // a git command earlier in the line that moves HEAD
+	skip     bool     // MUTSWEEP_SKIP=1 was set for the shell that runs this text
 }
 
-// wrappers map a wrapper to the function returning the words after its own
-// options: its command. nil means the command cannot be read.
-var wrappers = map[string]func([]string) []string{
-	"brief": func(f []string) []string {
-		for i, w := range f {
-			if w == "--" {
-				return f[i+1:]
-			}
-		}
-		return nil
-	},
-	"env": func(f []string) []string {
-		f = skipFlags(f, "-u", "-C", "-S")
-		for len(f) > 0 && isAssignment(f[0]) {
-			f = skipFlags(f[1:], "-u", "-C", "-S")
-		}
-		return f
-	},
-	"timeout": func(f []string) []string {
-		f = skipFlags(f, "-s", "-k")
-		return f[min(1, len(f)):] // the duration
-	},
-	"nice":   func(f []string) []string { return skipFlags(f, "-n") },
-	"nohup":  func(f []string) []string { return skipFlags(f) },
-	"time":   func(f []string) []string { return skipFlags(f) },
-	"exec":   func(f []string) []string { return skipFlags(f, "-a") },
-	"stdbuf": func(f []string) []string { return skipFlags(f, "-i", "-o", "-e") },
-	"command": func(f []string) []string {
-		if len(f) > 0 && (f[0] == "-v" || f[0] == "-V") {
-			return []string{"echo"} // `command -v x` looks x up and runs nothing
-		}
-		return skipFlags(f)
-	},
-}
-
-// skipFlags drops the leading option words, and the value after each option
-// named in valued. A lone `--` ends the options.
-func skipFlags(f []string, valued ...string) []string {
-	for len(f) > 0 && strings.HasPrefix(f[0], "-") && f[0] != "-" {
-		if f[0] == "--" {
-			return f[1:]
-		}
-		n := 1
-		for _, v := range valued {
-			if f[0] == v {
-				n = 2
-			}
-		}
-		f = f[min(n, len(f)):]
-	}
+// fork is a copy that cannot write into the original's slice.
+func (c *state) fork() state {
+	f := *c
+	f.exported = slices.Clip(c.exported)
 	return f
 }
 
-// unwrap returns the real argv of a segment's words: leading assignments and
-// known wrappers removed. skip is true when MUTSWEEP_SKIP=1 was among the words
-// removed (the shell would set it for the command either way).
-//
-// envs are the GIT_*, HOME= and XDG_CONFIG_HOME= assignments among those words.
-func unwrap(f []string) (argv []string, skip bool, envs []string) {
-	orig := f
-	for len(f) > 0 {
-		if isAssignment(f[0]) {
-			f = f[1:]
-			continue
-		}
-		w, ok := wrappers[filepath.Base(f[0])]
-		if !ok {
-			break
-		}
-		f = w(f[1:]) // always a suffix of its input, so the loop ends
+// join takes what a branch that MAY have run left behind: a directory it
+// changed makes the directory unknown, the rest accumulates.
+func (c *state) join(f state) {
+	if f.unknown || f.dir != c.dir {
+		c.unknown = true
 	}
-	removed := orig[:len(orig)-len(f)]
-	for _, w := range removed {
-		if w == skipEnv+"=1" {
-			skip = true
-		}
-	}
-	return f, skip, gitAssignments(removed)
+	c.exported = f.exported
+	c.absorbMoved(f)
 }
 
-// gitAssignments are the words that set a variable git reads from the
-// environment (GIT_*, HOME=, XDG_CONFIG_HOME=): config, hooks, remotes and
-// credentials can all be redirected by them, and the gate reads none of that.
-func gitAssignments(words []string) []string {
-	var out []string
-	for _, w := range words {
-		if isAssignment(w) && (strings.HasPrefix(w, "GIT_") || strings.HasPrefix(w, "HOME=") || strings.HasPrefix(w, "XDG_CONFIG_HOME=")) {
-			out = append(out, w)
+// absorbMoved keeps a HEAD move from a scope whose other effects do not leak.
+func (c *state) absorbMoved(f state) {
+	if c.moved == "" {
+		c.moved = f.moved
+	}
+}
+
+// export records a word that sets a variable git (or the lookup of gitpush)
+// reads, when it is one.
+func (c *state) export(text string) {
+	if isEnvFlag(text) {
+		c.exported = append(c.exported, text)
+	}
+}
+
+// operand is a word as the hook reads it: its text, and whether ALL of it is a
+// literal (no variable, substitution or glob expansion in it).
+type operand struct {
+	text string
+	ok   bool
+}
+
+// chdir applies `cd arg` to the state.
+func (c *state) chdir(arg operand) {
+	t := arg.text
+	absolute := strings.HasPrefix(t, "/") || t == "~" || strings.HasPrefix(t, "~/")
+	if !arg.ok || t == "-" || strings.ContainsAny(t, "*?[{") || (strings.HasPrefix(t, "~") && !absolute) {
+		c.unknown = true
+		return
+	}
+	c.dir = resolveDir(c.dir, t)
+	if absolute {
+		c.unknown = false
+	}
+}
+
+// dirCmd applies cd, pushd, popd and chdir.
+func (c *state) dirCmd(base string, args []*syntax.Word) {
+	rest, taken := skipOpts(args, nil)
+	switch {
+	case base == "popd" || base == "chdir":
+		c.unknown = true
+	case base == "cd" && len(rest) == 0:
+		c.chdir(operand{"~", true}) // `cd` alone goes home
+	case len(rest) == 0 || (base == "pushd" && (hasWord(taken, "-n") || strings.HasPrefix(lit(rest[0]), "+"))):
+		c.unknown = true // pushd with no directory swaps, +N rotates the stack
+	default:
+		c.chdir(operandOf(rest[0]))
+	}
+}
+
+func hasWord(words []*syntax.Word, want string) bool {
+	return slices.ContainsFunc(words, func(w *syntax.Word) bool { return lit(w) == want })
+}
+
+// cmdReader reads one script (the command, or a string a shell is asked to run).
+type cmdReader struct {
+	src     string
+	mention bool // src names gitpush anywhere
+	res     *scanResult
+	depth   int
+}
+
+// scanResult is what the whole command held.
+type scanResult struct {
+	pushes []push
+	unread []string
+}
+
+// scanCommand reads a Bash command line: the pushes it runs, and the reasons it
+// holds a push it cannot read.
+func scanCommand(command, cwd string) ([]push, []string) {
+	res := &scanResult{}
+	c := state{dir: cwd}
+	scanScript(res, command, &c, 0)
+	return res.pushes, res.unread
+}
+
+// scanScript parses src and walks it. A script that does not parse is refused
+// when it names gitpush and allowed otherwise: the old direction, now only for
+// text nobody could run as Bash.
+func scanScript(res *scanResult, src string, c *state, depth int) {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	mention := hasToken(src, "gitpush")
+	if err != nil {
+		if mention {
+			res.unread = append(res.unread, "a command it cannot parse: "+clip(src))
 		}
+		return
+	}
+	s := &cmdReader{src: src, mention: mention, res: res, depth: depth}
+	s.stmts(f.Stmts, c)
+}
+
+// clip keeps the start of a text for a message.
+func clip(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 100 {
+		s = s[:100] + "…"
+	}
+	return s
+}
+
+// text is the source of a node.
+func (s *cmdReader) text(n syntax.Node) string {
+	end := min(int(n.End().Offset()), len(s.src))
+	return s.src[min(int(n.Pos().Offset()), end):end]
+}
+
+// mentionNode reports whether a node names gitpush.
+func (s *cmdReader) mentionNode(n syntax.Node) bool {
+	return s.mention && hasToken(s.text(n), "gitpush")
+}
+
+// unread records a reason the command holds a push the hook cannot read.
+func (s *cmdReader) unread(n syntax.Node, why string) {
+	if len(s.res.unread) < maxUnread {
+		s.res.unread = append(s.res.unread, why+": "+clip(s.text(n)))
+	}
+}
+
+func (s *cmdReader) stmts(list []*syntax.Stmt, c *state) {
+	for _, st := range list {
+		s.stmt(st, c)
+	}
+}
+
+// branch walks statements that may or may not run.
+func (s *cmdReader) branch(list []*syntax.Stmt, c *state) {
+	f := c.fork()
+	s.stmts(list, &f)
+	c.join(f)
+}
+
+// scoped walks statements whose effects stay inside them (a subshell, a command
+// substitution): only a HEAD move is seen from outside.
+func (s *cmdReader) scoped(list []*syntax.Stmt, c *state) {
+	f := c.fork()
+	s.stmts(list, &f)
+	c.absorbMoved(f)
+}
+
+func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
+	if s.depth >= maxDepth {
+		if s.mention {
+			s.unread(st, "nested too deeply to read")
+		}
+		return
+	}
+	s.depth++
+	defer func() { s.depth-- }()
+	for _, r := range st.Redirs {
+		s.substs(r.Word, c)
+		if r.Hdoc != nil {
+			s.substs(r.Hdoc, c)
+		}
+	}
+	if st.Cmd == nil { // `> file` alone
+		return
+	}
+	if st.Background || st.Coprocess || st.Disown {
+		f := c.fork()
+		s.cmd(st, &f)
+		c.absorbMoved(f)
+		return
+	}
+	s.cmd(st, c)
+}
+
+func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
+	switch x := st.Cmd.(type) {
+	case *syntax.CallExpr:
+		s.call(st, x, c)
+	case *syntax.Subshell:
+		s.scoped(x.Stmts, c)
+	case *syntax.Block:
+		s.stmts(x.Stmts, c)
+	case *syntax.BinaryCmd:
+		s.binary(x, c)
+	case *syntax.IfClause:
+		s.ifClause(x, c)
+	case *syntax.WhileClause:
+		s.stmts(x.Cond, c)
+		s.branch(x.Do, c)
+	case *syntax.ForClause:
+		s.substs(x.Loop, c)
+		s.branch(x.Do, c)
+	case *syntax.CaseClause:
+		s.substs(x.Word, c)
+		for _, it := range x.Items {
+			for _, p := range it.Patterns {
+				s.substs(p, c)
+			}
+			s.branch(it.Stmts, c)
+		}
+	case *syntax.FuncDecl:
+		s.branch([]*syntax.Stmt{x.Body}, c)
+	case *syntax.TimeClause:
+		if x.Stmt != nil { // a bare `time`
+			s.stmt(x.Stmt, c)
+		}
+	case *syntax.CoprocClause:
+		s.scoped([]*syntax.Stmt{x.Stmt}, c)
+	case *syntax.DeclClause:
+		for _, a := range x.Args {
+			s.substs(a, c)
+			c.export(declText(a))
+		}
+	default: // [[ ]], (( )), let: only their substitutions run commands
+		s.substs(x, c)
+	}
+}
+
+func (s *cmdReader) ifClause(x *syntax.IfClause, c *state) {
+	s.stmts(x.Cond, c)
+	s.branch(x.Then, c)
+	if x.Else != nil {
+		f := c.fork()
+		s.ifClause(x.Else, &f)
+		c.join(f)
+	}
+}
+
+// binary walks && || | |&. The left side of && and || runs, the right side may
+// not; both sides of a pipe run in subshells.
+func (s *cmdReader) binary(b *syntax.BinaryCmd, c *state) {
+	if b.Op != syntax.Pipe && b.Op != syntax.PipeAll {
+		s.stmt(b.X, c)
+		s.branch([]*syntax.Stmt{b.Y}, c)
+		return
+	}
+	if s.mention && readsCommands(b.Y) {
+		s.unread(b.Y, "a pipe into a command that runs what it reads, in a script that names gitpush")
+	}
+	s.scoped([]*syntax.Stmt{b.X}, c)
+	s.scoped([]*syntax.Stmt{b.Y}, c)
+}
+
+// readsCommands reports whether a statement runs the text it is given: a shell,
+// xargs, sudo…
+func readsCommands(st *syntax.Stmt) bool {
+	call, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return false
+	}
+	u := unwrap(call.Args, call.Assigns)
+	if len(u.argv) == 0 {
+		return false
+	}
+	base := cmdBase(lit(u.argv[0]))
+	return shells[base] || runners[base]
+}
+
+// substs walks the command and process substitutions inside a node, each as a
+// scope of its own.
+func (s *cmdReader) substs(node syntax.Node, c *state) {
+	if w, ok := node.(*syntax.Word); ok && len(w.Parts) == 1 {
+		if _, plain := w.Parts[0].(*syntax.Lit); plain { // nothing to run: the common case
+			return
+		}
+	}
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CmdSubst:
+			s.scoped(x.Stmts, c)
+			return false
+		case *syntax.ProcSubst:
+			s.scoped(x.Stmts, c)
+			return false
+		}
+		return true
+	})
+}
+
+// call reads a simple command.
+func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
+	for _, a := range x.Assigns {
+		s.substs(a, c)
+	}
+	for _, w := range x.Args {
+		s.substs(w, c)
+	}
+	if len(x.Args) == 0 { // `GIT_DIR=x` alone sets a shell variable git may read
+		for _, a := range x.Assigns {
+			c.export(declText(a))
+		}
+		return
+	}
+	u := unwrap(x.Args, x.Assigns)
+	local := c.fork() // where THIS command runs: env -C moves it
+	for _, d := range u.dirs {
+		local.chdir(d)
+	}
+	for _, l := range u.lines { // env -S "cmd args": a command line
+		s.run(l, &local, u)
+	}
+	if len(u.argv) == 0 {
+		if u.wrapped && len(u.lines) == 0 && s.mentionNode(st) {
+			s.unread(st, "a wrapper that leaves no command to read")
+		}
+		return
+	}
+	name := operandOf(u.argv[0])
+	if !name.ok {
+		if s.mention {
+			s.unread(st, "a command word it cannot read, in a script that names gitpush")
+		}
+		return
+	}
+	base := cmdBase(name.text)
+	if m, _ := filepath.Match(base, "gitpush"); m && base != "gitpush" { // a glob has a metacharacter
+		s.unread(st, "a glob that matches gitpush")
+		return
+	}
+	switch {
+	case base == "gitpush":
+		d, viaC := dirOptions(local.dir, u.argv[1:])
+		if local.unknown {
+			s.unread(st, "a push after a directory change it cannot follow")
+			return
+		}
+		env := append(slices.Clone(local.exported), u.envs...)
+		s.res.pushes = append(s.res.pushes, push{dir: d, skip: u.skip || c.skip, moved: c.moved, viaC: viaC,
+			gitEnv: strings.Join(env, " ")})
+		return
+	case base == "cd" || base == "pushd" || base == "popd" || base == "chdir":
+		c.dirCmd(base, u.argv[1:])
+	case exporters[base]:
+		for _, w := range u.argv[1:] {
+			t, _ := wordText(w)
+			c.export(t)
+		}
+	case base == "set":
+		if slices.ContainsFunc(u.argv[1:], allexport) {
+			c.exported = append(c.exported, "set -a")
+		}
+	case shells[base]:
+		s.shell(st, u, &local)
+	case base == "eval":
+		s.eval(u, &local, c)
+	case runsArgs(base, u.argv) && s.mentionNode(st):
+		s.unread(st, "runs what its arguments name")
+	}
+	if base == "git" && c.moved == "" {
+		if m := headMover(lits(u.argv)); m != "" {
+			c.moved = "git " + m
+		}
+	}
+}
+
+// allexport reports a `set` argument that exports every variable.
+func allexport(w *syntax.Word) bool {
+	t := lit(w)
+	return t == "allexport" || (strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "--") && strings.Contains(t, "a"))
+}
+
+// lits are the words as text; a word that is not a literal is "".
+func lits(words []*syntax.Word) []string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = lit(w)
 	}
 	return out
 }
 
-// isExporter reports whether a command puts variables in the environment of the
-// commands after it: `export A=1`, `declare -x A=1`, `typeset -x`, `readonly`.
-func isExporter(w string) bool {
-	return w == "export" || w == "declare" || w == "typeset" || w == "readonly"
+// run reads a command line given as text, in a scope of its own, with what the
+// command that runs it sets for it.
+func (s *cmdReader) run(line operand, f *state, u unwrapped) {
+	if !line.ok {
+		if s.mention && len(s.res.unread) < maxUnread {
+			s.res.unread = append(s.res.unread, "a command line it cannot read: "+clip(s.src))
+		}
+		return
+	}
+	f.exported = append(f.exported, u.envs...)
+	f.skip = f.skip || u.skip
+	s.sub(line.text, f)
 }
 
-// splitOutsideQuotes cuts at the control operators that are not inside '…' or
-// "…". ok is false when a quote is left open (an apostrophe in a word, say):
-// the text is then not readable as quoted, and the caller falls back to the
-// naive cut, which over-splits and so never hides a push.
-func splitOutsideQuotes(command string) ([]string, bool) {
-	var segs []string
-	var quote byte
-	start := 0
-	for i := 0; i < len(command); i++ {
-		c := command[i]
-		switch {
-		case quote != 0:
-			if c == '\\' && quote == '"' {
-				i++
-			} else if c == quote {
-				quote = 0
+// sub reads a script held in a string.
+func (s *cmdReader) sub(src string, f *state) {
+	// the depth bound is held by stmt, which refuses what the script names
+	scanScript(s.res, src, f, s.depth+1)
+}
+
+// shellValued are the options of a shell that take a value.
+var shellValued = []string{"-o", "-O", "--rcfile", "--init-file"}
+
+// shell reads `sh -c "…"` by parsing the string; any other way of running text
+// (a script on stdin, a heredoc, a file named after gitpush) is refused when the
+// statement names gitpush.
+func (s *cmdReader) shell(st *syntax.Stmt, u unwrapped, f *state) {
+	rest, taken := skipOpts(u.argv[1:], shellValued)
+	if len(rest) > 0 && slices.ContainsFunc(taken, isDashC) {
+		s.run(operandOf(rest[0]), f, u)
+		return
+	}
+	if s.mentionNode(st) {
+		s.unread(st, "a shell running text it cannot read")
+	}
+}
+
+// isDashC reports a short-option cluster holding c: -c, -lc, -ec.
+func isDashC(w *syntax.Word) bool {
+	t := lit(w)
+	return strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "--") && strings.Contains(t, "c")
+}
+
+// eval reads its arguments, joined, as a command line of the SAME shell.
+func (s *cmdReader) eval(u unwrapped, f, c *state) {
+	words := make([]string, 0, len(u.argv))
+	for _, w := range u.argv[1:] {
+		o := operandOf(w)
+		if !o.ok {
+			s.run(operand{}, f, u)
+			return
+		}
+		words = append(words, o.text)
+	}
+	before := len(f.exported) + len(u.envs)
+	s.run(operand{strings.Join(words, " "), true}, f, u)
+	c.dir, c.unknown = f.dir, f.unknown
+	c.absorbMoved(*f)
+	c.exported = append(c.exported, f.exported[before:]...)
+}
+
+// shells run the text they are given.
+var shells = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ash": true,
+	"csh": true, "tcsh": true, "fish": true,
+}
+
+// exporters put variables in the environment of the commands after them.
+var exporters = map[string]bool{
+	"export": true, "declare": true, "typeset": true, "local": true, "readonly": true,
+}
+
+// runners run, as a command, text or arguments they are given: a statement of
+// theirs that names gitpush holds a push the hook cannot read.
+var runners = map[string]bool{
+	"source": true, ".": true, "xargs": true, "sudo": true, "doas": true, "su": true,
+	"ssh": true, "watch": true, "parallel": true, "flock": true, "setsid": true,
+	"ionice": true, "chrt": true, "taskset": true, "caffeinate": true, "script": true,
+	"unbuffer": true, "strace": true, "ltrace": true, "nsenter": true, "chroot": true,
+	"runuser": true, "systemd-run": true, "trap": true, "alias": true, "python": true,
+	"python3": true, "perl": true, "ruby": true, "node": true, "awk": true, "gawk": true,
+	"osascript": true, "tmux": true, "screen": true, "at": true, "expect": true,
+}
+
+// gated are the tools that run an argument only when one of these options asks.
+var gated = map[string][]string{
+	"find": {"-exec", "-ok"}, "rg": {"--pre"}, "man": {"-P", "--pager"}, "less": {"+!"},
+}
+
+// gitRunsOptions are the git subcommands that run a command named in their
+// arguments.
+var gitRuns = map[string]bool{
+	"bisect": true, "submodule": true, "rebase": true, "filter-branch": true,
+	"difftool": true, "mergetool": true, "config": true,
+}
+
+// runsArgs reports whether a command, given these words, can run something its
+// arguments name. It is asked only for commands that are neither gitpush nor
+// read by the walk itself.
+func runsArgs(base string, argv []*syntax.Word) bool {
+	switch {
+	case runners[base]:
+		return true
+	case base == "git":
+		return gitCanRun(argv[1:])
+	case base == "go":
+		rest, _ := skipOpts(argv[1:], nil)
+		return len(rest) > 0 && lit(rest[0]) == "run"
+	}
+	for _, w := range argv[1:] {
+		for _, p := range gated[base] {
+			if strings.HasPrefix(lit(w), p) {
+				return true
 			}
-		case c == '\\':
-			i++
-		case c == '\'' || c == '"':
-			quote = c
-		case c == ';' || c == '|' || c == '&' && i+1 < len(command) && command[i+1] == '&' || c == '\n':
-			segs = append(segs, command[start:i])
-			if c == '&' || (c == '|' && i+1 < len(command) && command[i+1] == '|') {
-				i++
-			}
-			start = i + 1
 		}
 	}
-	return append(segs, command[start:]), quote == 0
+	return false
+}
+
+// gitCanRun reports a git invocation that runs a command named in its
+// arguments: an alias or command defined by -c, or a subcommand that runs one.
+func gitCanRun(args []*syntax.Word) bool {
+	for i := 0; i < len(args); i++ {
+		switch t := lit(args[i]); {
+		case t == "-c" && i+1 < len(args):
+			i++
+			if v := lit(args[i]); strings.HasPrefix(v, "alias.") || strings.Contains(v, "!") || strings.Contains(v, "ommand") {
+				return true
+			}
+		case t == "-C":
+			i++
+		case strings.HasPrefix(t, "-"):
+		default:
+			return gitRuns[t]
+		}
+	}
+	return false
+}
+
+// unwrapped is a command with its wrappers removed.
+type unwrapped struct {
+	argv    []*syntax.Word // the real command and its arguments
+	wrapped bool           // a wrapper was removed
+	skip    bool           // MUTSWEEP_SKIP=1 was among the words removed
+	envs    []string       // the GIT_*, HOME=, XDG_CONFIG_HOME=, PATH= among them
+	dirs    []operand      // env -C DIR
+	lines   []operand      // env -S "command line"
+}
+
+// add records an assignment word that precedes the command.
+func (u *unwrapped) add(text string, whole bool) {
+	if isEnvFlag(text) {
+		u.envs = append(u.envs, text)
+	}
+	if whole && text == skipEnv+"=1" {
+		u.skip = true
+	}
+}
+
+// unwrap removes the assignments and the wrappers in front of a command.
+func unwrap(args []*syntax.Word, assigns []*syntax.Assign) unwrapped {
+	u := unwrapped{argv: args}
+	for _, a := range assigns {
+		t, whole := assignText(a)
+		u.add(t, whole)
+	}
+	for len(u.argv) > 0 {
+		w, ok := wrappers[cmdBase(lit(u.argv[0]))]
+		if !ok {
+			break
+		}
+		rest, ok := w(&u, u.argv[1:])
+		if !ok {
+			break
+		}
+		u.argv, u.wrapped = rest, true
+	}
+	return u
+}
+
+// wrapperFunc returns the words after a wrapper's own options: its command. ok
+// is false when the wrapper is not wrapping (`command -v`).
+type wrapperFunc = func(u *unwrapped, args []*syntax.Word) (rest []*syntax.Word, ok bool)
+
+// simple is a wrapper with options, some of which take a value, and nothing
+// else.
+func simple(valued ...string) wrapperFunc {
+	return func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		rest, _ := skipOpts(args, valued)
+		return rest, true
+	}
+}
+
+var envValued = []string{"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}
+
+var wrappers = map[string]wrapperFunc{
+	"nohup":     simple(),
+	"nice":      simple("-n", "--adjustment"),
+	"time":      simple("-o", "-f", "--output", "--format"),
+	"exec":      simple("-a"),
+	"stdbuf":    simple("-i", "-o", "-e"),
+	"builtin":   simple(),
+	"noglob":    simple(),
+	"nocorrect": simple(),
+	"brief": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		for i, w := range args {
+			if lit(w) == "--" {
+				return args[i+1:], true
+			}
+		}
+		return nil, true // no `--`: its command cannot be found
+	},
+	"timeout": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		rest, _ := skipOpts(args, []string{"-s", "-k", "--signal", "--kill-after"})
+		return rest[min(1, len(rest)):], true // the duration
+	},
+	"command": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		rest, taken := skipOpts(args, nil)
+		return rest, !hasWord(taken, "-v") && !hasWord(taken, "-V") // those look a name up and run nothing
+	},
+	"env": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		rest, taken := skipOpts(args, envValued)
+		u.env(taken)
+		for len(rest) > 0 && isAssignWord(rest[0]) {
+			t, whole := wordText(rest[0])
+			u.add(t, whole)
+			rest, taken = skipOpts(rest[1:], envValued)
+			u.env(taken)
+		}
+		return rest, true
+	},
+}
+
+// env reads env's options: -C DIR, -S STRING and -u NAME.
+func (u *unwrapped) env(opts []*syntax.Word) {
+	for i := 0; i < len(opts); i++ {
+		t := lit(opts[i])
+		value := func() operand { // the option's value: glued to it, or the next word
+			if len(t) > 2 && !strings.HasPrefix(t, "--") {
+				o := operandOf(opts[i])
+				return operand{o.text[2:], o.ok}
+			}
+			if i+1 < len(opts) {
+				i++
+				return operandOf(opts[i])
+			}
+			return operand{}
+		}
+		switch {
+		case strings.HasPrefix(t, "-C") || t == "--chdir":
+			u.dirs = append(u.dirs, value())
+		case strings.HasPrefix(t, "--chdir="):
+			u.dirs = append(u.dirs, operandOf(opts[i]).after("="))
+		case strings.HasPrefix(t, "-S") || t == "--split-string":
+			u.lines = append(u.lines, value())
+		case strings.HasPrefix(t, "--split-string="):
+			u.lines = append(u.lines, operandOf(opts[i]).after("="))
+		case strings.HasPrefix(t, "-u") || t == "--unset":
+			if name := value(); isEnvFlag(name.text) {
+				u.envs = append(u.envs, "unset "+name.text)
+			}
+		}
+	}
+}
+
+// after is the part of an operand after the first sep.
+func (o operand) after(sep string) operand {
+	_, v, _ := strings.Cut(o.text, sep)
+	return operand{v, o.ok}
+}
+
+// skipOpts drops the leading option words, and the value after each option named
+// in valued. A lone `--` ends the options. taken are the words dropped.
+func skipOpts(args []*syntax.Word, valued []string) (rest, taken []*syntax.Word) {
+	i := 0
+	for i < len(args) {
+		t := lit(args[i])
+		if !strings.HasPrefix(t, "-") || t == "-" {
+			break
+		}
+		i++
+		if t == "--" {
+			break
+		}
+		if slices.Contains(valued, t) {
+			i = min(i+1, len(args))
+		}
+	}
+	return args[i:], args[:i]
+}
+
+// isAssignWord reports whether a word is an assignment: NAME=…
+func isAssignWord(w *syntax.Word) bool {
+	t, _ := wordText(w)
+	return isAssignment(t)
+}
+
+// isEnvFlag reports whether a word sets (or exports, or unsets) a variable that
+// changes what git does, or which gitpush runs: config, hooks, remotes and
+// credentials can all be redirected by them, and the gate reads none of that.
+func isEnvFlag(text string) bool {
+	name, _, _ := strings.Cut(strings.TrimPrefix(text, "unset "), "=")
+	return strings.HasPrefix(name, "GIT_") || name == "HOME" || name == "XDG_CONFIG_HOME" || name == "PATH"
+}
+
+// cmdBase is the name a command word runs: its basename, lower case, without
+// .exe (`GITPUSH` runs gitpush on a case-insensitive file system) and without
+// the `=` of zsh's `=gitpush`.
+func cmdBase(name string) string {
+	return strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimPrefix(name, "="))), ".exe")
+}
+
+// declText is an assignment as text: NAME=value, the value as far as it is
+// literal.
+func declText(a *syntax.Assign) string {
+	t, _ := assignText(a)
+	return t
+}
+
+// assignText is an assignment as text, and whether its value is wholly literal.
+func assignText(a *syntax.Assign) (string, bool) {
+	name := ""
+	if a.Name != nil { // none for the options of `declare -x`
+		name = a.Name.Value + "="
+	}
+	v, whole := wordText(a.Value)
+	return name + v, whole
+}
+
+// operandOf reads a word.
+func operandOf(w *syntax.Word) operand {
+	t, ok := wordText(w)
+	return operand{t, ok}
+}
+
+// lit is a word's text when ALL of it is a literal, and "" otherwise.
+func lit(w *syntax.Word) string {
+	if t, ok := wordText(w); ok {
+		return t
+	}
+	return ""
+}
+
+// wordText decodes a word: quotes and backslashes removed, `$'…'` read. text is
+// the part up to the first piece that is not a literal (a variable, a
+// substitution, a glob), whole whether there was none. A glob character is no
+// literal either, since the shell would expand it.
+func wordText(w *syntax.Word) (text string, whole bool) {
+	if w == nil {
+		return "", true
+	}
+	var b strings.Builder
+	for _, p := range w.Parts {
+		ok := true
+		switch x := p.(type) {
+		case *syntax.Lit:
+			b.WriteString(unescape(x.Value, ""))
+		case *syntax.SglQuoted:
+			if x.Dollar {
+				var v string
+				if v, ok = ansiC(x.Value); ok {
+					b.WriteString(v)
+				}
+			} else {
+				b.WriteString(x.Value)
+			}
+		case *syntax.DblQuoted:
+			for _, q := range x.Parts {
+				l, isLit := q.(*syntax.Lit)
+				if !isLit {
+					return b.String(), false
+				}
+				b.WriteString(unescape(l.Value, "$`\"\\"))
+			}
+		default:
+			ok = false
+		}
+		if !ok {
+			return b.String(), false
+		}
+	}
+	return b.String(), true
+}
+
+// unescape removes the backslashes of s that escape a character: any character
+// when only is "", otherwise one of only (inside double quotes).
+func unescape(s, only string) string {
+	if !strings.Contains(s, `\`) { // the common word: no copy
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (only == "" || strings.IndexByte(only, s[i+1]) >= 0) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// ansiC decodes the inside of $'…'.
+func ansiC(s string) (string, bool) {
+	var b strings.Builder
+	for s != "" {
+		r, multi, tail, err := strconv.UnquoteChar(s, '\'')
+		if err != nil {
+			return "", false
+		}
+		if multi {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(byte(r))
+		}
+		s = tail
+	}
+	return b.String(), true
 }
 
 // dirOptions reads gitpush's leading -C <dir> / --dir <dir> / --dir=<dir>
 // options, repeatable like git's: each is relative to the previous. viaC is true
-// when any was present; a missing value leaves dir "", which is no work tree.
-func dirOptions(dir string, args []string) (d string, viaC bool) {
+// when any was present; a missing or unreadable value leaves dir "", which is no
+// work tree.
+func dirOptions(dir string, args []*syntax.Word) (d string, viaC bool) {
 	d = dir
 	for i := 0; i < len(args); i++ {
-		switch w := args[i]; {
+		switch w := lit(args[i]); {
 		case w == "-C" || w == "--dir":
 			viaC = true
 			prev := d
 			d = "" // a missing value is no directory
 			if i+1 < len(args) {
 				i++
-				d = resolveDir(prev, args[i])
+				d = optDir(prev, operandOf(args[i]))
 			}
 		case strings.HasPrefix(w, "--dir="):
 			viaC = true
-			d = resolveDir(d, strings.TrimPrefix(w, "--dir="))
+			d = optDir(d, operandOf(args[i]).after("="))
 		default:
 			return d, viaC
 		}
 	}
 	return d, viaC
+}
+
+// optDir is the directory an option value names, from prev; "" for a value the
+// hook cannot read.
+func optDir(prev string, v operand) string {
+	if !v.ok {
+		return ""
+	}
+	return resolveDir(prev, v.text)
 }
 
 // isWorkTree reports whether dir is inside a git work tree.
@@ -219,29 +945,14 @@ func isWordChar(b byte) bool {
 		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-// hasToken reports whether s holds tok not glued to a name character.
+// hasToken reports whether s holds tok, in any case, not glued to a name
+// character.
 func hasToken(s, tok string) bool {
 	for i := 0; i+len(tok) <= len(s); i++ {
 		end := i + len(tok)
-		if s[i:end] == tok && (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
+		if strings.EqualFold(s[i:end], tok) && (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
 			return true
 		}
 	}
 	return false
-}
-
-// unreadPushes returns the segments of a command that carry a push the hook
-// cannot read as an argv: refused, never allowed in silence.
-func unreadPushes(command string) []string {
-	var out []string
-	for _, seg := range splitSegments(command) {
-		argv, _, _ := unwrap(strings.Fields(seg))
-		if len(argv) > 0 && (filepath.Base(argv[0]) == "gitpush" || inert[filepath.Base(argv[0])]) {
-			continue
-		}
-		if hasToken(seg, "gitpush") || hasToken(seg, "git push") {
-			out = append(out, strings.TrimSpace(seg))
-		}
-	}
-	return out
 }
