@@ -91,6 +91,9 @@ type push struct {
 	skip bool
 	// viaC: dir was moved by gitpush's own -C/--dir, which must name a work tree.
 	viaC bool
+	// gitEnv is the GIT_*, HOME= and XDG_CONFIG_HOME= the line sets for the push
+	// (prefix, env, export, declare -x): git reads them, the gate does not.
+	gitEnv string
 	// moved names a git command earlier in the same line that moves HEAD
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
@@ -137,18 +140,24 @@ func headMover(f []string) string {
 func pushesIn(command, cwd string) []push {
 	dir := cwd
 	moved := ""
+	var exported []string // GIT_*/HOME=/XDG_CONFIG_HOME= set earlier in the line
 	var out []push
 	for _, seg := range splitSegments(command) {
-		f, skip := unwrap(strings.Fields(seg))
-		if len(f) == 0 {
+		f, skip, envs := unwrap(strings.Fields(seg))
+		if len(f) == 0 { // `GIT_DIR=x` alone sets a shell variable git may read
+			exported = append(exported, envs...)
 			continue
 		}
 		switch {
+		case isExporter(f[0]):
+			exported = append(exported, envs...)
+			exported = append(exported, gitAssignments(f[1:])...)
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
 			d, viaC := dirOptions(dir, f[1:])
-			out = append(out, push{dir: d, skip: skip, moved: moved, viaC: viaC})
+			gitEnv := strings.Join(append(append([]string{}, exported...), envs...), " ")
+			out = append(out, push{dir: d, skip: skip, moved: moved, viaC: viaC, gitEnv: gitEnv})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -647,6 +656,10 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	unreadable := unreadPushes(p.ToolInput.Command)
 	for _, ps := range pushes {
+		if ps.gitEnv != "" {
+			unreadable = append(unreadable, "gitpush with "+ps.gitEnv+": git reads these, the gate does not")
+			continue
+		}
 		if ps.viaC && !isWorkTree(ps.dir) {
 			unreadable = append(unreadable, "gitpush -C "+ps.dir+": not a git work tree")
 			continue

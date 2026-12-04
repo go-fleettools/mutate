@@ -104,7 +104,9 @@ func skipFlags(f []string, valued ...string) []string {
 // unwrap returns the real argv of a segment's words: leading assignments and
 // known wrappers removed. skip is true when MUTSWEEP_SKIP=1 was among the words
 // removed (the shell would set it for the command either way).
-func unwrap(f []string) (argv []string, skip bool) {
+//
+// envs are the GIT_*, HOME= and XDG_CONFIG_HOME= assignments among those words.
+func unwrap(f []string) (argv []string, skip bool, envs []string) {
 	orig := f
 	for len(f) > 0 {
 		if isAssignment(f[0]) {
@@ -117,12 +119,32 @@ func unwrap(f []string) (argv []string, skip bool) {
 		}
 		f = w(f[1:]) // always a suffix of its input, so the loop ends
 	}
-	for _, w := range orig[:len(orig)-len(f)] {
+	removed := orig[:len(orig)-len(f)]
+	for _, w := range removed {
 		if w == skipEnv+"=1" {
 			skip = true
 		}
 	}
-	return f, skip
+	return f, skip, gitAssignments(removed)
+}
+
+// gitAssignments are the words that set a variable git reads from the
+// environment (GIT_*, HOME=, XDG_CONFIG_HOME=): config, hooks, remotes and
+// credentials can all be redirected by them, and the gate reads none of that.
+func gitAssignments(words []string) []string {
+	var out []string
+	for _, w := range words {
+		if isAssignment(w) && (strings.HasPrefix(w, "GIT_") || strings.HasPrefix(w, "HOME=") || strings.HasPrefix(w, "XDG_CONFIG_HOME=")) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// isExporter reports whether a command puts variables in the environment of the
+// commands after it: `export A=1`, `declare -x A=1`, `typeset -x`, `readonly`.
+func isExporter(w string) bool {
+	return w == "export" || w == "declare" || w == "typeset" || w == "readonly"
 }
 
 // splitOutsideQuotes cuts at the control operators that are not inside '…' or
@@ -213,7 +235,7 @@ func hasToken(s, tok string) bool {
 func unreadPushes(command string) []string {
 	var out []string
 	for _, seg := range splitSegments(command) {
-		argv, _ := unwrap(strings.Fields(seg))
+		argv, _, _ := unwrap(strings.Fields(seg))
 		if len(argv) > 0 && (filepath.Base(argv[0]) == "gitpush" || inert[filepath.Base(argv[0])]) {
 			continue
 		}

@@ -139,7 +139,7 @@ func TestSkipFlagsOptionMissingItsValue(t *testing.T) {
 	if got := wrappers["nice"]([]string{"-n", "5", "x"}); len(got) != 1 || got[0] != "x" {
 		t.Errorf("nice: %q", got)
 	}
-	if got, skip := unwrap([]string{"env", "MUTSWEEP_SKIP=1"}); len(got) != 0 || !skip {
+	if got, skip, _ := unwrap([]string{"env", "MUTSWEEP_SKIP=1"}); len(got) != 0 || !skip {
 		t.Errorf("unwrap env with nothing to run: %q %v", got, skip)
 	}
 	if got := skipFlags([]string{"-", "x"}); len(got) != 2 {
