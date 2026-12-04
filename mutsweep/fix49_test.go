@@ -452,7 +452,7 @@ func TestWhereThereIsNothingToKeyTheLedgerByNothingIsFiled(t *testing.T) {
 	if l, _ := readLedger(root); len(l.Branches) != 0 {
 		t.Errorf("a detached HEAD was filed: %+v", l.Branches)
 	}
-	if got, err := branchLedger(root); err != nil || len(got) != 0 {
+	if got, err := branchLedger(root, "HEAD"); err != nil || len(got) != 0 {
 		t.Errorf("branchLedger = %v, %v", got, err)
 	}
 }
@@ -492,7 +492,7 @@ func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
 		if err := one(work); err == nil {
 			t.Error("a ledger was filed under a file")
 		}
-		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))); err == nil {
+		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel")), "HEAD"); err == nil {
 			t.Error("a ledger under a file was read as empty")
 		}
 	})
@@ -643,7 +643,7 @@ func TestADetachedHeadFilesAndReadsNothing(t *testing.T) {
 	}
 	gitIn(t, work, "checkout", "--detach")
 	// What the branch swept is still read from a detached HEAD that holds it ...
-	if got, err := branchLedger(root); err != nil || len(got["n.go"]) != 1 {
+	if got, err := branchLedger(root, base); err != nil || len(got["n.go"]) != 1 {
 		t.Errorf("branchLedger = %v, %v", got, err)
 	}
 	// ... but a sweep from one files nothing.

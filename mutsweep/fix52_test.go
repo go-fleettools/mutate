@@ -234,7 +234,7 @@ func TestWhichLedgerEntriesApply(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := branchLedger(root)
+	got, err := branchLedger(root, base)
 	if err != nil {
 		t.Fatal(err)
 	}
