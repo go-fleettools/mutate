@@ -237,10 +237,10 @@ func bareZeroReturn(body string) bool {
 			toks = append(toks, t)
 		}
 	}
-	if len(toks) == 0 || toks[0] != "return" {
+	if slices.Index(toks, "return") != 0 { // also false for an empty body
 		return false
 	}
-	for _, t := range toks[1:] {
+	for _, t := range toks[min(1, len(toks)):] {
 		if !slices.Contains(zeroReturns, t) {
 			return false
 		}

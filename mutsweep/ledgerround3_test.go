@@ -328,6 +328,51 @@ func TestAPackageThatCannotBeReadWhereADraftMayHaveMovedIsJudgedAnyway(t *testin
 	if listed == 0 || len(removedOf(v)) != 0 {
 		t.Errorf("listed %d removed %q: an unreadable package must not pass as a removal", listed, removedOf(v))
 	}
+	said := false
+	for _, f := range v.failed {
+		said = said || (strings.HasPrefix(f, "n.go: ") && strings.Contains(f, "git said no"))
+	}
+	if !said {
+		t.Errorf("failed %q: the draft's file was not judged, so the unreadable package went unsaid", v.failed)
+	}
+}
+
+// A push that touches no file of the entry's directory reads no package at all.
+func TestAPushElsewhereInTheTreeReadsNoPackageForADraft(t *testing.T) {
+	work := rdRepo(t)
+	if err := os.MkdirAll(filepath.Join(work, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, work, "pkg/n.go", rdOne) // an uncommitted draft; the push touches h.go only
+	sweepFile(t, work, "pkg/n.go", rdOne)
+	listed := 0
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if args[0] == "ls-tree" {
+			listed++
+			return nil, errors.New("git said no"), true
+		}
+		return nil, nil, false
+	})
+	v := judged(t, work)
+	if listed != 0 || len(v.failed) != 0 || len(removedOf(v)) != 0 {
+		t.Errorf("listed %d failed %q removed %q: nothing near the draft was touched", listed, v.failed, removedOf(v))
+	}
+}
+
+func TestBareZeroReturnReadsTheBodyTokens(t *testing.T) {
+	for body, want := range map[string]bool{
+		"":                         false,
+		"{ } ;":                    false,
+		"{ nil ; }":                false,
+		"{ return ; }":             true,
+		"{ return nil , 0 ; }":     true,
+		"{ return err ; }":         false,
+		"{ x ( ) ; return nil ; }": false,
+	} {
+		if got := bareZeroReturn(body); got != want {
+			t.Errorf("bareZeroReturn(%q) = %v, want %v", body, got, want)
+		}
+	}
 }
 
 // A draft guard edited between two sweeps (its body rewritten, then its condition
