@@ -32,7 +32,9 @@ package main
 // name, a case-folding filesystem, `branch -m`): an entry whose file and function
 // the base tree already holds with the SAME condition adds nothing, because that
 // guard is the base's own and the ordinary base-to-head diff judges it, refusing
-// its deletion. Every other entry is judged as before.
+// its deletion: each base guard answers ONE entry, so a second `err != nil` the
+// branch added is still an entry. An entry swept twice (same condition and body) is
+// one. Every other entry is judged as before.
 //
 // An entry whose commit or base is not a 40- or 64-digit hex object name cannot be
 // asked about: the ledger is refused, naming the entry. A base that is no object of
@@ -45,15 +47,31 @@ package main
 // ⛔ A SWEEP READS THE WORKING TREE, so an entry may be a DRAFT: its body, or its whole
 // guard, is in no commit (go-filesystems-apfs, go-vcs/gitproto, 2026-12-04). Two rules
 // keep a draft from refusing a push that did not delete it (removed.go):
-//   - a ledger refusal is removed only when HEAD's function holds NO refusal whose
-//     condition is it, or contains it (a draft edited before its commit): the body is
-//     not compared, a draft's is not what was committed;
-//   - a ledger entry's file is judged only when the push's range base..HEAD touches
-//     it: a branch that never touches a file cannot have removed a guard there.
+//   - a ledger refusal is held when HEAD's function has a refusal whose condition,
+//     parsed, is the entry's or the entry's with more `&&` operands (a draft
+//     strengthened before its commit). Never a text that merely contains it
+//     (`cerr != nil` is not `err != nil`), never an `||`; each HEAD guard answers ONE
+//     entry; the body is not compared, a draft's is not what was committed, except
+//     that a body made a bare return of zero values, which the entry's was not, is
+//     not the same guard; a draft re-swept after an edit is the SAME guard: a later
+//     sweep's entry (another commit) carries on at most one earlier entry of the
+//     function whose condition it holds (supersededBy), so a body rewritten between
+//     two sweeps is not a second guard;
+//   - a ledger entry's file is judged when a commit of the push base..HEAD names it
+//     (a merge against its first parent; the index and working tree too in
+//     working-tree mode), or when a file the push names, in the same package
+//     directory, now defines the entry's function (a draft moved to another file).
 //
 // A guard swept and then deleted (or committed without it) on the branch that wrote
 // it is still refused. What is not: a ledger guard weakened with its condition kept or
-// extended (a base guard still is refused).
+// strengthened (a base guard still is refused).
+//
+// ⚠ A DELIBERATE LIMIT: a draft guard added to a function of an EXISTING file, swept,
+// and reverted before any commit leaves that file as the base has it, and no commit
+// names it, so it is not judged. The pushed tree's copy equals the base: the push
+// removes no guard from published history, and a guard of the base is judged by the
+// ordinary diff. A sibling's draft cannot be told from this one by the graph, so
+// judging it would refuse every push on the same base. A test pins this.
 //
 // ⚠ LIMITS:
 //
@@ -477,6 +495,26 @@ func branchLedger(root string) (map[string][]ledgerEntry, error) {
 	return out, nil
 }
 
+// supersededBy marks the entries a LATER sweep of the same function carries on: the
+// draft's guard was edited (its body rewritten, or `x` made `x && y`) between two
+// sweeps, so the older entry and the newer one are ONE guard, not two. Each newer
+// entry carries on at most one older entry, of another sweep (another commit), and
+// only when its condition is the older one or `older && X` (holds): a second guard
+// of the same condition in one sweep is still its own entry.
+func supersededBy(es []ledgerEntry) []bool {
+	gone := make([]bool, len(es))
+	for j := len(es) - 1; j > 0; j-- {
+		for i := j - 1; i >= 0; i-- {
+			e, l := es[i], es[j]
+			if !gone[i] && e.Fn == l.Fn && e.Commit != l.Commit && holds(l.Cond, e.Cond) {
+				gone[i] = true
+				break
+			}
+		}
+	}
+	return gone
+}
+
 // overlay adds the ledger's refusals of file f to the base's, where it does not
 // have them: they are refusals the branch wrote and the base never saw. An entry
 // whose function the base holds with the same CONDITION adds nothing, whatever its
@@ -486,14 +524,39 @@ func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
 	if base[f] == nil {
 		base[f] = map[string]*fnRefusals{}
 	}
-	for _, e := range extra {
+	// absorbs is how many entries of a condition each function's own base guards
+	// answer: one entry per base guard, so a second `err != nil` the branch added
+	// is still an entry of its own.
+	absorbs, filed := map[string]int{}, map[string]bool{}
+	old := supersededBy(extra)
+	for i, e := range extra {
+		if old[i] {
+			continue
+		}
 		fn := base[f][e.Fn]
 		if fn == nil {
 			fn = &fnRefusals{bare: e.Fn[strings.LastIndex(e.Fn, ".")+1:]}
 			base[f][e.Fn] = fn
 		}
-		if !slices.ContainsFunc(fn.refs, func(x ref) bool { return x.cond == e.Cond }) {
-			fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body, swept: true})
+		// One sweep filed twice is one guard.
+		id := e.Fn + "\x00" + e.Cond + "\x00" + e.Body
+		if filed[id] {
+			continue
 		}
+		filed[id] = true
+		k := e.Fn + "\x00" + e.Cond
+		if _, seen := absorbs[k]; !seen {
+			absorbs[k] = 0
+			for _, x := range fn.refs {
+				if !x.swept && x.cond == e.Cond {
+					absorbs[k]++
+				}
+			}
+		}
+		if absorbs[k] > 0 {
+			absorbs[k]--
+			continue
+		}
+		fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body, swept: true})
 	}
 }

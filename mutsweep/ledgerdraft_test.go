@@ -12,7 +12,7 @@ import (
 // go-filesystems-apfs case 1: the draft's body is not the committed one, HEAD holds
 // the same condition.
 func TestADraftBodyOfAGuardHeadStillHoldsIsNotARemoval(t *testing.T) {
-	committedBody := strings.Replace(newGuarded, "return -1", "return 0", 1)
+	committedBody := strings.Replace(newGuarded, "return -1", "return -2", 1)
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": committedBody})
 	sweepOf(t, work, newGuarded) // the draft's body is `return -1`
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
