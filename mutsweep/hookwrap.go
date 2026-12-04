@@ -60,20 +60,15 @@ var wrappers = map[string]func([]string) []string{
 		return nil
 	},
 	"env": func(f []string) []string {
-		for {
-			f = skipFlags(f, "-u", "-C", "-S")
-			if len(f) == 0 || !isAssignment(f[0]) {
-				return f
-			}
-			f = f[1:]
+		f = skipFlags(f, "-u", "-C", "-S")
+		for len(f) > 0 && isAssignment(f[0]) {
+			f = skipFlags(f[1:], "-u", "-C", "-S")
 		}
+		return f
 	},
 	"timeout": func(f []string) []string {
 		f = skipFlags(f, "-s", "-k")
-		if len(f) == 0 {
-			return nil
-		}
-		return f[1:] // the duration
+		return f[min(1, len(f)):] // the duration
 	},
 	"nice":   func(f []string) []string { return skipFlags(f, "-n") },
 	"nohup":  func(f []string) []string { return skipFlags(f) },
@@ -101,10 +96,7 @@ func skipFlags(f []string, valued ...string) []string {
 				n = 2
 			}
 		}
-		if n > len(f) {
-			return nil
-		}
-		f = f[n:]
+		f = f[min(n, len(f)):]
 	}
 	return f
 }
@@ -113,25 +105,24 @@ func skipFlags(f []string, valued ...string) []string {
 // known wrappers removed. skip is true when MUTSWEEP_SKIP=1 was among the words
 // removed (the shell would set it for the command either way).
 func unwrap(f []string) (argv []string, skip bool) {
-	for {
-		before := f
-		for len(f) > 0 && isAssignment(f[0]) {
+	orig := f
+	for len(f) > 0 {
+		if isAssignment(f[0]) {
 			f = f[1:]
+			continue
 		}
-		if len(f) > 0 {
-			if w, ok := wrappers[filepath.Base(f[0])]; ok {
-				f = w(f[1:])
-			}
+		w, ok := wrappers[filepath.Base(f[0])]
+		if !ok {
+			break
 		}
-		for _, w := range before[:len(before)-len(f)] {
-			if w == skipEnv+"=1" {
-				skip = true
-			}
-		}
-		if len(f) == len(before) {
-			return f, skip
+		f = w(f[1:]) // always a suffix of its input, so the loop ends
+	}
+	for _, w := range orig[:len(orig)-len(f)] {
+		if w == skipEnv+"=1" {
+			skip = true
 		}
 	}
+	return f, skip
 }
 
 // splitOutsideQuotes cuts at the control operators that are not inside '…' or
@@ -175,11 +166,12 @@ func dirOptions(dir string, args []string) (d string, viaC bool) {
 		switch w := args[i]; {
 		case w == "-C" || w == "--dir":
 			viaC = true
-			if i+1 == len(args) {
-				return "", true
+			prev := d
+			d = "" // a missing value is no directory
+			if i+1 < len(args) {
+				i++
+				d = resolveDir(prev, args[i])
 			}
-			i++
-			d = resolveDir(d, args[i])
 		case strings.HasPrefix(w, "--dir="):
 			viaC = true
 			d = resolveDir(d, strings.TrimPrefix(w, "--dir="))
@@ -207,18 +199,13 @@ func isWordChar(b byte) bool {
 
 // hasToken reports whether s holds tok not glued to a name character.
 func hasToken(s, tok string) bool {
-	for off := 0; ; {
-		i := strings.Index(s[off:], tok)
-		if i < 0 {
-			return false
-		}
-		i += off
+	for i := 0; i+len(tok) <= len(s); i++ {
 		end := i + len(tok)
-		if (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
+		if s[i:end] == tok && (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
 			return true
 		}
-		off = i + 1
 	}
+	return false
 }
 
 // unreadPushes returns the segments of a command that carry a push the hook

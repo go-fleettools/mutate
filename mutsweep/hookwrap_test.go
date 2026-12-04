@@ -117,13 +117,35 @@ func TestHasToken(t *testing.T) {
 }
 
 func TestSkipFlagsOptionMissingItsValue(t *testing.T) {
-	if got := skipFlags([]string{"-n"}, "-n"); got != nil {
-		t.Errorf("got %q, want nil", got)
+	if got := skipFlags([]string{"-n"}, "-n"); len(got) != 0 {
+		t.Errorf("got %q, want nothing", got)
+	}
+	// `--` ends the options: what follows is the operand, even when it looks like a flag.
+	if got := skipFlags([]string{"--", "-x"}); len(got) != 1 || got[0] != "-x" {
+		t.Errorf("got %q, want [-x]", got)
+	}
+	// The wrappers on nothing at all, and the exact words they leave.
+	for name, w := range wrappers {
+		if got := w(nil); len(got) != 0 && name != "command" {
+			t.Errorf("%s on nothing: %q", name, got)
+		}
+	}
+	if got := wrappers["env"]([]string{"A=1", "-i", "B=2", "x"}); len(got) != 1 || got[0] != "x" {
+		t.Errorf("env: %q", got)
+	}
+	if got := wrappers["timeout"]([]string{"-s", "KILL", "9", "x", "y"}); len(got) != 2 || got[0] != "x" {
+		t.Errorf("timeout: %q", got)
+	}
+	if got := wrappers["nice"]([]string{"-n", "5", "x"}); len(got) != 1 || got[0] != "x" {
+		t.Errorf("nice: %q", got)
+	}
+	if got, skip := unwrap([]string{"env", "MUTSWEEP_SKIP=1"}); len(got) != 0 || !skip {
+		t.Errorf("unwrap env with nothing to run: %q %v", got, skip)
 	}
 	if got := skipFlags([]string{"-", "x"}); len(got) != 2 {
 		t.Errorf("a lone dash is an operand, got %q", got)
 	}
-	if got := wrappers["timeout"]([]string{"-s"}); got != nil {
+	if got := wrappers["timeout"]([]string{"-s"}); len(got) != 0 {
 		t.Errorf("timeout without a duration: %q", got)
 	}
 }
