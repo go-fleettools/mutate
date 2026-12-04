@@ -214,6 +214,11 @@ func TestUnderADirectory(t *testing.T) {
 func TestWhichLedgerEntriesApply(t *testing.T) {
 	work, base := ledgerRepo(t)
 	root := rootOf(t, work)
+	if err := os.WriteFile(filepath.Join(work, "k.go"), []byte("package g\n\nfunc K(x int) int {\n\tif x < 0 {\n\t\treturn 0\n\t}\n\treturn x\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", "k.go")
+	gitIn(t, work, "commit", "-qm", "k")
 	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	gitIn(t, work, "checkout", "-q", "-b", "side", "main")
 	if err := os.WriteFile(filepath.Join(work, "side.txt"), []byte("s\n"), 0o644); err != nil {
@@ -226,8 +231,10 @@ func TestWhichLedgerEntriesApply(t *testing.T) {
 	e := func(file, commit, b string) ledgerEntry {
 		return ledgerEntry{File: file, Fn: "F", Cond: "c", Body: "b", Commit: commit, Base: b}
 	}
+	kept := e("k.go", head, base)
+	kept.Fn, kept.Cond = "K", "x < 0"
 	for br, es := range map[string][]ledgerEntry{
-		"other":   {e("history.go", head, base), e("unknown.go", fakeID, base), e("foreign.go", sideHead, base), e("moved.go", head, fakeID)},
+		"other":   {e("history.go", head, base), e("unknown.go", fakeID, base), e("foreign.go", sideHead, base), e("moved.go", head, fakeID), kept},
 		"feature": {e("mine.go", sideHead, base)}, // a rebased branch: its commits are gone, its name is not
 	} {
 		if err := addToLedger(root, br, es); err != nil {
@@ -240,11 +247,12 @@ func TestWhichLedgerEntriesApply(t *testing.T) {
 	}
 	for file, want := range map[string]bool{
 		"g.go":       true,  // the reviewer's entry: its commit is no object here
-		"history.go": true,  // another branch's, in HEAD's history
+		"k.go":       true,  // another branch's, in HEAD's history, its commit holds the guard
+		"history.go": false, // in HEAD's history, but that commit lacks the guard: a draft
 		"unknown.go": true,  // no such commit
 		"foreign.go": false, // another branch's, in a history HEAD does not hold
 		"moved.go":   false, // its merge base is not HEAD's ancestor
-		"mine.go":    true,  // this branch's, whatever became of its commit
+		"mine.go":    false, // this branch's, its commit is known and lacks the guard
 	} {
 		if (len(got[file]) == 1) != want {
 			t.Errorf("%s: applies = %v, want %v (got %v)", file, len(got[file]) == 1, want, got[file])
