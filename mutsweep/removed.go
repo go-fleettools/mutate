@@ -602,7 +602,9 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		if !asked {
 			asked = true
-			all, err := gitOut(v.root, append(slices.Clone(args[:3]), args[4:]...)...)
+			// The commits' own names, not the net diff: a guard added and deleted
+			// inside the push leaves no net change, and is still a removal.
+			all, err := gitOut(v.root, "log", "--format=", "--name-only", "--no-renames", base+"..HEAD", "--", "*.go")
 			if err != nil {
 				v.failed = append(v.failed, "refusals removed: "+err.Error())
 				return
