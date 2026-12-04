@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -606,7 +607,9 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			}
 			return work
 		}, func(a []string) bool {
-			return a[0] == "log"
+			// Only the touched-files call: the trailers' log would otherwise fail
+			// too and say the same words.
+			return a[0] == "log" && slices.Contains(a, "--name-only")
 		},
 			"NOT JUDGED refusals removed: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
