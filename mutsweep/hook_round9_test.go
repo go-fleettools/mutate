@@ -164,6 +164,20 @@ func TestWhichHostsMayVouch(t *testing.T) {
 	}
 }
 
+// An unclosed bracket has no host; a closed one yields the address inside it.
+func TestURLHostOfABracketedAddress(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://[::1/o":              "",
+		"git@[2001:db8::1":            "",
+		"https://[2606:4700::1]:8443": "2606:4700::1",
+		"git@[2001:db8::1]:o/r":       "2001:db8::1",
+	} {
+		if got := urlHost(url); got != want {
+			t.Errorf("urlHost(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
+
 // A voucher the 200-tip probe cannot name is still named, by its remote.
 func TestAVoucherTheProbeCannotFindIsStillNamed(t *testing.T) {
 	work, a := deletedGuardRepo(t)

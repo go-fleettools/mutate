@@ -145,11 +145,11 @@ func urlHost(u string) string {
 		auth = after
 	}
 	if strings.HasPrefix(auth, "[") { // [v6]:port or [v6]:path
-		end := strings.Index(auth, "]")
-		if end < 0 {
+		host, _, closed := strings.Cut(auth[1:], "]")
+		if !closed {
 			return ""
 		}
-		return auth[1:end]
+		return host
 	}
 	if c := strings.Index(auth, ":"); c >= 0 { // :port, or the scp path
 		auth = auth[:c]
