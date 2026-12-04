@@ -65,7 +65,6 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		"echo start &! gitpush origin x",
 		"time (gitpush origin x)",
 		"coproc gitpush origin x",
-		"p() { gitpush \"$@\"; }; p origin x",
 		"if true; then gitpush origin x; fi",
 		"for i in 1; do gitpush origin x; done",
 		"while false; do :; done; gitpush origin x",
@@ -101,12 +100,17 @@ func TestWrappedPushesAreFound(t *testing.T) {
 	}
 	// A directory change that stays inside its scope does not leak out of it.
 	for _, cmd := range []string{
-		"echo a | cd /x; gitpush", "(cd /x); gitpush", "echo $(cd /x); gitpush", "cd /x & gitpush",
+		"(cd /x); gitpush", "echo $(cd /x); gitpush", "cd /x & gitpush",
 		"env -C /x true; gitpush", "cd /x </dev/null | cat; gitpush",
 	} {
 		if got := pushesIn(cmd, "/a"); len(got) != 1 || got[0].dir != "/a" {
 			t.Errorf("%q: %+v, want one push in /a", cmd, got)
 		}
+	}
+	// zsh runs the last element of a pipeline in the current shell: its cd leaks,
+	// so the push after it is in a directory the hook cannot follow.
+	if got, unread := scanCommand("echo a | cd /x; gitpush", "/a"); len(got) != 0 || len(unread) != 1 {
+		t.Errorf("a cd ending a pipeline: %+v, unread %q", got, unread)
 	}
 	// And one that does leaks: a block runs in the current shell.
 	if got := pushesIn("{ cd /x; }; gitpush", "/a"); len(got) != 1 || got[0].dir != filepath.FromSlash("/x") {

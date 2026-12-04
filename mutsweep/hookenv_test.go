@@ -17,7 +17,7 @@ func TestGitEnvIsSeenInEveryForm(t *testing.T) {
 		"HOME=/x gitpush origin b":                    "HOME=/x",
 		"XDG_CONFIG_HOME=/x gitpush origin b":         "XDG_CONFIG_HOME=/x",
 		"env GIT_DIR=/x gitpush origin b":             "GIT_DIR=/x",
-		"env -i HOME=/x gitpush origin b":             "HOME=/x",
+		"env -i HOME=/x gitpush origin b":             "unset PATH HOME=/x",
 		"brief -n 9 -- env GIT_SSH_COMMAND=x gitpush": "GIT_SSH_COMMAND=x",
 		"export GIT_DIR=/x; gitpush origin b":         "GIT_DIR=/x",
 		"export -n A=1 GIT_DIR=/x && gitpush":         "GIT_DIR=/x",

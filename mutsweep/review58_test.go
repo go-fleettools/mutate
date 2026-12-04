@@ -249,6 +249,9 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 // The hook runs before every Bash call on the machine: a command of 100 KB, in
 // any of the shapes the reviewers tried, is answered in under 60 ms.
 func TestAHugeCommandIsAnsweredFast(t *testing.T) {
+	if raceSlowdown > 1 { // a bound scaled by 20 cannot catch a regression smaller than 20x
+		t.Skip("timing bound: measured by the plain build")
+	}
 	var b strings.Builder
 	for b.Len() < 100*1024 {
 		fmt.Fprintf(&b, "echo 'line %d with some text gitpush.md' && ls -la /x/y | grep foo; ", b.Len())

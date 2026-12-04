@@ -93,6 +93,7 @@ type state struct {
 	exported []string // GIT_*, HOME=, XDG_CONFIG_HOME= and PATH= set for what follows
 	moved    string   // a git command earlier in the line that moves HEAD
 	skip     bool     // MUTSWEEP_SKIP=1 was set for the shell that runs this text
+	noCD     bool     // a function named like a directory command was defined: no cd can be followed
 }
 
 // fork is a copy that cannot write into the original's slice.
@@ -109,6 +110,7 @@ func (c *state) join(f state) {
 		c.unknown = true
 	}
 	c.exported = f.exported
+	c.noCD = c.noCD || f.noCD
 	c.absorbMoved(f)
 }
 
@@ -127,6 +129,14 @@ func (c *state) export(text string) {
 	}
 }
 
+// exportWord records an export whose name the hook cannot read: it may be any
+// of the variables git reads.
+func (c *state) exportWord(w *syntax.Word) {
+	if t, ok := wordText(w); !ok && !strings.Contains(t, "=") {
+		c.exported = append(c.exported, "an export it cannot read")
+	}
+}
+
 // operand is a word as the hook reads it: its text, and whether ALL of it is a
 // literal (no variable, substitution or glob expansion in it).
 type operand struct {
@@ -137,6 +147,10 @@ type operand struct {
 // chdir applies `cd arg` to the state.
 func (c *state) chdir(arg operand) {
 	t := arg.text
+	if c.noCD {
+		c.unknown = true
+		return
+	}
 	absolute := strings.HasPrefix(t, "/") || t == "~" || strings.HasPrefix(t, "~/")
 	if !arg.ok || t == "-" || strings.ContainsAny(t, "*?[{") || (strings.HasPrefix(t, "~") && !absolute) {
 		c.unknown = true
@@ -156,6 +170,8 @@ func (c *state) dirCmd(base string, args []*syntax.Word) {
 		c.unknown = true
 	case base == "cd" && len(rest) == 0:
 		c.chdir(operand{"~", true}) // `cd` alone goes home
+	case base == "cd" && len(rest) > 1:
+		c.unknown = true // zsh: `cd old new` substitutes in the current directory
 	case len(rest) == 0 || (base == "pushd" && (hasWord(taken, "-n") || strings.HasPrefix(lit(rest[0]), "+"))):
 		c.unknown = true // pushd with no directory swaps, +N rotates the stack
 	default:
@@ -186,16 +202,47 @@ type scanResult struct {
 func scanCommand(command, cwd string) ([]push, []string) {
 	res := &scanResult{}
 	c := state{dir: cwd}
-	scanScript(res, command, &c, 0)
+	scanScript(res, command, &c, 0, false)
 	return res.pushes, res.unread
+}
+
+// maxScript bounds the text the parser is given: a longer one is not read.
+const maxScript = 1 << 20
+
+// tooDeep reports a script whose brackets nest past maxDepth: the parser
+// recurses once per level (an arithmetic expression of 200 000 parentheses
+// overflows the stack of the process, and no recover catches that), so such a
+// text is never handed to it.
+func tooDeep(src string) bool {
+	d := 0
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '(', '{', '[':
+			if d++; d > maxDepth {
+				return true
+			}
+		case ')', '}', ']':
+			if d > 0 {
+				d--
+			}
+		}
+	}
+	return false
 }
 
 // scanScript parses src and walks it. A script that does not parse is refused
 // when it names gitpush and allowed otherwise: the old direction, now only for
-// text nobody could run as Bash.
-func scanScript(res *scanResult, src string, c *state, depth int) {
+// text nobody could run as Bash. inherit is true for a string run by a script
+// that names gitpush: what it runs may be the name, passed as an argument.
+func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) {
+	mention := inherit || hasToken(src, "gitpush")
+	if len(src) > maxScript || tooDeep(src) {
+		if mention {
+			res.unread = append(res.unread, "a command too long or too deeply nested to read: "+clip(src))
+		}
+		return
+	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
-	mention := hasToken(src, "gitpush")
 	if err != nil {
 		if mention {
 			res.unread = append(res.unread, "a command it cannot parse: "+clip(src))
@@ -272,6 +319,9 @@ func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 	if st.Cmd == nil { // `> file` alone
 		return
 	}
+	if _, simple := st.Cmd.(*syntax.CallExpr); !simple && s.stdinMentions(st) && !s.allInert(st.Cmd) {
+		s.unread(st, "text naming gitpush fed to a compound command that runs more than readers")
+	}
 	if st.Background || st.Coprocess || st.Disown {
 		f := c.fork()
 		s.cmd(st, &f)
@@ -298,6 +348,9 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 		s.branch(x.Do, c)
 	case *syntax.ForClause:
 		s.substs(x.Loop, c)
+		if wi, ok := x.Loop.(*syntax.WordIter); ok && isEnvFlag(wi.Name.Value) {
+			c.exported = append(c.exported, "for "+wi.Name.Value)
+		}
 		s.branch(x.Do, c)
 	case *syntax.CaseClause:
 		s.substs(x.Word, c)
@@ -308,7 +361,7 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 			s.branch(it.Stmts, c)
 		}
 	case *syntax.FuncDecl:
-		s.branch([]*syntax.Stmt{x.Body}, c)
+		s.funcDecl(x, c)
 	case *syntax.TimeClause:
 		if x.Stmt != nil { // a bare `time`
 			s.stmt(x.Stmt, c)
@@ -319,6 +372,9 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 		for _, a := range x.Args {
 			s.substs(a, c)
 			c.export(declText(a))
+			if a.Name == nil && a.Value != nil {
+				c.exportWord(a.Value)
+			}
 		}
 	default: // [[ ]], (( )), let: only their substitutions run commands
 		s.substs(x, c)
@@ -343,26 +399,70 @@ func (s *cmdReader) binary(b *syntax.BinaryCmd, c *state) {
 		s.branch([]*syntax.Stmt{b.Y}, c)
 		return
 	}
-	if s.mention && readsCommands(b.Y) {
-		s.unread(b.Y, "a pipe into a command that runs what it reads, in a script that names gitpush")
+	if s.mention && !s.allInert(b.Y) {
+		s.unread(b.Y, "a pipe into something that is not a plain reader, in a script that names gitpush")
 	}
 	s.scoped([]*syntax.Stmt{b.X}, c)
-	s.scoped([]*syntax.Stmt{b.Y}, c)
+	// zsh runs the LAST element of a pipeline in the current shell: a cd, an
+	// export or a commit there outlives the pipe.
+	s.branch([]*syntax.Stmt{b.Y}, c)
 }
 
-// readsCommands reports whether a statement runs the text it is given: a shell,
-// xargs, sudo…
-func readsCommands(st *syntax.Stmt) bool {
-	call, ok := st.Cmd.(*syntax.CallExpr)
-	if !ok {
-		return false
+// allInert reports whether every command under a node is a known reader: one
+// that never runs a program its input or arguments name. A command word it
+// cannot read is not.
+func (s *cmdReader) allInert(n syntax.Node) bool {
+	inertAll := true
+	syntax.Walk(n, func(x syntax.Node) bool {
+		call, ok := x.(*syntax.CallExpr)
+		if !ok || !inertAll {
+			return inertAll
+		}
+		u := unwrap(call.Args, call.Assigns)
+		if len(u.argv) == 0 {
+			return true
+		}
+		name := operandOf(u.argv[0])
+		inertAll = name.ok && !u.bad && inert(cmdBase(name.text), u.argv)
+		return inertAll
+	})
+	return inertAll
+}
+
+// stdinMentions reports a here-document or here-string of a statement that
+// names gitpush: text that reaches the stdin of whatever the statement runs.
+func (s *cmdReader) stdinMentions(st *syntax.Stmt) bool {
+	for _, r := range st.Redirs {
+		switch {
+		case r.Hdoc != nil && hasToken(s.text(r.Hdoc), "gitpush"):
+			return true
+		case r.Op == syntax.WordHdoc && hasToken(s.text(r.Word), "gitpush"):
+			return true
+		}
 	}
-	u := unwrap(call.Args, call.Assigns)
-	if len(u.argv) == 0 {
-		return false
+	return false
+}
+
+// funcDecl reads a function definition. The body runs where the function is
+// CALLED, in a state the hook does not follow, so a body that holds a push (or
+// one the hook cannot read) is refused at the definition.
+func (s *cmdReader) funcDecl(x *syntax.FuncDecl, c *state) {
+	if x.Name != nil { // an anonymous function has none
+		switch x.Name.Value {
+		case "cd", "pushd", "popd", "chdir":
+			c.unknown, c.noCD = true, true // a later cd may be the function
+		}
 	}
-	base := cmdBase(lit(u.argv[0]))
-	return shells[base] || runners[base]
+	var body scanResult
+	inner := *s
+	inner.res = &body
+	f := c.fork()
+	inner.stmts([]*syntax.Stmt{x.Body}, &f)
+	c.join(f)
+	s.res.unread = append(s.res.unread, body.unread...)
+	if len(body.pushes) > 0 {
+		s.unread(x, "a function whose body holds a push, judged at its call, which the hook cannot follow")
+	}
 }
 
 // substs walks the command and process substitutions inside a node, each as a
@@ -408,6 +508,10 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	for _, l := range u.lines { // env -S "cmd args": a command line
 		s.run(l, &local, u)
 	}
+	if u.bad && s.mentionNode(st) {
+		s.unread(st, "a wrapper option it cannot read")
+		return
+	}
 	if len(u.argv) == 0 {
 		if u.wrapped && len(u.lines) == 0 && s.mentionNode(st) {
 			s.unread(st, "a wrapper that leaves no command to read")
@@ -438,11 +542,21 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 			gitEnv: strings.Join(env, " ")})
 		return
 	case base == "cd" || base == "pushd" || base == "popd" || base == "chdir":
+		if slices.ContainsFunc(slices.Concat(c.exported, u.envs), isCDPath) {
+			c.unknown = true // CDPATH makes `cd x` another directory
+		}
 		c.dirCmd(base, u.argv[1:])
 	case exporters[base]:
 		for _, w := range u.argv[1:] {
 			t, _ := wordText(w)
 			c.export(t)
+			c.exportWord(w)
+		}
+	case base == "unset" || base == "read":
+		for _, w := range u.argv[1:] {
+			if t := lit(w); isEnvFlag(t) {
+				c.exported = append(c.exported, base+" "+t)
+			}
 		}
 	case base == "set":
 		if slices.ContainsFunc(u.argv[1:], allexport) {
@@ -452,8 +566,11 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.shell(st, u, &local)
 	case base == "eval":
 		s.eval(u, &local, c)
-	case runsArgs(base, u.argv) && s.mentionNode(st):
-		s.unread(st, "runs what its arguments name")
+	case s.mentionNode(st) && !inert(base, u.argv):
+		s.unread(st, "a command not known to leave its arguments unrun")
+	}
+	if base == "source" || base == "." || base == "alias" {
+		c.unknown = true // the file or the alias may change anything
 	}
 	if base == "git" && c.moved == "" {
 		if m := headMover(lits(u.argv)); m != "" {
@@ -494,7 +611,7 @@ func (s *cmdReader) run(line operand, f *state, u unwrapped) {
 // sub reads a script held in a string.
 func (s *cmdReader) sub(src string, f *state) {
 	// the depth bound is held by stmt, which refuses what the script names
-	scanScript(s.res, src, f, s.depth+1)
+	scanScript(s.res, src, f, s.depth+1, s.mention)
 }
 
 // shellValued are the options of a shell that take a value.
@@ -506,6 +623,10 @@ var shellValued = []string{"-o", "-O", "--rcfile", "--init-file"}
 func (s *cmdReader) shell(st *syntax.Stmt, u unwrapped, f *state) {
 	rest, taken := skipOpts(u.argv[1:], shellValued)
 	if len(rest) > 0 && slices.ContainsFunc(taken, isDashC) {
+		if s.stdinMentions(st) {
+			s.unread(st, "a shell run with text naming gitpush on its stdin")
+			return
+		}
 		s.run(operandOf(rest[0]), f, u)
 		return
 	}
@@ -522,8 +643,12 @@ func isDashC(w *syntax.Word) bool {
 
 // eval reads its arguments, joined, as a command line of the SAME shell.
 func (s *cmdReader) eval(u unwrapped, f, c *state) {
-	words := make([]string, 0, len(u.argv))
-	for _, w := range u.argv[1:] {
+	args := u.argv[1:]
+	if len(args) > 0 && lit(args[0]) == "--" {
+		args = args[1:]
+	}
+	words := make([]string, 0, len(args))
+	for _, w := range args {
 		o := operandOf(w)
 		if !o.ok {
 			s.run(operand{}, f, u)
@@ -549,68 +674,95 @@ var exporters = map[string]bool{
 	"export": true, "declare": true, "typeset": true, "local": true, "readonly": true,
 }
 
-// runners run, as a command, text or arguments they are given: a statement of
-// theirs that names gitpush holds a push the hook cannot read.
-var runners = map[string]bool{
-	"source": true, ".": true, "xargs": true, "sudo": true, "doas": true, "su": true,
-	"ssh": true, "watch": true, "parallel": true, "flock": true, "setsid": true,
-	"ionice": true, "chrt": true, "taskset": true, "caffeinate": true, "script": true,
-	"unbuffer": true, "strace": true, "ltrace": true, "nsenter": true, "chroot": true,
-	"runuser": true, "systemd-run": true, "trap": true, "alias": true, "python": true,
-	"python3": true, "perl": true, "ruby": true, "node": true, "awk": true, "gawk": true,
-	"osascript": true, "tmux": true, "screen": true, "at": true, "expect": true,
+// inertCmds are the commands that never run a program their arguments or their
+// input name: the CLOSED list a statement naming gitpush must belong to (the
+// push itself, the shells and eval are read by the walk). Anything else, named
+// or not, is refused: a list of the dangerous would be a list of the known.
+var inertCmds = toSet(
+	"cat", "head", "tail", "wc", "ls", "echo", "printf", "tee", "sort", "uniq", "cut", "tr", "jq",
+	"diff", "cmp", "comm", "stat", "basename", "dirname", "which", "type", "true", "false", ":",
+	"test", "[", "pwd", "date", "uname", "cp", "mv", "rm", "mkdir", "touch", "chmod", "mktemp",
+	"grep", "egrep", "fgrep", "sed", "file", "strings", "od", "xxd", "hexdump", "nl", "fold",
+	"column", "rev", "tac", "paste", "join", "expand", "readlink", "realpath", "du", "df", "sleep",
+	"seq", "sha256sum", "shasum", "md5", "md5sum", "wait", "jobs", "return", "printenv", "ulimit",
+	"read", "unset", "set", "cd", "pushd", "popd", "chdir", "export", "declare", "typeset", "local",
+	"readonly", "command", "gofmt", "gotest", "goimports", "ghget", "ghpr", "ghissue", "ghrun",
+	"ghrel", "ghrepo", "ghmerge", "ghrelease", "ghnew", "ghscopes", "prwait", "buildscan",
+	"covblocks", "paritycheck", "recur", "agentsync", "priorart", "fleetverbs", "replystamp",
+	"agentscope", "aiquota", "mutsweep", "brief", "ghbyhand",
+	// gated below: inert unless an option runs an argument
+	"git", "go", "find", "rg", "man", "less",
+)
+
+func toSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
 }
 
 // gated are the tools that run an argument only when one of these options asks.
 var gated = map[string][]string{
 	"find": {"-exec", "-ok"}, "rg": {"--pre"}, "man": {"-P", "--pager"}, "less": {"+!"},
+	"go": {"-exec", "-toolexec", "-vettool"},
 }
 
-// gitRunsOptions are the git subcommands that run a command named in their
-// arguments.
-var gitRuns = map[string]bool{
-	"bisect": true, "submodule": true, "rebase": true, "filter-branch": true,
-	"difftool": true, "mergetool": true, "config": true,
-}
-
-// runsArgs reports whether a command, given these words, can run something its
-// arguments name. It is asked only for commands that are neither gitpush nor
-// read by the walk itself.
-func runsArgs(base string, argv []*syntax.Word) bool {
-	switch {
-	case runners[base]:
-		return true
-	case base == "git":
-		return gitCanRun(argv[1:])
-	case base == "go":
-		rest, _ := skipOpts(argv[1:], nil)
-		return len(rest) > 0 && lit(rest[0]) == "run"
+// inert reports whether a command, given these words, leaves its arguments
+// unrun: it is on the closed list, and no option of this call asks it to run
+// one.
+func inert(base string, argv []*syntax.Word) bool {
+	if !inertCmds[base] {
+		return false
+	}
+	switch base {
+	case "git":
+		return !gitCanRun(argv[1:])
+	case "go":
+		rest, _ := skipOpts(argv[1:], []string{"-C"})
+		if len(rest) > 0 && (lit(rest[0]) == "run" || lit(rest[0]) == "tool") {
+			return false
+		}
 	}
 	for _, w := range argv[1:] {
 		for _, p := range gated[base] {
 			if strings.HasPrefix(lit(w), p) {
-				return true
+				return false
 			}
 		}
 	}
-	return false
+	return true
 }
 
 // gitCanRun reports a git invocation that runs a command named in its
-// arguments: an alias or command defined by -c, or a subcommand that runs one.
+// arguments: a -c value that names gitpush, an alias or command defined by -c,
+// or a subcommand that runs one.
 func gitCanRun(args []*syntax.Word) bool {
 	for i := 0; i < len(args); i++ {
 		switch t := lit(args[i]); {
 		case t == "-c" && i+1 < len(args):
 			i++
-			if v := lit(args[i]); strings.HasPrefix(v, "alias.") || strings.Contains(v, "!") || strings.Contains(v, "ommand") {
+			if v := lit(args[i]); strings.HasPrefix(v, "alias.") || strings.Contains(v, "!") || strings.Contains(v, "ommand") ||
+				hasToken(v, "gitpush") || !operandOf(args[i]).ok {
 				return true
 			}
 		case t == "-C":
 			i++
 		case strings.HasPrefix(t, "-"):
 		default:
-			return gitRuns[t]
+			rest := args[i+1:]
+			switch t {
+			case "rebase":
+				return slices.ContainsFunc(rest, func(w *syntax.Word) bool {
+					v := lit(w)
+					return strings.HasPrefix(v, "-x") || strings.HasPrefix(v, "--exec")
+				})
+			case "submodule":
+				return hasWord(rest, "foreach")
+			case "bisect":
+				return hasWord(rest, "run")
+			}
+			return t == "filter-branch" || t == "difftool" || t == "mergetool" || t == "config"
 		}
 	}
 	return false
@@ -624,6 +776,7 @@ type unwrapped struct {
 	envs    []string       // the GIT_*, HOME=, XDG_CONFIG_HOME=, PATH= among them
 	dirs    []operand      // env -C DIR
 	lines   []operand      // env -S "command line"
+	bad     bool           // an option of a wrapper the hook could not read exactly
 }
 
 // add records an assignment word that precedes the command.
@@ -670,13 +823,17 @@ func simple(valued ...string) wrapperFunc {
 	}
 }
 
-var envValued = []string{"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}
-
 var wrappers = map[string]wrapperFunc{
-	"nohup":     simple(),
-	"nice":      simple("-n", "--adjustment"),
-	"time":      simple("-o", "-f", "--output", "--format"),
-	"exec":      simple("-a"),
+	"nohup": simple(),
+	"nice":  simple("-n", "--adjustment"),
+	"time":  simple("-o", "-f", "--output", "--format"),
+	"exec": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
+		rest, taken := skipOpts(args, []string{"-a"})
+		if slices.ContainsFunc(taken, isDashC) { // exec -c: an empty environment
+			u.envs = append(u.envs, "unset PATH")
+		}
+		return rest, true
+	},
 	"stdbuf":    simple("-i", "-o", "-e"),
 	"builtin":   simple(),
 	"noglob":    simple(),
@@ -698,48 +855,123 @@ var wrappers = map[string]wrapperFunc{
 		return rest, !hasWord(taken, "-v") && !hasWord(taken, "-V") // those look a name up and run nothing
 	},
 	"env": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
-		rest, taken := skipOpts(args, envValued)
-		u.env(taken)
+		rest := u.envOpts(args)
 		for len(rest) > 0 && isAssignWord(rest[0]) {
 			t, whole := wordText(rest[0])
 			u.add(t, whole)
-			rest, taken = skipOpts(rest[1:], envValued)
-			u.env(taken)
+			rest = u.envOpts(rest[1:])
 		}
 		return rest, true
 	},
 }
 
-// env reads env's options: -C DIR, -S STRING and -u NAME.
-func (u *unwrapped) env(opts []*syntax.Word) {
-	for i := 0; i < len(opts); i++ {
-		t := lit(opts[i])
-		value := func() operand { // the option's value: glued to it, or the next word
-			if len(t) > 2 && !strings.HasPrefix(t, "--") {
-				o := operandOf(opts[i])
-				return operand{o.text[2:], o.ok}
+// envLong are the long options of env, which getopt accepts abbreviated.
+var envLong = []string{"ignore-environment", "null", "unset", "chdir", "split-string", "argv0",
+	"block-signal", "default-signal", "ignore-signal", "list-signal-handling", "debug"}
+
+// envLongName resolves a possibly abbreviated long option: "" when it matches
+// none or several.
+func envLongName(name string) string {
+	var found string
+	for _, l := range envLong {
+		if strings.HasPrefix(l, name) {
+			if found != "" {
+				return ""
 			}
-			if i+1 < len(opts) {
-				i++
-				return operandOf(opts[i])
-			}
-			return operand{}
+			found = l
 		}
+	}
+	return found
+}
+
+// envOpt applies one option of env that carries a value.
+func (u *unwrapped) envOpt(opt string, v operand) {
+	switch opt {
+	case "C", "chdir":
+		u.dirs = append(u.dirs, v)
+	case "S", "split-string":
+		u.lines = append(u.lines, v)
+	case "u", "unset":
+		if !v.ok {
+			u.bad = true
+		} else if isEnvFlag(v.text) {
+			u.envs = append(u.envs, "unset "+v.text)
+		}
+	case "P":
+		if !v.ok {
+			u.bad = true
+		} else {
+			u.envs = append(u.envs, "PATH="+v.text)
+		}
+	}
+}
+
+// envOpts reads env's options exactly, clusters and abbreviations included, and
+// returns the words after them. An option it does not know sets bad: the next
+// word may be a value, and the command cannot be told.
+func (u *unwrapped) envOpts(args []*syntax.Word) []*syntax.Word {
+	i := 0
+	for i < len(args) {
+		o := operandOf(args[i])
+		t := o.text
+		if !strings.HasPrefix(t, "-") {
+			break
+		}
+		if !o.ok {
+			u.bad = true
+			break
+		}
+		i++
 		switch {
-		case strings.HasPrefix(t, "-C") || t == "--chdir":
-			u.dirs = append(u.dirs, value())
-		case strings.HasPrefix(t, "--chdir="):
-			u.dirs = append(u.dirs, operandOf(opts[i]).after("="))
-		case strings.HasPrefix(t, "-S") || t == "--split-string":
-			u.lines = append(u.lines, value())
-		case strings.HasPrefix(t, "--split-string="):
-			u.lines = append(u.lines, operandOf(opts[i]).after("="))
-		case strings.HasPrefix(t, "-u") || t == "--unset":
-			if name := value(); isEnvFlag(name.text) {
-				u.envs = append(u.envs, "unset "+name.text)
+		case t == "-": // the same as -i
+			u.envs = append(u.envs, "unset PATH")
+		case t == "--":
+			return args[i:]
+		case strings.HasPrefix(t, "--"):
+			name, val, glued := strings.Cut(t[2:], "=")
+			full := envLongName(name)
+			switch full {
+			case "":
+				u.bad = true
+			case "ignore-environment":
+				u.envs = append(u.envs, "unset PATH")
+			case "unset", "chdir", "split-string", "argv0":
+				v := operand{val, true}
+				if !glued {
+					if i >= len(args) {
+						u.bad = true
+						continue
+					}
+					v = operandOf(args[i])
+					i++
+				}
+				u.envOpt(full, v)
+			}
+		default:
+			for j := 1; j < len(t); j++ {
+				switch t[j] {
+				case 'i':
+					u.envs = append(u.envs, "unset PATH")
+				case '0', 'v':
+				case 'u', 'C', 'S', 'P', 'a':
+					v := operand{t[j+1:], true}
+					if v.text == "" {
+						if i >= len(args) {
+							u.bad = true
+							break
+						}
+						v = operandOf(args[i])
+						i++
+					}
+					u.envOpt(string(t[j]), v)
+					j = len(t)
+				default:
+					u.bad = true
+				}
 			}
 		}
 	}
+	return args[i:]
 }
 
 // after is the part of an operand after the first sep.
@@ -779,7 +1011,12 @@ func isAssignWord(w *syntax.Word) bool {
 // credentials can all be redirected by them, and the gate reads none of that.
 func isEnvFlag(text string) bool {
 	name, _, _ := strings.Cut(strings.TrimPrefix(text, "unset "), "=")
-	return strings.HasPrefix(name, "GIT_") || name == "HOME" || name == "XDG_CONFIG_HOME" || name == "PATH"
+	return strings.HasPrefix(name, "GIT_") || name == "HOME" || name == "XDG_CONFIG_HOME" || name == "PATH" || name == "CDPATH"
+}
+
+// isCDPath reports a recorded variable that changes where `cd x` goes.
+func isCDPath(text string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(text, "unset "), "CDPATH")
 }
 
 // cmdBase is the name a command word runs: its basename, lower case, without
@@ -833,6 +1070,9 @@ func wordText(w *syntax.Word) (text string, whole bool) {
 		ok := true
 		switch x := p.(type) {
 		case *syntax.Lit:
+			if braces(x.Value) {
+				return b.String(), false
+			}
 			b.WriteString(unescape(x.Value, ""))
 		case *syntax.SglQuoted:
 			if x.Dollar {
@@ -859,6 +1099,17 @@ func wordText(w *syntax.Word) (text string, whole bool) {
 		}
 	}
 	return b.String(), true
+}
+
+// braces reports an unquoted `{a,b}` or `{1..3}`: the shell expands it into
+// several words, so the word is no literal. A backslash anywhere keeps the
+// reading simple: the word is then treated as expanding.
+func braces(s string) bool {
+	i := strings.IndexByte(s, '{')
+	if i < 0 {
+		return false
+	}
+	return strings.Contains(s, `\`) || strings.Contains(s[i:], ",") || strings.Contains(s[i:], "..")
 }
 
 // unescape removes the backslashes of s that escape a character: any character
