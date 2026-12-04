@@ -642,7 +642,7 @@ func TestADetachedHeadFilesAndReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "with == nil", Commit: head, Base: base}}); err != nil {
+	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "c", Commit: head, Base: base}}); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, work, "checkout", "--detach")

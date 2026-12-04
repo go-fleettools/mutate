@@ -595,6 +595,20 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	}{
 		{"the file list", removing, func(a []string) bool { return len(a) > 3 && a[0] == "diff" && a[3] == "--diff-filter=MD" },
 			"NOT JUDGED refusals removed: "},
+		{"the list of what the push touches", func(t *testing.T) string {
+			work := removing(t)
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addToLedger(rootOf(t, work), "other", []ledgerEntry{{"x.go", "F", "c", "b", fakeID, base}}); err != nil {
+				t.Fatal(err)
+			}
+			return work
+		}, func(a []string) bool {
+			return len(a) > 3 && a[0] == "diff" && a[2] == "--no-renames" && a[3] != "--diff-filter=MD"
+		},
+			"NOT JUDGED refusals removed: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
 			"NOT JUDGED g.go: "},
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },

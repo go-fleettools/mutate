@@ -38,16 +38,22 @@ package main
 // asked about: the ledger is refused, naming the entry. A base that is no object of
 // this repository, on an entry filed from the branch being pushed, is refused too,
 // never dropped in silence. Reachability is answered by ONE `git rev-list HEAD` and
-// ONE `git cat-file --batch-check`, and the entries kept are checked against their
-// own commit by ONE `git cat-file --batch` (see committed): an entry whose commit's
-// tree lacks the guard is a draft no history held, and is dropped. Each call is
-// bounded by gitBulkTimeout and by an output limit, so the ledger's size costs no
-// further git call. Git failing to answer is a refusal that names the ledger, not a
-// skipped entry.
+// ONE `git cat-file --batch-check`, each bounded by gitBulkTimeout and by an output
+// limit, so the ledger's size costs no further git call. Git failing to answer is a
+// refusal that names the ledger, not a skipped entry.
 //
-// ⛔ A GUARD OF THE LEDGER IS JUDGED BY ITS CONDITION against HEAD, not by its body:
-// a draft's body is not what was committed. A guard weakened with its condition kept
-// is therefore not refused when it came from the ledger (a base guard still is).
+// ⛔ A SWEEP READS THE WORKING TREE, so an entry may be a DRAFT: its body, or its whole
+// guard, is in no commit (go-filesystems-apfs, go-vcs/gitproto, 2026-12-04). Two rules
+// keep a draft from refusing a push that did not delete it (removed.go):
+//   - a ledger refusal is removed only when HEAD's function holds NO refusal whose
+//     condition is it, or contains it (a draft edited before its commit): the body is
+//     not compared, a draft's is not what was committed;
+//   - a ledger entry's file is judged only when the push's range base..HEAD touches
+//     it: a branch that never touches a file cannot have removed a guard there.
+//
+// A guard swept and then deleted (or committed without it) on the branch that wrote
+// it is still refused. What is not: a ledger guard weakened with its condition kept or
+// extended (a base guard still is refused).
 //
 // ⚠ LIMITS:
 //
@@ -85,7 +91,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -321,7 +326,7 @@ func editedInPlace(was, now *fnRefusals) func(ref) bool {
 	}
 }
 
-// gitBulkTimeout bounds each of the three git calls that answer for a ledger.
+// gitBulkTimeout bounds each of the two git calls that answer for a ledger.
 var gitBulkTimeout = 30 * time.Second
 
 // maxBulkOutput bounds what either may print: a history larger than this is
@@ -469,81 +474,7 @@ func branchLedger(root string) (map[string][]ledgerEntry, error) {
 			}
 		}
 	}
-	if out, err = committed(root, out, r.known); err != nil {
-		return map[string][]ledgerEntry{}, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
-	}
 	return out, nil
-}
-
-// committed drops the entries whose guard no commit ever held: a sweep reads the
-// WORKING TREE, so an entry may name a commit whose tree lacks the guard (a draft,
-// later committed in another shape or never). The overlay would count such a draft
-// as a refusal of the branch and the push, which only has what was committed, as its
-// removal. An entry stays when its commit is not an object here, when the file at the
-// commit does not parse, or when the file name holds a newline (it cannot be asked
-// about line by line): it is judged, never dropped for want of an answer. ONE
-// `git cat-file --batch` answers for every (commit, file).
-func committed(root string, in map[string][]ledgerEntry, known map[string]bool) (map[string][]ledgerEntry, error) {
-	type key struct{ commit, file string }
-	var asks strings.Builder
-	var keys []key
-	seen := map[key]bool{}
-	for _, f := range slices.Sorted(maps.Keys(in)) {
-		for _, e := range in[f] {
-			k := key{e.Commit, e.File}
-			if seen[k] || !known[e.Commit] || strings.ContainsAny(e.File, "\n") {
-				continue
-			}
-			seen[k] = true
-			keys = append(keys, k)
-			asks.WriteString(k.commit + ":" + k.file + "\n")
-		}
-	}
-	if len(keys) == 0 {
-		return in, nil
-	}
-	raw, err := gitBulk(root, asks.String(), "cat-file", "--batch")
-	if err != nil {
-		return nil, err
-	}
-	// held[k] is nil when the file is missing at the commit, and unset when unreadable.
-	held := map[key]map[string]*fnRefusals{}
-	for _, k := range keys {
-		nl := bytes.IndexByte(raw, '\n')
-		if nl < 0 {
-			return nil, errors.New("git cat-file --batch answered fewer lines than questions")
-		}
-		head := strings.Fields(string(raw[:nl]))
-		raw = raw[nl+1:]
-		if len(head) == 2 && head[1] == "missing" {
-			held[k] = nil
-			continue
-		}
-		size := -1
-		if len(head) == 3 && head[1] == "blob" {
-			size, _ = strconv.Atoi(head[2])
-		}
-		if size < 0 || size+1 > len(raw) {
-			return nil, fmt.Errorf("git cat-file --batch gave an unreadable answer for %s:%s", k.commit, k.file)
-		}
-		if fns, err := funcsOf(path.Dir(k.file), path.Base(k.file), raw[:size]); err == nil {
-			held[k] = fns
-		}
-		raw = raw[size+1:]
-	}
-	res := map[string][]ledgerEntry{}
-	for f, es := range in {
-		for _, e := range es {
-			fns, asked := held[key{e.Commit, e.File}]
-			switch {
-			case !asked:
-			case fns[e.Fn] == nil || !slices.ContainsFunc(fns[e.Fn].refs, func(x ref) bool { return x.cond == e.Cond }):
-				continue
-			}
-			res[f] = append(res[f], e)
-		}
-	}
-	return res, nil
 }
 
 // overlay adds the ledger's refusals of file f to the base's, where it does not
