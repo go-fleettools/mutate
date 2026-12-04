@@ -189,7 +189,7 @@ func splitSegments(command string) []string {
 // GIT_CONFIG_PARAMETERS, GIT_DIR, GIT_SSH_COMMAND…), which git reads and the gate
 // does not: it travels in the push's arguments, where pushWords refuses it.
 func gitAssignment(w string) []string {
-	if strings.HasPrefix(w, "GIT_") {
+	if strings.HasPrefix(w, "GIT_") || strings.HasPrefix(w, "HOME=") || strings.HasPrefix(w, "XDG_CONFIG_HOME=") {
 		return []string{w}
 	}
 	return nil

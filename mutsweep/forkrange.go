@@ -74,7 +74,9 @@ package main
 //     URL) matches --remotes=origin: forgery class, not closed.
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -310,7 +312,7 @@ func fetchesIntoTracking(root, remote string) bool {
 // reflog-style "@{" and a heads/, tags/ or remotes/ prefix are refused: they
 // name something else.
 func isBranchName(root, name string) bool {
-	if name == "@" || strings.Contains(name, "@{") || strings.HasPrefix(name, "refs/") {
+	if name == "@" || strings.Contains(name, "@{") || strings.HasPrefix(name, "refs/") || strings.HasPrefix(name, "-") {
 		return false
 	}
 	for _, p := range []string{"heads/", "tags/", "remotes/"} {
@@ -403,21 +405,71 @@ var lsRemoteTimeout = 20 * time.Second
 var lsRemote = func(root, remote string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), lsRemoteTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--heads", "--tags", remote)
+	// --end-of-options: a remote named --refs or -q is a name, not an option.
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--heads", "--tags", "--end-of-options", remote)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out := &capWriter{max: lsRemoteMax}
+	cmd.Stdout = out
+	err := cmd.Run()
+	if out.over {
+		return nil, fmt.Errorf("more than %d bytes of output", lsRemoteMax)
+	}
 	if err != nil {
 		return nil, err
 	}
+	return parseTips(out.buf.Bytes())
+}
+
+// lsRemoteMax bounds the bytes read from one `git ls-remote`.
+var lsRemoteMax = 8 << 20
+
+// capWriter keeps what is written to it and refuses what passes max, which
+// stops the process that writes.
+type capWriter struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.max {
+		w.over = true
+		return 0, errors.New("output over the bound")
+	}
+	return w.buf.Write(p)
+}
+
+// parseTips reads the object names of an ls-remote listing. A name that is not
+// 40 or 64 lower-case hex digits, or a line that is not "<name><TAB><ref>", is
+// refused: the names reach git's command line.
+func parseTips(out []byte) ([]string, error) {
 	var tips []string
 	for _, l := range strings.Split(string(out), "\n") {
+		if l == "" {
+			continue
+		}
 		sha, ref, ok := strings.Cut(l, "\t")
-		if ok && len(sha) >= 40 && !strings.HasSuffix(ref, "^{}") {
+		if !ok || !isObjectName(sha) {
+			return nil, fmt.Errorf("unreadable line %.60q", l)
+		}
+		if !strings.HasSuffix(ref, "^{}") {
 			tips = append(tips, sha)
 		}
 	}
 	return tips, nil
+}
+
+func isObjectName(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // normalURL makes two spellings of one repository address equal: scheme and host
@@ -431,20 +483,41 @@ func normalURL(u string) string {
 	if at := strings.Index(u, "@"); at >= 0 && (scheme != "" || strings.Contains(u[at:], ":")) {
 		u = u[at+1:]
 	}
-	host, path := u, ""
-	if i := strings.IndexAny(u, "/:"); i >= 0 && scheme != "" || (i >= 0 && u[i] == ':') {
-		host, path = u[:i], u[i:]
-	}
-	if scheme == "" && path == "" {
+	var host, path string
+	switch i := strings.IndexAny(u, "/:"); {
+	case scheme != "": // scheme://host[:port]/path
+		host = u
+		if s := strings.Index(u, "/"); s >= 0 {
+			host, path = u[:s], u[s:]
+		}
+		if c := strings.LastIndex(host, ":"); c >= 0 {
+			port := host[c+1:]
+			host = host[:c]
+			if !defaultPort[port] {
+				host += ":" + port
+			}
+		}
+	case i >= 0 && u[i] == ':': // host:path, the scp spelling
+		host, path = u[:i], u[i+1:]
+	default: // a local path
 		return strings.TrimSuffix(strings.TrimRight(filepath.ToSlash(filepath.Clean(u)), "/"), ".git")
 	}
-	if scheme == "ssh://" || scheme == "git://" || scheme == "http://" || scheme == "https://" {
-		path = strings.TrimPrefix(path, ":")
+	host = strings.TrimPrefix(strings.ToLower(host), "www.")
+	var segs []string
+	for _, s := range strings.Split(path, "/") {
+		if s != "" {
+			segs = append(segs, s)
+		}
 	}
-	path = strings.TrimPrefix(strings.TrimPrefix(path, ":"), "/")
-	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
-	return strings.ToLower(host) + "/" + path
+	path = strings.TrimSuffix(strings.Join(segs, "/"), ".git")
+	if host == "github.com" { // owner and repository are case-blind there
+		path = strings.ToLower(path)
+	}
+	return host + "/" + path
 }
+
+// defaultPort is a port that says nothing: the scheme implies it.
+var defaultPort = map[string]bool{"22": true, "80": true, "443": true, "9418": true}
 
 // remoteIdentity is every address a remote is reached by, fetch and push, after
 // insteadOf and pushInsteadOf, normalised: two names with one address are one remote.
@@ -455,7 +528,7 @@ func remoteIdentity(root, name string) map[string]bool {
 		if flag != "" {
 			args = append(args, flag)
 		}
-		out, _ := gitOut(root, append(args, name)...) // an unknown remote has none: no identity
+		out, _ := gitOut(root, append(args, "--end-of-options", name)...) // an unknown remote has none: no identity
 		for _, u := range strings.Split(string(out), "\n") {
 			if u = strings.TrimSpace(u); u != "" {
 				ids[normalURL(u)] = true
