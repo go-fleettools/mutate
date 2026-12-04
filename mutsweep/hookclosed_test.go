@@ -208,6 +208,23 @@ func TestReaderFailureRefusesOnlyWhenTheNameIsThere(t *testing.T) {
 	}
 }
 
+// A statement that is only a redirection has no command: the reader answers
+// and does not crash.
+func TestARedirectionAloneIsNoCommand(t *testing.T) {
+	for _, c := range []string{"> f", "< f", ">> f &", "<<E\ngitpush origin feature\nE"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: panic %v", c, r)
+				}
+			}()
+			if p, u := scanCommand(c, "/"); len(p) != 0 || len(u) != 0 {
+				t.Errorf("%q: %v %v", c, p, u)
+			}
+		}()
+	}
+}
+
 // childPayload runs the hook in a child process on a payload file, so a fatal
 // stack overflow kills the child, not the suite.
 func TestHookClosedChild(t *testing.T) {

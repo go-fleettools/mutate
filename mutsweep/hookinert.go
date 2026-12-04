@@ -210,9 +210,6 @@ func goInert(base string, args []*syntax.Word) bool {
 // positional parameters would HOLD: any literal naming it that is not the
 // command word of a command the walk reads (those are judged where they stand).
 func (s *cmdReader) stores(n syntax.Node) bool {
-	if !s.mentionNode(n) {
-		return false
-	}
 	cmdWords := map[*syntax.Word]bool{}
 	found := false
 	syntax.Walk(n, func(x syntax.Node) bool {
