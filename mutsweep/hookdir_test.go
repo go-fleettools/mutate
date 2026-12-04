@@ -37,6 +37,7 @@ func TestGitpushDashCIsJudgedFromItsDirectory(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	parent, name := filepath.Dir(work), filepath.Base(work)
+	work, parent = filepath.ToSlash(work), filepath.ToSlash(parent) // a shell reads `\U` as an escape
 	run := func(cwd, cmd string) (int, string) {
 		b, _ := json.Marshal(map[string]any{"tool_name": "Bash", "cwd": cwd,
 			"tool_input": map[string]string{"command": cmd}})

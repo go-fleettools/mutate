@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -128,7 +129,7 @@ func TestWalkerCornersAreDecided(t *testing.T) {
 		t.Errorf("env -C alone: %+v %q", p, u)
 	}
 	p, u = scanCommand("env --chdir=/b gitpush origin x", "/a")
-	if len(u) != 0 || len(p) != 1 || p[0].dir != "/b" {
+	if len(u) != 0 || len(p) != 1 || p[0].dir != filepath.Clean("/b") {
 		t.Errorf("env --chdir=/b: %+v %q", p, u)
 	}
 

@@ -30,7 +30,8 @@ func TestReviewedBypassesAreJudgedOrRefused(t *testing.T) {
 	if code, _, why := hookOn(t, clean, "gitpush origin main"); code != 0 {
 		t.Fatalf("control: bare push in clean exits %d, want 0\n%s", code, why)
 	}
-	gd := filepath.Join(work, ".git")
+	// A shell reads `\U` as an escape: a path inside a command uses slashes.
+	gd, wk := filepath.ToSlash(filepath.Join(work, ".git")), filepath.ToSlash(work)
 	type tc struct{ name, cwd, cmd string }
 	for _, c := range []tc{
 		// A. comments, and quotes inside them
@@ -38,7 +39,7 @@ func TestReviewedBypassesAreJudgedOrRefused(t *testing.T) {
 		{"A2 comment apostrophes, echo first", work, "echo start # don't stop\ngitpush origin feature # it's ready"},
 		{"A3 comment double quotes", work, "ls # say \"hello\ngitpush origin feature # world\""},
 		{"A4 commit then push hidden", work, "git commit -m x # don't\ngitpush origin feature # won't"},
-		{"A5 open quote in a comment", clean, "bash -c 'cd " + work + " && gitpush origin feature' # isn't judged there"},
+		{"A5 open quote in a comment", clean, "bash -c 'cd " + wk + " && gitpush origin feature' # isn't judged there"},
 		{"A6 ANSI-C quote", work, "echo $'it\\'s'; gitpush origin feature; echo \\'"},
 		// B. background operators
 		{"B1 echo & push", work, "echo start & gitpush origin feature"},
@@ -56,14 +57,14 @@ func TestReviewedBypassesAreJudgedOrRefused(t *testing.T) {
 		{"D4 git bisect run", work, "git bisect run gitpush origin feature"},
 		{"D5 git submodule foreach", work, "git submodule foreach 'gitpush origin feature'"},
 		// E. the push runs elsewhere than where it was judged
-		{"E1 subshell cd", clean, "(cd " + work + " && gitpush origin feature)"},
-		{"E2 brace group cd", clean, "{ cd " + work + "; gitpush origin feature; }"},
-		{"E3 pushd", clean, "pushd " + work + " && gitpush origin feature"},
-		{"E4 builtin cd", clean, "builtin cd " + work + " && gitpush origin feature"},
-		{"E5 env -C", clean, "env -C " + work + " gitpush origin feature"},
-		{"E6 chdir (zsh)", clean, "chdir " + work + " && gitpush origin feature"},
-		{"E7 cd -q (zsh)", clean, "cd -q " + work + " && gitpush origin feature"},
-		{"E8 cd in then-branch", clean, "if true; then cd " + work + "; fi; gitpush origin feature"},
+		{"E1 subshell cd", clean, "(cd " + wk + " && gitpush origin feature)"},
+		{"E2 brace group cd", clean, "{ cd " + wk + "; gitpush origin feature; }"},
+		{"E3 pushd", clean, "pushd " + wk + " && gitpush origin feature"},
+		{"E4 builtin cd", clean, "builtin cd " + wk + " && gitpush origin feature"},
+		{"E5 env -C", clean, "env -C " + wk + " gitpush origin feature"},
+		{"E6 chdir (zsh)", clean, "chdir " + wk + " && gitpush origin feature"},
+		{"E7 cd -q (zsh)", clean, "cd -q " + wk + " && gitpush origin feature"},
+		{"E8 cd in then-branch", clean, "if true; then cd " + wk + "; fi; gitpush origin feature"},
 		// F. git's environment, in every spelling
 		{"F1 export quoted", clean, "export 'GIT_DIR=" + gd + "'; gitpush origin feature"},
 		{"F2 builtin export", clean, "builtin export GIT_DIR=" + gd + "; gitpush origin feature"},
@@ -87,7 +88,7 @@ func TestReviewedBypassesAreJudgedOrRefused(t *testing.T) {
 		{"G9 function", work, `p() { gitpush "$@"; }; p origin feature`},
 		{"G10 alias", work, "alias p=gitpush; p origin feature"},
 		{"G11 heredoc into sh", work, "sh <<EOF\ngitpush origin feature\nEOF"},
-		{"G12 cat heredoc piped to sh", clean, "cat <<EOF | sh\ncd " + work + "\ngitpush origin feature\nEOF"},
+		{"G12 cat heredoc piped to sh", clean, "cat <<EOF | sh\ncd " + wk + "\ngitpush origin feature\nEOF"},
 		{"G14 noglob", work, "noglob gitpush origin feature"},
 		{"G15 if", work, "if true; then gitpush origin feature; fi"},
 		{"G16 negation", work, "! gitpush origin feature"},
@@ -119,7 +120,7 @@ func TestReviewedBypassesAreJudgedOrRefused(t *testing.T) {
 	}
 	// Allowed, and rightly: nothing here runs gitpush on `work`.
 	for _, c := range []tc{
-		{"F3 a prefix does not outlive its command", clean, "GIT_DIR=" + gd + " GIT_WORK_TREE=" + work + " true; gitpush origin main"},
+		{"F3 a prefix does not outlive its command", clean, "GIT_DIR=" + gd + " GIT_WORK_TREE=" + wk + " true; gitpush origin main"},
 		{"G13 source of a script that does not name it", work, "source ./push.sh"},
 		{"G19 CR is no separator", work, "echo a\rgitpush origin feature"},
 		{"G33 git push is guard-bash's", work, `sh -c "git  push origin feature"`},
@@ -193,10 +194,10 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 	if bare != 2 {
 		t.Fatalf("bare push exit %d", bare)
 	}
-	parent := filepath.Dir(work)
+	parent, wk := filepath.Dir(work), filepath.ToSlash(work) // a shell reads `\U` as an escape
 	for _, c := range []struct{ cwd, cmd string }{
 		{work, "brief -n 40 -- gitpush origin feature </dev/null"},
-		{parent, "cd " + work + " && gitpush origin feature"},
+		{parent, "cd " + wk + " && gitpush origin feature"},
 		{work, "timeout 60 nice -n 5 gitpush origin feature"},
 		{work, "env -u FOO gitpush origin feature"},
 		{work, "echo x & gitpush origin feature"},
@@ -213,9 +214,9 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 	}
 	// -C names the directory itself: judged there, whatever the cwd.
 	for _, cmd := range []string{
-		"gitpush -C " + work + " origin feature",
-		"gitpush -C / -C " + strings.TrimPrefix(work, "/") + " origin feature",
-		"gitpush -C " + parent + " -C " + filepath.Base(work) + " origin feature",
+		"gitpush -C " + wk + " origin feature",
+		"gitpush -C / -C " + strings.TrimPrefix(wk, "/") + " origin feature",
+		"gitpush -C " + filepath.ToSlash(parent) + " -C " + filepath.Base(work) + " origin feature",
 	} {
 		if code, _, why := hookOn(t, "/", cmd); code != 2 || !strings.Contains(why, "g.go") {
 			t.Errorf("%q: exit %d\n%s", cmd, code, why)
@@ -246,7 +247,7 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 }
 
 // The hook runs before every Bash call on the machine: a command of 100 KB, in
-// any of the shapes the reviewers tried, is answered in under 20 ms.
+// any of the shapes the reviewers tried, is answered in under 60 ms.
 func TestAHugeCommandIsAnsweredFast(t *testing.T) {
 	var b strings.Builder
 	for b.Len() < 100*1024 {
@@ -267,8 +268,10 @@ func TestAHugeCommandIsAnsweredFast(t *testing.T) {
 			best = min(best, d)
 		}
 		t.Logf("%s: %d bytes, best of 15: %v", name, len(c), best)
-		if best > 20*time.Millisecond*raceSlowdown {
-			t.Errorf("%s: %v, want under 20ms", name, best)
+		// A CI runner measured 26 ms for `newlines` (5 ms on a quiet laptop): the
+		// bound tells a linear cost from a quadratic one, so it leaves room.
+		if best > 60*time.Millisecond*raceSlowdown {
+			t.Errorf("%s: %v, want under 60ms", name, best)
 		}
 	}
 }
