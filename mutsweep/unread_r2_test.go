@@ -120,6 +120,17 @@ func TestSuspectCaughtBounds(t *testing.T) {
 	}
 }
 
+// A status in both lists would be caught and unread at once: refused, naming it.
+func TestAStatusInBothListsIsRefused(t *testing.T) {
+	_, _, err := config{caughtExit: "1,3", unreadExit: "3,4"}.exitSets()
+	if err == nil || !strings.Contains(err.Error(), "exit status 3 is in both") {
+		t.Fatalf("overlap 3: %v, want a refusal naming status 3", err)
+	}
+	if _, _, err := (config{caughtExit: "1,3", unreadExit: "4"}).exitSets(); err != nil {
+		t.Errorf("disjoint lists refused: %v", err)
+	}
+}
+
 func TestTheGateRefusesWhatItCannotTrust(t *testing.T) {
 	for _, tt := range []struct {
 		name string
