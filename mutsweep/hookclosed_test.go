@@ -206,8 +206,9 @@ func TestReaderFailureRefusesOnlyWhenTheNameIsThere(t *testing.T) {
 	if len(unread) != 1 || !strings.Contains(unread[0], "the reader failed") {
 		t.Errorf("want a refusal: %v", unread)
 	}
-	if p, u := scanCommand("ls", "/"); len(p) != 0 || len(u) != 0 {
-		t.Errorf("a command without the name is not refused: %v %v", p, u)
+	// without the name nothing is unread, but the line is still judged as a push
+	if p, u := scanCommand("ls", "/"); len(p) != 1 || p[0].synth == "" || len(u) != 0 {
+		t.Errorf("a command without the name is judged, not unread: %v %v", p, u)
 	}
 }
 

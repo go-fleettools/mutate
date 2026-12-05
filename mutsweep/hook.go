@@ -64,6 +64,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,6 +99,9 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// synth is the reason the whole command line is JUDGED AS A PUSH, though no
+	// visible gitpush is in it (hookwrap.go, "WHAT IT JUDGES"); "" for a gitpush.
+	synth string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -236,8 +240,11 @@ func baseOf(dir string) (root, base string, err error) {
 			return root, strings.TrimSpace(string(out)), nil
 		}
 	}
-	return root, "", fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", root)
+	return root, "", fmt.Errorf("%w in %s to compare HEAD with", errNoBase, root)
 }
+
+// errNoBase is the repository having nothing to compare HEAD with.
+var errNoBase = errors.New("no origin/HEAD, origin/main or origin/master")
 
 // judgeRemovals is the removal check alone, for a push that comes after a commit
 // of the same command: the commit it sends does not exist yet, so the HEAD side is
@@ -628,9 +635,16 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
+		// A command line judged as a push, where no work tree or no origin gives
+		// it anything to judge, passes: it is the directory it starts in.
+		if ps.synth != "" && !isWorkTree(ps.dir) {
+			continue
+		}
 		v, err := judge(ps.dir)
 		if err != nil {
-			unjudgeable(ps, err)
+			if ps.synth == "" || !errors.Is(err, errNoBase) {
+				unjudgeable(ps, err)
+			}
 			continue
 		}
 		for _, g := range v.generated {
@@ -651,6 +665,9 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 			continue
 		}
 		refusal = append(refusal, "in "+v.root+":")
+		if ps.synth != "" {
+			refusal = append(refusal, "  (this command line is judged as a push: "+ps.synth+")")
+		}
 		for _, f := range files {
 			for _, why := range v.refused[f] {
 				refusal = append(refusal, "  "+f+"  "+why)

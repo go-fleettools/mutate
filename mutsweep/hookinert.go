@@ -49,6 +49,20 @@ var (
 	headSpec = optSpec{flags: "qvz", valued: "cn", longs: []string{"lines=", "bytes=", "quiet", "silent"}, digits: true}
 	sedSpec  = optSpec{flags: "nErs"}
 	cpSpec   = optSpec{flags: "fiplnRrvaX"}
+
+	// Looking a name or a file up: none of these options runs a program.
+	whichSpec = optSpec{flags: "as", longs: []string{"all", "skip-alias"}}
+	typeSpec  = optSpec{flags: "afpPtvwsV"}
+	fileSpec  = optSpec{flags: "bhiIkLnNprsSvzZdE", valued: "F", longs: []string{"brief", "mime", "mime-type",
+		"mime-encoding", "dereference", "no-dereference", "keep-going", "uncompress", "special-files", "separator="}}
+	sumSpec = optSpec{flags: "bcqstUvwzp0", valued: "a", longs: []string{"binary", "check", "text", "tag", "warn",
+		"status", "quiet", "strict", "zero", "ignore-missing", "portable", "universal", "algorithm="}}
+	diffSpec = optSpec{flags: "abBdEHiNpqrstTuwyZ", valued: "CUWFIxXDSL", longs: []string{"brief", "text", "recursive",
+		"new-file", "ignore-case", "ignore-space-change", "ignore-all-space", "ignore-blank-lines", "side-by-side",
+		"strip-trailing-cr", "report-identical-files", "minimal", "unidirectional-new-file", "unified=", "context=",
+		"color=", "exclude=", "label=", "normal", "show-c-function", "speed-large-files"}}
+	cmpSpec = optSpec{flags: "bls", valued: "ino", longs: []string{"print-bytes", "verbose", "silent", "quiet",
+		"ignore-initial=", "bytes="}}
 )
 
 var sedScript = regexp.MustCompile(`^[0-9$]+(,[0-9$]+)?[pd]$`)
@@ -106,6 +120,15 @@ func optionsRead(args []*syntax.Word, sp optSpec) (operands []*syntax.Word, ok b
 	return operands, true
 }
 
+// looksUp reports the option words of `command` that make it look a name up and
+// run nothing: -v, -V, and clusters of them with -p (-pv).
+func looksUp(opts []*syntax.Word) bool {
+	return slices.ContainsFunc(opts, func(w *syntax.Word) bool {
+		t := lit(w)
+		return strings.HasPrefix(t, "-") && strings.ContainsAny(t, "vV") && strings.Trim(t[1:], "pvV") == ""
+	})
+}
+
 // allLiteral reports that every word is read exactly.
 func allLiteral(args []*syntax.Word) bool {
 	return !slices.ContainsFunc(args, func(w *syntax.Word) bool { return !operandOf(w).ok })
@@ -114,12 +137,34 @@ func allLiteral(args []*syntax.Word) bool {
 // inert reports whether a command, given these words, leaves its arguments
 // unrun: it is one of the readers below, with options it is known to take.
 func inert(base string, argv []*syntax.Word) bool {
+	if goLike(base) {
+		return goInert(base, argv[1:])
+	}
 	args := argv[1:]
 	switch base {
 	case "echo", "printf", "ls", "gofmt":
 		return true
 	case "command": // `command -v name` only looks the name up
-		return len(args) > 0 && (lit(args[0]) == "-v" || lit(args[0]) == "-V")
+		_, taken := skipOpts(args, nil)
+		return looksUp(taken)
+	case "which":
+		_, ok := optionsRead(args, whichSpec)
+		return ok
+	case "type":
+		_, ok := optionsRead(args, typeSpec)
+		return ok
+	case "file":
+		_, ok := optionsRead(args, fileSpec)
+		return ok
+	case "shasum", "sha1sum", "sha256sum", "sha512sum", "md5sum", "b2sum", "cksum":
+		_, ok := optionsRead(args, sumSpec)
+		return ok
+	case "diff":
+		_, ok := optionsRead(args, diffSpec)
+		return ok
+	case "cmp":
+		_, ok := optionsRead(args, cmpSpec)
+		return ok
 	case "grep", "egrep", "fgrep":
 		_, ok := optionsRead(args, grepSpec)
 		return ok
@@ -143,8 +188,6 @@ func inert(base string, argv []*syntax.Word) bool {
 		return ok && len(ops) >= 2 && allLiteral(ops) && filepath.Base(lit(ops[len(ops)-1])) == "gitpush"
 	case "git":
 		return gitInert(args)
-	case "go", "gotest":
-		return goInert(base, args)
 	}
 	return inertTools[base]
 }
@@ -152,7 +195,7 @@ func inert(base string, argv []*syntax.Word) bool {
 // gitSubs are the subcommands a statement naming gitpush may run, with no global
 // option in front: a global option (-c, -C, --git-dir, --exec-path, ...) may name
 // a program or a place the hook cannot follow.
-var gitSubs = toSet("log", "show", "grep", "commit", "diff", "status")
+var gitSubs = toSet("log", "show", "grep", "commit", "diff", "status", "ls-files", "blame", "ls-tree")
 
 // gitRuns are the options of a subcommand that name a program, as the long
 // names git accepts (abbreviated down to three characters, as git does).
@@ -181,16 +224,60 @@ func gitInert(args []*syntax.Word) bool {
 }
 
 // goSubs are the go subcommands that run no program named in an argument.
-var goSubs = toSet("test", "build", "vet", "install", "version", "doc", "list", "mod", "fmt")
+var goSubs = toSet("test", "build", "vet", "install", "version", "doc", "list", "env", "mod", "fmt")
 
-// goRuns are the go flags that run a program.
-var goRuns = toSet("exec", "toolexec", "vettool")
+// goRuns are the go flags that run a program, or hand one a program's name.
+var goRuns = toSet("exec", "toolexec", "vettool", "ldflags", "gcflags", "asmflags", "gccgoflags", "overlay")
+
+// goLike reports a command that is the go command or a wrapper of it: gotest,
+// gotip, and the versioned toolchains (go1.22.3, go1.23rc1).
+func goLike(base string) bool {
+	return base == "go" || base == "gotest" || base == "gotip" || goVersioned.MatchString(base)
+}
+
+var goVersioned = regexp.MustCompile(`^go[0-9]+(\.[0-9]+)*((rc|beta)[0-9]+)?$`)
+
+// goReadOnlySubs are the go subcommands that read and print, with the flags of
+// each that make them build or run something (cgo runs the C compiler, -export
+// builds, -toolexec and -exec run what they are given, -w and -u write the
+// configuration go reads on its next run).
+var goReadOnlySubs = map[string][]string{
+	"version": nil,
+	"doc":     nil,
+	"env":     {"w", "u"},
+	"list":    {"toolexec", "exec", "overlay", "export", "compiled", "vettool", "ldflags", "gcflags", "asmflags", "gccgoflags", "test"},
+}
+
+// goReadOnly reports a go command that runs no program: `go version`, `go env`
+// (no -w, -u), `go list` (no flag that builds) and `go doc`. gotest and the
+// toolchain wrappers have none: they run the tests.
+func goReadOnly(base string, args []*syntax.Word) bool {
+	if base != "go" || !allLiteral(args) {
+		return false
+	}
+	rest, _ := skipOpts(args, []string{"-C"})
+	if len(rest) == 0 {
+		return false
+	}
+	banned, ok := goReadOnlySubs[lit(rest[0])]
+	if !ok {
+		return false
+	}
+	for _, w := range rest[1:] {
+		t := strings.TrimPrefix(strings.TrimPrefix(lit(w), "-"), "-")
+		name, _, _ := strings.Cut(t, "=")
+		if lit(w) != t && slices.Contains(banned, name) {
+			return false
+		}
+	}
+	return true
+}
 
 func goInert(base string, args []*syntax.Word) bool {
 	if !allLiteral(args) {
 		return false
 	}
-	if base == "go" {
+	if base != "gotest" {
 		rest, _ := skipOpts(args, []string{"-C"})
 		if len(rest) == 0 || !goSubs[lit(rest[0])] {
 			return false

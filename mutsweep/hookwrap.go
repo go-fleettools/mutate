@@ -41,6 +41,34 @@ package main
 // nothing (agentsync, grep, echo, git log, a heredoc into cat…) is data and stays
 // allowed, and so does a comment, which the parser drops.
 //
+// # WHAT IT JUDGES (round 5: the default is judgement, not allow)
+//
+// Looking for the NAME in the text is a filter that a spelling defeats
+// (`g\itpush`, `${p}ush`, a script written to a file), so the places where the
+// hook cannot tell what runs do not look for it: the command line is JUDGED AS A
+// PUSH, which is the removal judgment a visible `gitpush` gets, run on the
+// directory the command starts in (a repository with nothing unjudged passes it;
+// a directory that is no work tree, or a repository with no origin to compare
+// with, has nothing to judge and passes). Judged are:
+//
+//   - every fail-closed path: a text too long or too deep, one that does not
+//     parse, the deadline, a failure of the reader, a command word, a wrapper
+//     option or a command line it cannot read;
+//   - a command line that WRITES a file (a redirect to anything but /dev/null or
+//     a descriptor, tee, dd, cp, mv, install, ln, an inert reader's --output) AND
+//     holds a statement that is not inert: what was written may be what the next
+//     statement runs. A write into a shell startup file, .git/hooks, .git/config
+//     or a git config is judged even on its own;
+//   - `go`, `gotest` and the go toolchain wrappers, except `go version`, `go env`
+//     (no -w, -u), `go list` (no -toolexec, -exec, -overlay, -export, -compiled…)
+//     and `go doc`, and only when no environment assignment, GOFLAGS or GOENV is
+//     present: the go command runs the programs its flags and variables name
+//     (CC, -toolexec, -ldflags=-extld=…, a GOENV file).
+//
+// ⚠ STATED LIMIT: a script written by ONE tool call and run by a LATER one cannot
+// be seen by a hook that reads one command line: nothing here connects the two.
+// The enforcing point for it is a pre-push mode of the gate (a separate change).
+//
 // ⚠ A TOKEN is `gitpush` not glued to a name character ([A-Za-z0-9_.-]), compared
 // without regard to case (a case-insensitive file system runs `GITPUSH`), so
 // `gitpush.md`, `gitpush-notes` and `TestGitpush` are not one.
@@ -55,7 +83,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +125,7 @@ type state struct {
 	moved    string   // a git command earlier in the line that moves HEAD
 	skip     bool     // MUTSWEEP_SKIP=1 was set for the shell that runs this text
 	noCD     bool     // a function named like a directory command was defined: no cd can be followed
+	goEnv    bool     // GOFLAGS, GOENV, CC… was set for what follows: `go` may run what it names
 }
 
 // fork is a copy that cannot write into the original's slice.
@@ -112,6 +143,7 @@ func (c *state) join(f state) {
 	}
 	c.exported = f.exported
 	c.noCD = c.noCD || f.noCD
+	c.goEnv = c.goEnv || f.goEnv
 	c.absorbMoved(f)
 }
 
@@ -125,9 +157,26 @@ func (c *state) absorbMoved(f state) {
 // export records a word that sets a variable git (or the lookup of gitpush)
 // reads, when it is one.
 func (c *state) export(text string) {
+	c.mark("", text)
+}
+
+// mark records that a command (export, unset, read, a for loop) touches a
+// variable named by text (NAME or NAME=value): one git reads, or one the go
+// command reads.
+func (c *state) mark(verb, text string) {
 	if isEnvFlag(text) {
-		c.exported = append(c.exported, text)
+		c.exported = append(c.exported, strings.TrimPrefix(verb+" "+text, " "))
 	}
+	if goEnvName(text) {
+		c.goEnv = true
+	}
+}
+
+// goEnvName reports a variable the go command or its C compiler reads: GOFLAGS,
+// GOENV and every GO* and CGO_* with them, CC and CXX.
+func goEnvName(text string) bool {
+	name, _, _ := strings.Cut(text, "=")
+	return strings.HasPrefix(name, "GO") || strings.HasPrefix(name, "CGO_") || name == "CC" || name == "CXX"
 }
 
 // exportWord records an export whose name the hook cannot read: it may be any
@@ -135,6 +184,7 @@ func (c *state) export(text string) {
 func (c *state) exportWord(w *syntax.Word) {
 	if t, ok := wordText(w); !ok && !strings.Contains(t, "=") {
 		c.exported = append(c.exported, "an export it cannot read")
+		c.goEnv = true
 	}
 }
 
@@ -198,6 +248,19 @@ type scanResult struct {
 	unread   []string
 	deadline time.Time // the whole scan answers by then, or refuses
 	parsed   int       // bytes handed to the parser so far, evals included
+
+	// why is the first reason the whole command line is JUDGED AS A PUSH ("" when
+	// none): see the header. wrote and nonInert are the two halves of the second.
+	why      string
+	wrote    bool // a file is written
+	nonInert bool // a statement runs something that is not an inert reader
+}
+
+// judge makes the command line a push to be judged, for a reason.
+func (r *scanResult) judge(why string) {
+	if r.why == "" {
+		r.why = why
+	}
 }
 
 // scanTime bounds the whole scan, far under the 30 s the hook is given; a
@@ -208,16 +271,18 @@ const scanTime = 4 * time.Second
 // is parsed again, so nested evals multiply the text.
 const maxParsed = 3 << 19
 
-// scanCommand reads a Bash command line: the pushes it runs, and the reasons it
-// holds a push it cannot read. It never panics: a failure of the reader
-// refuses a command that names gitpush.
+// scanCommand reads a Bash command line: the pushes it runs (the command line
+// itself, judged where it starts, when it is one of the cases of the header),
+// and the reasons it holds a push it cannot read. It never panics: a failure of
+// the reader judges the command line as a push.
 func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	res := &scanResult{deadline: time.Now().Add(scanTime)}
 	defer func() {
 		if r := recover(); r != nil {
-			pushes, unread = nil, nil
-			if hasToken(command, "gitpush") {
-				unread = []string{fmt.Sprintf("the reader failed (%v) on a command that names gitpush: %s", r, clip(command))}
+			why := fmt.Sprintf("the reader failed (%v)", r)
+			pushes, unread = []push{{dir: cwd, synth: why}}, nil
+			if mentions(command) {
+				unread = []string{why + " on a command that names gitpush: " + clip(command)}
 			}
 		}
 	}()
@@ -226,6 +291,12 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	}
 	c := state{dir: cwd}
 	scanScript(res, command, &c, 0, false)
+	if res.wrote && res.nonInert {
+		res.judge("a command line that writes a file and runs something that is not an inert reader")
+	}
+	if res.why != "" {
+		res.pushes = append(res.pushes, push{dir: cwd, synth: res.why})
+	}
 	return res.pushes, res.unread
 }
 
@@ -280,28 +351,31 @@ var openers = toSet("if", "while", "until", "case", "for", "select", "time", "fu
 // text nobody could run as Bash. inherit is true for a string run by a script
 // that names gitpush: what it runs may be the name, passed as an argument.
 func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) {
-	mention := inherit || hasToken(src, "gitpush")
+	mention := inherit || mentions(src)
 	if len(src) > maxScript || tooDeep(src) {
-		if mention {
-			res.unread = append(res.unread, "a command too long or too deeply nested to read: "+clip(src))
-		}
+		res.fail(mention, "a command too long or too deeply nested to read: "+clip(src))
 		return
 	}
 	if res.parsed += len(src); res.parsed > maxParsed {
-		if mention {
-			res.unread = append(res.unread, "more text than the reader will parse in one command: "+clip(src))
-		}
+		res.fail(mention, "more text than the reader will parse in one command: "+clip(src))
 		return
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
 	if err != nil {
-		if mention {
-			res.unread = append(res.unread, "a command it cannot parse: "+clip(src))
-		}
+		res.fail(mention, "a command it cannot parse: "+clip(src))
 		return
 	}
 	s := &cmdReader{src: src, mention: mention, res: res, depth: depth}
 	s.stmts(f.Stmts, c)
+}
+
+// fail records a text the reader could not read: the command line is judged as
+// a push, and refused outright when the text names gitpush.
+func (r *scanResult) fail(mention bool, why string) {
+	r.judge(why)
+	if mention {
+		r.unread = append(r.unread, why)
+	}
 }
 
 // clip keeps the start of a text for a message.
@@ -321,8 +395,17 @@ func (s *cmdReader) text(n syntax.Node) string {
 
 // mentionNode reports whether a node names gitpush.
 func (s *cmdReader) mentionNode(n syntax.Node) bool {
-	return s.mention && hasToken(s.text(n), "gitpush")
+	return s.mention && mentions(s.text(n))
 }
+
+// mentions reports whether a text names gitpush, spelled plainly or with its
+// quoting and backslashes (`g\itpush`, `git”push`) left in: those only decide
+// whether a refusal is added, the push itself is read from the DECODED word.
+func mentions(s string) bool {
+	return hasToken(s, "gitpush") || hasToken(unquoted.Replace(s), "gitpush")
+}
+
+var unquoted = strings.NewReplacer(`\`, "", `'`, "", `"`, "")
 
 // unread records a reason the command holds a push the hook cannot read.
 func (s *cmdReader) unread(n syntax.Node, why string) {
@@ -354,12 +437,14 @@ func (s *cmdReader) scoped(list []*syntax.Stmt, c *state) {
 
 func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 	if s.depth >= maxDepth {
+		s.res.judge("nested too deeply to read")
 		if s.mention {
 			s.unread(st, "nested too deeply to read")
 		}
 		return
 	}
 	if !s.res.deadline.IsZero() && time.Now().After(s.res.deadline) {
+		s.res.judge("the scan ran out of time")
 		if s.mention {
 			s.unread(st, "the scan ran out of time")
 		}
@@ -372,6 +457,7 @@ func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 		if r.Hdoc != nil {
 			s.substs(r.Hdoc, c)
 		}
+		s.redirect(r)
 	}
 	if st.Cmd == nil { // `> file` alone
 		return
@@ -408,8 +494,8 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 		if wi, ok := x.Loop.(*syntax.WordIter); ok && slices.ContainsFunc(wi.Items, func(w *syntax.Word) bool { return s.stores(w) }) {
 			s.unread(wi, "a loop over words naming gitpush")
 		}
-		if wi, ok := x.Loop.(*syntax.WordIter); ok && isEnvFlag(wi.Name.Value) {
-			c.exported = append(c.exported, "for "+wi.Name.Value)
+		if wi, ok := x.Loop.(*syntax.WordIter); ok {
+			c.mark("for", wi.Name.Value)
 		}
 		s.branch(x.Do, c)
 	case *syntax.CaseClause:
@@ -462,13 +548,33 @@ func (s *cmdReader) binary(b *syntax.BinaryCmd, c *state) {
 		s.branch([]*syntax.Stmt{b.Y}, c)
 		return
 	}
-	if s.mention && !s.allInert(b.Y) {
-		s.unread(b.Y, "a pipe into something that is not a plain reader, in a script that names gitpush")
+	// The parser nests a pipeline to the LEFT (((a | b) | c) | d): n stages are n
+	// levels of tree. They are walked as a list, so that the depth bound, and the
+	// cost of looking at each stage once, do not grow with the length.
+	stages := []*syntax.Stmt{b.Y}
+	rest := b.X
+	for {
+		nb, ok := rest.Cmd.(*syntax.BinaryCmd)
+		if !ok || (nb.Op != syntax.Pipe && nb.Op != syntax.PipeAll) {
+			break
+		}
+		stages = append(stages, nb.Y)
+		rest = nb.X
 	}
-	s.scoped([]*syntax.Stmt{b.X}, c)
-	// zsh runs the LAST element of a pipeline in the current shell: a cd, an
-	// export or a commit there outlives the pipe.
-	s.branch([]*syntax.Stmt{b.Y}, c)
+	stages = append(stages, rest)
+	slices.Reverse(stages)
+	for i, st := range stages {
+		if i > 0 && s.mention && !s.allInert(st) {
+			s.unread(st, "a pipe into something that is not a plain reader, in a script that names gitpush")
+		}
+		if i < len(stages)-1 {
+			s.scoped([]*syntax.Stmt{st}, c)
+			continue
+		}
+		// zsh runs the LAST element of a pipeline in the current shell: a cd, an
+		// export or a commit there outlives the pipe.
+		s.branch([]*syntax.Stmt{st}, c)
+	}
 }
 
 // allInert reports whether every command under a node is a known reader: one
@@ -497,9 +603,9 @@ func (s *cmdReader) allInert(n syntax.Node) bool {
 func (s *cmdReader) stdinMentions(st *syntax.Stmt) bool {
 	for _, r := range st.Redirs {
 		switch {
-		case r.Hdoc != nil && hasToken(s.text(r.Hdoc), "gitpush"):
+		case r.Hdoc != nil && mentions(s.text(r.Hdoc)):
 			return true
-		case r.Op == syntax.WordHdoc && hasToken(s.text(r.Word), "gitpush"):
+		case r.Op == syntax.WordHdoc && mentions(s.text(r.Word)):
 			return true
 		}
 	}
@@ -587,18 +693,25 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	for _, l := range u.lines { // env -S "cmd args": a command line
 		s.run(l, &local, u)
 	}
-	if u.bad && s.mentionNode(st) {
-		s.unread(st, "a wrapper option it cannot read")
-		return
+	if u.bad {
+		s.res.judge("a wrapper option it cannot read")
+		if s.mentionNode(st) {
+			s.unread(st, "a wrapper option it cannot read")
+			return
+		}
 	}
 	if len(u.argv) == 0 {
-		if u.wrapped && len(u.lines) == 0 && s.mentionNode(st) {
-			s.unread(st, "a wrapper that leaves no command to read")
+		if u.wrapped && len(u.lines) == 0 {
+			s.res.judge("a wrapper that leaves no command to read")
+			if s.mentionNode(st) {
+				s.unread(st, "a wrapper that leaves no command to read")
+			}
 		}
 		return
 	}
 	name := operandOf(u.argv[0])
 	if !name.ok {
+		s.res.judge("a command word it cannot read")
 		if s.mention {
 			s.unread(st, "a command word it cannot read, in a script that names gitpush")
 		}
@@ -608,6 +721,10 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	if m, _ := filepath.Match(base, "gitpush"); m && base != "gitpush" { // a glob has a metacharacter
 		s.unread(st, "a glob that matches gitpush")
 		return
+	}
+	s.effects(st, base, u, c)
+	if base != "gitpush" && autoCD(c.dir, name.text) {
+		c.unknown = true // zsh AUTO_CD: a bare directory used as a command is `cd` into it
 	}
 	switch {
 	case base == "gitpush":
@@ -636,9 +753,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 			s.unread(st, "a variable read from text naming gitpush")
 		}
 		for _, w := range u.argv[1:] {
-			if t := lit(w); isEnvFlag(t) {
-				c.exported = append(c.exported, base+" "+t)
-			}
+			c.mark(base, lit(w))
 		}
 	case base == "set":
 		if s.stores(st) {
@@ -664,6 +779,109 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 }
 
+// autoCD reports a command word that zsh (AUTO_CD) may run as `cd`: an existing
+// directory, or a path it cannot resolve to a program (a "~" word, a path that
+// does not exist from here). A bare name that is no directory is a program,
+// a builtin or a function, and stays what it was.
+func autoCD(dir, word string) bool {
+	if strings.HasPrefix(word, "~") {
+		return true
+	}
+	path := word
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return strings.Contains(word, "/")
+	}
+	return fi.IsDir()
+}
+
+// effects notes what a command does to the world beyond its own text: it runs
+// a program (the go command included, which runs what its flags and variables
+// name), or it writes a file. See the header.
+func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state) {
+	switch {
+	case goLike(base):
+		if !goQuiet(base, u, c) {
+			s.res.judge("the go command, which runs the programs its flags and variables name: " + clip(s.text(st)))
+		}
+	case quietBuiltins[base]:
+	case !inert(base, u.argv):
+		s.res.nonInert = true
+	}
+	if writerCmds[base] || outputOption(base, u.argv) {
+		s.res.wrote = true
+		if protectedWrite(s.text(st)) {
+			s.res.judge("a write into a startup file, a git hook or a git config")
+		}
+	}
+}
+
+// goQuiet reports a go command that runs nothing: see goReadOnly. An
+// environment assignment, a GOFLAGS or a GOENV makes any go command run what
+// they name.
+func goQuiet(base string, u unwrapped, c *state) bool {
+	return !u.assigned && !c.goEnv && goReadOnly(base, u.argv[1:])
+}
+
+// redirect notes a file written by a redirection.
+func (s *cmdReader) redirect(r *syntax.Redirect) {
+	if !writesFile(r) {
+		return
+	}
+	s.res.wrote = true
+	if protectedWrite(s.text(r.Word)) {
+		s.res.judge("a write into a startup file, a git hook or a git config")
+	}
+}
+
+// writesFile reports a redirection that writes a file: not /dev/null, not a
+// descriptor (`2>&1`, `>&-`).
+func writesFile(r *syntax.Redirect) bool {
+	t := lit(r.Word)
+	switch r.Op {
+	case syntax.RdrOut, syntax.AppOut, syntax.RdrClob, syntax.AppClob, syntax.RdrInOut,
+		syntax.RdrAll, syntax.RdrAllClob, syntax.AppAll, syntax.AppAllClob:
+		return t != "/dev/null"
+	case syntax.DplOut:
+		return t != "-" && (t == "" || strings.Trim(t, "0123456789") != "")
+	}
+	return false
+}
+
+// protectedPath matches a file whose contents run later by themselves: a shell
+// startup file, a git hook, a git config.
+var protectedPath = regexp.MustCompile(`(?i)\.git/hooks|(^|[/ ~=])\.?git/config|(^|[/ ~=])\.(zshenv|zshrc|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login|bash_logout|profile|envrc|gitconfig)\b|(^|[/ ~=])etc/(profile|zshenv|zshrc|bashrc)\b`)
+
+// protectedWrite reports a text that names such a file, whatever its quoting.
+func protectedWrite(text string) bool {
+	return protectedPath.MatchString(unquoted.Replace(text))
+}
+
+// writerCmds write the file their operands name, whatever they are given: the
+// text they write may be what the next statement runs.
+var writerCmds = toSet("tee", "dd", "cp", "mv", "install", "ln")
+
+// outputOption reports an inert reader asked to write its output to a file:
+// `git log --output=f`, `ghget … --output f`.
+func outputOption(base string, argv []*syntax.Word) bool {
+	if base != "git" && !inertTools[base] {
+		return false
+	}
+	for _, w := range argv[1:] {
+		if t := lit(w); strings.HasPrefix(t, "--ou") || (base != "git" && t == "-o") {
+			return true
+		}
+	}
+	return false
+}
+
+// quietBuiltins run no program and write no file: they only change the shell.
+var quietBuiltins = toSet("cd", "pushd", "popd", "chdir", "export", "declare", "typeset", "local",
+	"readonly", "unset", "set", "read", "true", "false", ":", "test", "[", "exit", "return", "shift", "wait")
+
 // allexport reports a `set` argument that exports every variable.
 func allexport(w *syntax.Word) bool {
 	t := lit(w)
@@ -683,6 +901,7 @@ func lits(words []*syntax.Word) []string {
 // command that runs it sets for it.
 func (s *cmdReader) run(line operand, f *state, u unwrapped) {
 	if !line.ok {
+		s.res.judge("a command line it cannot read")
 		if s.mention && len(s.res.unread) < maxUnread {
 			s.res.unread = append(s.res.unread, "a command line it cannot read: "+clip(s.src))
 		}
@@ -751,6 +970,7 @@ func (s *cmdReader) eval(u unwrapped, f, c *state) {
 	s.run(operand{strings.Join(words, " "), true}, f, u)
 	c.dir, c.unknown = f.dir, f.unknown
 	c.absorbMoved(*f)
+	c.goEnv = c.goEnv || f.goEnv
 	c.exported = append(c.exported, f.exported[before:]...)
 }
 
@@ -775,17 +995,19 @@ func toSet(names ...string) map[string]bool {
 
 // unwrapped is a command with its wrappers removed.
 type unwrapped struct {
-	argv    []*syntax.Word // the real command and its arguments
-	wrapped bool           // a wrapper was removed
-	skip    bool           // MUTSWEEP_SKIP=1 was among the words removed
-	envs    []string       // the GIT_*, HOME=, XDG_CONFIG_HOME=, PATH= among them
-	dirs    []operand      // env -C DIR
-	lines   []operand      // env -S "command line"
-	bad     bool           // an option of a wrapper the hook could not read exactly
+	argv     []*syntax.Word // the real command and its arguments
+	wrapped  bool           // a wrapper was removed
+	skip     bool           // MUTSWEEP_SKIP=1 was among the words removed
+	envs     []string       // the GIT_*, HOME=, XDG_CONFIG_HOME=, PATH= among them
+	dirs     []operand      // env -C DIR
+	lines    []operand      // env -S "command line"
+	bad      bool           // an option of a wrapper the hook could not read exactly
+	assigned bool           // an environment assignment precedes the command (NAME=x, env NAME=x)
 }
 
 // add records an assignment word that precedes the command.
 func (u *unwrapped) add(text string, whole bool) {
+	u.assigned = true
 	if isEnvFlag(text) {
 		u.envs = append(u.envs, text)
 	}
@@ -857,7 +1079,7 @@ var wrappers = map[string]wrapperFunc{
 	},
 	"command": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
 		rest, taken := skipOpts(args, nil)
-		return rest, !hasWord(taken, "-v") && !hasWord(taken, "-V") // those look a name up and run nothing
+		return rest, !looksUp(taken) // -v, -V, -pv look a name up and run nothing
 	},
 	"env": func(u *unwrapped, args []*syntax.Word) ([]*syntax.Word, bool) {
 		rest := u.envOpts(args)

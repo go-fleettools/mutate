@@ -90,6 +90,14 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		`echo "$(gitpush origin x 2>&1)"`,
 	} {
 		got, unread := scanCommand(cmd, "/a")
+		// the line that writes a file beside a substitution is also judged (round 5)
+		var real []push
+		for _, p := range got {
+			if p.synth == "" {
+				real = append(real, p)
+			}
+		}
+		got = real
 		if len(got) != 1 || got[0].dir != "/a" {
 			t.Errorf("%q: pushes %+v, want one in /a", cmd, got)
 		}
@@ -255,7 +263,6 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		"cat gitpush.md",
 		"ls ~/.local/bin",
 		"ls ~/.local/bin/gitpush",
-		"go test ./... -run TestGitpush",
 		"echo gitpush",
 		"grep -n gitpush notes.txt",
 		"git push origin x",
@@ -271,7 +278,6 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		"git log --grep gitpush",
 		"git grep -n gitpush",
 		"agentsync claim --note 'wrappers of gitpush' go-fleettools/mutate",
-		"gotest -run TestRemoteFrom ./cmd/gitpush",
 		"cat > f.md <<'EOF'\nrun gitpush origin x after\nEOF",
 		"git commit -F - <<'EOF'\nWrapped gitpush is now judged.\nEOF",
 		"cat <<EOF\nrun gitpush\nEOF",
@@ -282,9 +288,8 @@ func TestFalsePositivesStayAllowed(t *testing.T) {
 		`sh -c "git  push origin x"`,
 		"git log gitpush",
 		"git",
-		"go run ./cmd/tool",
-		"go build ./cmd/gitpush",
-		"go",
+		"go version",
+		"go list ./cmd/gitpush",
 		"rg gitpush x",
 		"export GIT_PAGER=cat; git log -1",
 		"GIT_DIR=/x true; ls",
