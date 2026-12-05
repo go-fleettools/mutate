@@ -256,6 +256,34 @@ gate does not clear), and each unread guard is listed with the last lines of its
 output. A baseline run with such a status is reported as infrastructure, not as
 a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
 
+**Limits, stated.** The status must reach `mutate` unwrapped.
+
+- A wrapper that collapses statuses defeats the classification: `go run ./wrapper`
+  exits 1 when its child exits 75, and `go test` exits 1 when its test binary is
+  killed by SIGKILL or the OOM killer. `mutate` reads the go command's own
+  output for these two: behind `go run` it classifies the `exit status N` line
+  the go command prints for the child, and for `go test` it requires a `--- FAIL`
+  line, a `panic:` line or a failed-test `-json` event before status 1 is a
+  failed test (a `FAIL` line for the package is not evidence: a killed binary
+  prints one). Without it the mutant is UNREAD. Any other wrapper (a shell
+  script that exits 1 on any error, `make`) is not read and is trusted.
+- A test binary run directly exits **2** on a panic. That is UNREAD unless you
+  pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
+  126 and above (a runner's or a shell's statuses, never a test's).
+- On Windows, statuses above 255 (NTSTATUS codes) cannot be listed and are
+  UNREAD, and a killed process may exit 1.
+- `mutate`'s own statuses are read first: status 5 is UNREAD whatever the
+  command printed (the phrase "DID NOT COMPILE" in a suite's output does not turn
+  it into "not a mutant"), and a status `mutate` does not define is UNREAD.
+
+**Records.** A record now stores a schema `version` and the `caught` and `unread`
+lists its sweep used. The `-hook` gate refuses a record whose `caught` list holds
+a status in 64-78 or 126 and above, refuses a record with a newer schema than it
+reads, and refuses a verdict it does not know. Records written before this
+change have no version and are still accepted (a known transition: they may
+hold false greens from the old reading, and cannot be told apart); re-sweep a
+file to replace its record.
+
 #### When the machine fails, there is no verdict
 
 A full disk is not a mutant that does not compile. On 2026-11-27 a go-crdt/collab

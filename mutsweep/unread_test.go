@@ -273,7 +273,9 @@ func TestTheExitListFlags(t *testing.T) {
 	for _, bad := range [][]string{
 		{"-unread-exit", "x"},
 		{"-caught-exit", "300"},
-		{"-caught-exit", "1,72"}, // 72 is also in the default unread set
+		{"-caught-exit", "1,72"},                                // 72 is also in the default unread set
+		{"-caught-exit", "1,75", "-unread-exit", "64-74,76-78"}, // 75 is a runner's, not a test's
+		{"-caught-exit", "1,137"},                               // 128+SIGKILL
 	} {
 		var errOut bytes.Buffer
 		if _, _, code := parse(append(bad, "--", "true"), &errOut); code != 2 || errOut.Len() == 0 {

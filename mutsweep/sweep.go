@@ -133,6 +133,13 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	return code
 }
 
+// baselineUnread says whether the baseline command's status is one that is not a
+// test failure under the configured exit sets.
+func baselineUnread(cfg config, err error) bool {
+	caught, unread, _ := cfg.exitSets()
+	return exitset.Classify(exitCode(err), caught, unread) == exitset.Unread
+}
+
 // supportsEcho asks the mutate command whether it understands -echo, which
 // mutsweep passes on every mutant.
 //
@@ -140,11 +147,6 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 // "the mutant did not compile": every mutant of a sweep read as "not a mutant",
 // which does not fail the gate, so a sweep that RAN NOTHING exited 0. Asked first,
 // so that is refused before any time is spent.
-func baselineUnread(cfg config, err error) bool {
-	caught, unread, _ := cfg.exitSets()
-	return exitset.Classify(exitCode(err), caught, unread) == exitset.Unread
-}
-
 func supportsEcho(bin string) error {
 	out, err := exec.Command(bin, "-h").CombinedOutput()
 	if err != nil && exitCode(err) < 0 {
@@ -209,7 +211,7 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 		// infrastructure, not a red baseline.
 		fmt.Fprintf(stderr, "mutsweep: infrastructure, not a red suite: the command exited with a status that is not "+
 			"a test failure (%v) with nothing mutated, so no verdict below it could be read — "+
-			"fix the runner, or list the status in -caught-exit if it does mean a failed test\n%s\n",
+			"fix the runner (-caught-exit takes a status outside 64-78 and 126+, never one of those)\n%s\n",
 			err, lastOf(out))
 		return 0, exitUnread
 	case err != nil:
@@ -391,12 +393,15 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		// A mutate that does not know a flag mutsweep passes: nothing ran, and
 		// that is a statement about this machine, never about the code.
 		r.verdict, r.note = unrun, "mutate rejected a flag: "+trim(strings.TrimSpace(lastLine(string(out))), 70)
-	case strings.Contains(string(out), "DID NOT COMPILE"):
-		r.verdict, r.note, r.compileFail = noBuild, firstBuildError(string(out)), true
 	case exitCode(err) == mutateUnread:
 		// The command's status was not a test failure (a remote runner's host is
 		// down, a signal, an unknown code): no verdict, never a kill.
+		// ⛔ Tested BEFORE the "DID NOT COMPILE" text: on this path mutate echoes the
+		// command's last lines, and a suite whose output ends with that phrase must
+		// not turn mutate's own status 5 into "not a mutant".
 		r.verdict, r.note = unread, unreadNote(string(out))
+	case exitCode(err) == 2 && strings.Contains(string(out), "DID NOT COMPILE"):
+		r.verdict, r.note, r.compileFail = noBuild, firstBuildError(string(out)), true
 	case exitCode(err) == 1:
 		r.verdict, r.note = survived, took.Round(time.Second).String()
 	case exitCode(err) < 0:
@@ -405,8 +410,13 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		// read as a statement about the code, and it is a statement about this
 		// machine -- Windows CI said it first, with an empty note.
 		r.verdict, r.note = unrun, fmt.Sprintf("could not run %q: %v", cfg.mutate, err)
-	default:
+	case exitCode(err) == 2:
 		r.verdict, r.note = noBuild, trim(strings.TrimSpace(lastLine(string(out))), 70)
+	default:
+		// ⛔ A status mutate does not define (130 after SIGTERM, a runtime crash) is
+		// never "not a mutant": that verdict does not fail the gate.
+		r.verdict, r.note = unread, fmt.Sprintf("mutate exited with the undefined status %d: %s",
+			exitCode(err), trim(strings.TrimSpace(lastLine(string(out))), 60))
 	}
 	if restoreErr != nil && r.verdict != hung {
 		r.note += "; " + restoreErr.Error()
@@ -443,17 +453,19 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	if counts[unread] > 0 {
-		for _, r := range needed {
-			fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
+	// An unread sweep still prints the triage and the PANIC guidance below, and
+	// then answers 5: unread outranks every other status.
+	status := func(n int) int {
+		if counts[unread] > 0 {
+			return exitUnread
 		}
-		return exitUnread
+		return n
 	}
-	if counts[unrun] > 0 {
+	if counts[unrun] > 0 && counts[unread] == 0 {
 		return 1
 	}
 	if len(needed) == 0 {
-		return 0
+		return status(0)
 	}
 	sort.Slice(needed, func(i, j int) bool { return needed[i].verdict < needed[j].verdict })
 	fmt.Fprintln(stderr, "\nwhat nothing holds:")
@@ -481,7 +493,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "a fast path, or the same value by another line. Read each one before")
 	fmt.Fprintln(stderr, "writing a test, and read the END of the function -- most of them are held")
 	fmt.Fprintln(stderr, "by something further in.")
-	return 1
+	return status(1)
 }
 
 // unreadNote is mutate's UNREAD line (which names the status) and the last lines

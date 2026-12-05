@@ -121,6 +121,25 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return exitRestore
 	}
 
+	// ⛔ A NON-ZERO STATUS IS NOT YET "THE TEST FAILED". A remote runner exits
+	// 71-77 when its host is unreachable or overloaded, a killed command has no
+	// status at all, and read as failures they are kills: a false green sweep.
+	// Only a status the caller names as a test failure (default 1, go test's)
+	// counts; anything else is UNREAD, and says so with its own exit status.
+	// Read FIRST, before the output: the status is the authority, and text the
+	// command printed (a suite that mentions a compile error) must not outrank it.
+	unreadAnswer := func(why string) int {
+		fmt.Fprintf(stderr, "mutate: %s — UNREAD: the command %s, which is not a test failure (-caught-exit %s); "+
+			"this says nothing about the mutation\n", m.label(), why, *caughtList)
+		fmt.Fprint(stderr, indent(lastLines(string(out), 5)))
+		return exitUnread
+	}
+	if runErr != nil {
+		if why := unreadReason(cmd, runErr, out, caught, unread); why != "" {
+			return unreadAnswer(why)
+		}
+	}
+
 	// A mutant that does not COMPILE is not a failing test, it is no test
 	// at all — and in a grep for FAIL the two look the same. Told apart
 	// here, because a compile error means the mutation was the wrong
@@ -131,16 +150,11 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	// ⛔ A NON-ZERO STATUS IS NOT YET "THE TEST FAILED". A remote runner exits
-	// 71-77 when its host is unreachable or overloaded, a killed command has no
-	// status at all, and read as failures they are kills: a false green sweep.
-	// Only a status the caller names as a test failure (default 1, go test's)
-	// counts; anything else is UNREAD, and says so with its own exit status.
-	if runErr != nil && exitset.Classify(exitCode(runErr), caught, unread) == exitset.Unread {
-		fmt.Fprintf(stderr, "mutate: %s — UNREAD: the command %s, which is not a test failure (-caught-exit %s); "+
-			"this says nothing about the mutation\n", m.label(), describeExit(runErr), *caughtList)
-		fmt.Fprint(stderr, indent(lastLines(string(out), 5)))
-		return exitUnread
+	// ⛔ Status 1 from `go test` is a verdict only with a failed test or a panic
+	// to show for it: a test binary killed by SIGKILL exits 1 too.
+	if runErr != nil && noEvidence(cmd, out) {
+		return unreadAnswer(fmt.Sprintf("exited with status %d but its output shows no failed test and no panic "+
+			"(a killed test binary, a TestMain that exits)", exitCode(runErr)))
 	}
 
 	passed := runErr == nil
@@ -266,6 +280,36 @@ func exitCode(err error) int {
 		return ee.ExitCode() // -1 when a signal ended it
 	}
 	return -1 // it never started
+}
+
+// unreadReason returns why the command's failure is not a test failure, or ""
+// when it is one.
+//
+// ⛔ Status alone is not enough for the go command, which collapses statuses:
+// `go run` exits 1 for any non-zero child and states the child's own status in
+// `exit status N`, which is the one classified; `go test` exits 1 when its test
+// binary is killed by a signal, so status 1 needs a failed test or a panic in the
+// output before it is a verdict about the code.
+func unreadReason(cmd []string, runErr error, out []byte, caught, unread exitset.Set) string {
+	code := exitCode(runErr)
+	if exitset.Sub(cmd) == "run" && code == 1 {
+		if child, ok := exitset.ChildStatus(out); ok {
+			code = child
+		}
+	}
+	if exitset.Classify(code, caught, unread) == exitset.Unread {
+		if code != exitCode(runErr) {
+			return fmt.Sprintf("exited with status %d behind go run (go run itself exited %d)", code, exitCode(runErr))
+		}
+		return describeExit(runErr)
+	}
+	return ""
+}
+
+// noEvidence says that a `go test` failure shows neither a failed test nor a
+// panic, so its status 1 is not known to be a verdict about the code.
+func noEvidence(cmd []string, out []byte) bool {
+	return exitset.Sub(cmd) == "test" && !exitset.ShowsFailure(out)
 }
 
 func describeExit(err error) string {

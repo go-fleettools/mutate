@@ -52,6 +52,12 @@ func (c config) exitSets() (caught, unread exitset.Set, err error) {
 	if n := exitset.Overlap(caught, unread); n != 0 {
 		return nil, nil, fmt.Errorf("exit status %d is in both -caught-exit and -unread-exit", n)
 	}
+	for _, n := range sortedInts(caught) {
+		if exitset.Suspect(n) {
+			return nil, nil, fmt.Errorf("-caught-exit holds %d, a status runners use for infrastructure (64-78, 126 and above), "+
+				"so a failed host would be filed as a caught mutant; read it as UNREAD instead", n)
+		}
+	}
 	return caught, unread, nil
 }
 
@@ -140,13 +146,17 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 	fs.StringVar(&cfg.tags, "tags", "", "build tags for the triage of a survivor, as `go test -tags` takes them.\n"+
 		"Default: the -tags of the command when it is a go test. Give them when the\n"+
 		"command is a wrapper (go run ./internal/testboth) that passes a tag itself:\n"+
-		"a test behind a tag is invisible to a triage built without it")
+		"a test behind a tag is invisible to a triage built without it.\n"+
+		"Caveat: a wrapper that collapses the exit status defeats the unread/caught\n"+
+		"classification (mutate reads `go run`'s `exit status N` line, but any other\n"+
+		"wrapper that turns a runner's 75 into 1 reads as a failed test)")
 	fs.StringVar(&cfg.unreadExit, "unread-exit", exitset.DefaultUnread, "exit statuses of the command that say NOTHING about a mutant\n"+
 		"(a remote runner such as `offload test` exits 71-77 when its host is unreachable or\n"+
 		"overloaded). Such a mutant is UNREAD, never caught: the sweep exits 5 and files no\n"+
 		"record. LIST is `71-77,99`; the default covers sysexits 64-78")
 	fs.StringVar(&cfg.caughtExit, "caught-exit", exitset.DefaultCaught, "exit statuses that mean a test FAILED (go test: 1).\n"+
-		"Any other non-zero status is UNREAD. Give the status of a runner that is not go test")
+		"Any other non-zero status is UNREAD. Give the status of a runner that is not go test.\n"+
+		"64-78 and 126 and above are refused: runners and shells use them for infrastructure")
 	fs.StringVar(&cfg.mutate, "mutate-bin", "mutate", "the mutate command to drive")
 	fs.StringVar(&cfg.mode, "mutate", modeDelete, "what to do to each refusal: `delete` it (the default), or\n"+
 		"`boundary`: move each comparison in a refusal's condition, and in a for\n"+

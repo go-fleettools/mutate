@@ -745,16 +745,16 @@ func main() {
 	return bin
 }
 
-// sweep.go: a mutate that exits with a status nobody defined is "not a mutant",
-// with its last line as the note.
-func TestAnUnknownExitStatusIsNotAMutantAndSaysWhatItSaid(t *testing.T) {
+// sweep.go: a mutate that exits with a status nobody defined is UNREAD (there is
+// no verdict), with its last line in the note.
+func TestAnUnknownExitStatusIsUnreadAndSaysWhatItSaid(t *testing.T) {
 	bin := stubMutate(t)
 	t.Setenv("STUB_EXIT", "7") // 3 and 4 are mutate's "the machine failed" (environ.go)
 	t.Setenv("STUB_OUT", "something unexpected\n")
 	dir := t.TempDir()
 	write(t, dir, "x.go", oneGuard)
 	got := oneMutation(config{dir: dir, timeout: time.Minute, mutate: bin}, oneGuardOf(t, dir)[0], []string{"true"})
-	if got.verdict != noBuild || got.note != "something unexpected" {
+	if got.verdict != unread || !strings.Contains(got.note, "undefined status 7") || !strings.Contains(got.note, "something unexpected") {
 		t.Errorf("verdict %q, note %q", got.verdict, got.note)
 	}
 }
