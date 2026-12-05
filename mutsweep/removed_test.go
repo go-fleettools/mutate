@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -594,6 +595,22 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		want string
 	}{
 		{"the file list", removing, func(a []string) bool { return len(a) > 3 && a[0] == "diff" && a[3] == "--diff-filter=MD" },
+			"NOT JUDGED refusals removed: "},
+		{"the list of what the push touches", func(t *testing.T) string {
+			work := removing(t)
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addToLedger(rootOf(t, work), "other", []ledgerEntry{{"x.go", "F", "c", "b", fakeID, base}}); err != nil {
+				t.Fatal(err)
+			}
+			return work
+		}, func(a []string) bool {
+			// Only the touched-files call: the trailers' log would otherwise fail
+			// too and say the same words.
+			return a[0] == "log" && slices.Contains(a, "--name-only")
+		},
 			"NOT JUDGED refusals removed: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
 			"NOT JUDGED g.go: "},

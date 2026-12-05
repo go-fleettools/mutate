@@ -227,7 +227,7 @@ func TestWhichLedgerEntriesApply(t *testing.T) {
 		return ledgerEntry{File: file, Fn: "F", Cond: "c", Body: "b", Commit: commit, Base: b}
 	}
 	for br, es := range map[string][]ledgerEntry{
-		"other":   {e("history.go", head, base), e("unknown.go", "0123456789", base), e("foreign.go", sideHead, base), e("moved.go", head, "0123456789")},
+		"other":   {e("history.go", head, base), e("unknown.go", fakeID, base), e("foreign.go", sideHead, base), e("moved.go", head, fakeID)},
 		"feature": {e("mine.go", sideHead, base)}, // a rebased branch: its commits are gone, its name is not
 	} {
 		if err := addToLedger(root, br, es); err != nil {

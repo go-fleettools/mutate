@@ -402,7 +402,11 @@ func TestALedgerThatCannotBeReadIsARefusalOfItsOwn(t *testing.T) {
 func TestALedgerSeenAgainstAnotherBaseCountsForNothing(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newUnguarded})
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "with == nil", Base: "0123"}}); err != nil {
+	gitIn(t, work, "checkout", "-q", "-b", "side", "main")
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "side")
+	side := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	gitIn(t, work, "checkout", "-q", "feature")
+	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "with == nil", Commit: side, Base: side}}); err != nil {
 		t.Fatal(err)
 	}
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
