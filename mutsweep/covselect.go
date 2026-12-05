@@ -53,7 +53,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -92,18 +91,11 @@ type testCmd struct {
 // parseGoTest reads a command as a go test. The second result is why it
 // cannot be used, empty when it can.
 func parseGoTest(cmd []string) (testCmd, string) {
-	// The first two words, compared as a slice: no index, so a short command is
-	// refused by the comparison and never by a panic.
-	head := make([]string, 0, 2)
-	for i, w := range cmd[:min(len(cmd), 2)] {
-		if i == 0 {
-			w = strings.TrimSuffix(filepath.Base(w), ".exe")
-		}
-		head = append(head, w)
-	}
-	if !slices.Equal(head, []string{"go", "test"}) {
+	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
 		return testCmd{}, "the command is not `go test`"
 	}
+	// Past the refusal nothing indexes unchecked, so a refusal removed is an
+	// assertion that fails and not a crash.
 	g := testCmd{}
 	for _, w := range cmd[:min(len(cmd), 1)] {
 		g.bin = w
@@ -122,14 +114,11 @@ func parseGoTest(cmd []string) (testCmd, string) {
 		case valueFlags[name]:
 			g.flags = append(g.flags, a)
 			if !hasValue {
-				// args[i+1:] is never out of range, so a missing value is
-				// refused by the comparison and not by an index panic.
-				rest := args[i+1:]
-				if len(rest) == 0 {
+				if i+1 >= len(args) {
 					return testCmd{}, "the flag " + a + " has no value"
 				}
 				i++
-				g.flags = append(g.flags, rest[:min(len(rest), 1)]...)
+				g.flags = append(g.flags, args[min(i, len(args)-1)])
 			}
 		case name == "run":
 			return testCmd{}, "the command already selects tests with " + a
