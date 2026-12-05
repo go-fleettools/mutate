@@ -30,8 +30,10 @@ func TestADraftBodyOfAGuardHeadStillHoldsIsNotARemoval(t *testing.T) {
 	}
 	lit := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": strings.Replace(newGuarded, "return -1", "return -2", 1)})
 	sweepOf(t, lit, newGuarded)
-	if v := judged(t, lit); len(v.removed) != 1 {
-		t.Errorf("a literal body that cannot be seen to refuse held the draft: removed %q unread %q", removedOf(v), v.unread)
+	// Round 7 (zpkb): the base never held this guard and the head does, so it is an
+	// addition whatever its body; it was refused before (the stated cost of round 6).
+	if v := judged(t, lit); len(v.removed) != 0 {
+		t.Errorf("a guard the base never held and the head holds was judged on its body: removed %q unread %q", removedOf(v), v.unread)
 	}
 }
 
@@ -63,11 +65,23 @@ func TestADraftOfAFileThePushDoesNotTouchIsNotJudged(t *testing.T) {
 	}
 }
 
-// The bypass: a guard swept as a draft and then committed WITHOUT it, by the branch
-// that wrote the file, is refused.
-func TestADraftCommittedWithoutItsGuardIsStillRefused(t *testing.T) {
+// Round 7 (flipped from "StillRefused"): a guard swept as a draft and committed
+// WITHOUT it, by the branch that wrote the file, is in none of base, head or the
+// range: the push never held it, so it removes nothing.
+func TestADraftCommittedWithoutItsGuardIsNotARemoval(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newUnguarded})
 	sweepOf(t, work, newGuarded) // swept while the commit held no guard
+	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
+		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
+	}
+}
+
+// The bypass the rule still refuses: the guard is COMMITTED, swept, and a later
+// commit of the push removes it.
+func TestAGuardCommittedThenCommittedWithoutIsStillRefused(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
+	sweepOf(t, work, newGuarded)
+	commitNew(t, work, newUnguarded)
 	v := judged(t, work)
 	if got := removedOf(v); len(got) != 1 || got[0] != "n.go:New  if with == nil" {
 		t.Errorf("removed %q unread %q", got, v.unread)

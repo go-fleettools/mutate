@@ -719,6 +719,12 @@ func TestAGuardInAFileTheBuildLeavesOutIsJudged(t *testing.T) {
 
 func TestAnEmptyReceiverListIsAPlainFunction(t *testing.T) {
 	fd := &ast.FuncDecl{Name: ast.NewIdent("F"), Recv: &ast.FieldList{}}
+	// A mutant that indexes the empty list panics; say so as an assertion, not a crash.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("funcKey panicked on an empty receiver list: %v", r)
+		}
+	}()
 	if got := funcKey(fd); got != "F" {
 		t.Errorf("funcKey = %q", got)
 	}

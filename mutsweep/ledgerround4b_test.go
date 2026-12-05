@@ -96,6 +96,7 @@ func TestBareZeroReturnReadsEveryZeroSpelling(t *testing.T) {
 		"{ return error ( err ) ; }":              false,
 		"{ return & T { } ; }":                    false,
 		"{ return 1 ; }":                          false,
+		"{ return \"x\" ; }":                      false,
 		"{ return 1 2 ; }":                        false,
 		"{ return nil ; } junk":                   false,
 		"{ return nil ; return nil ; }":           false,

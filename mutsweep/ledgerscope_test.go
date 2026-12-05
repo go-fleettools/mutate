@@ -146,9 +146,9 @@ func TestAGuardTheBaseHoldsAndTheBranchRemovesIsRefusedByTheDiff(t *testing.T) {
 	}
 }
 
-// What the content rule does NOT fix: a sibling branch whose commits are gone
-// (deleted, gc'd) has entries that apply to every branch on the same base.
-func TestAPrunedSiblingsEntriesStillApplyAndTheContentRuleDoesNotClearThem(t *testing.T) {
+// Round 7 (flipped): a sibling branch whose commits are gone (deleted, gc'd) has
+// entries for a guard none of this push's commits held: not a removal.
+func TestAPrunedSiblingsEntryForAGuardThePushNeverHeldIsNotARemoval(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newUnguarded})
 	root := rootOf(t, work)
 	gitIn(t, work, "checkout", "-q", "-b", "sib")
@@ -166,8 +166,8 @@ func TestAPrunedSiblingsEntriesStillApplyAndTheContentRuleDoesNotClearThem(t *te
 	if r.known[sib] {
 		t.Skip("git kept the pruned commit")
 	}
-	if v := judged(t, work); len(v.removed) != 1 {
-		t.Errorf("the pruned sibling's entry was cleared: removed %q unread %q", removedOf(v), v.unread)
+	if v := judged(t, work); len(v.removed) != 0 {
+		t.Errorf("the pruned sibling's entry was judged: removed %q unread %q", removedOf(v), v.unread)
 	}
 }
 

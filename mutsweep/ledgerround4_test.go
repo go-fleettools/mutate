@@ -131,16 +131,12 @@ func TestLedgerRound4Refusals(t *testing.T) {
 			r3commit(t, w, "first check deleted")
 			return judged(t, w)
 		}},
-		{"r2 A3 the refusal made a success (return nil)", func(t *testing.T, w string) verdictOf {
-			r3put(t, w, "n.go", r3One)
-			r3sweep(t, w, "n.go", r3One, nil)
-			r3commit(t, w, "guarded")
-			r3put(t, w, "n.go", r3OneSuccess)
-			r3commit(t, w, "neutralised")
-			return judged(t, w)
-		}},
+		// Round 7: r2 A3, L2 and L3 (a guard the base never held, added by a commit of
+		// the push and rewritten by a later one to return success) are an addition the
+		// head still holds, so no removal: TestAnAddedGuardRewrittenToReturnSuccessInAnySpellingIsNotARemoval.
 		{"r2 B2 non-ASCII file name", func(t *testing.T, w string) verdictOf {
 			r3put(t, w, "é.go", r3One)
+			r3commit(t, w, "guarded")
 			r3sweep(t, w, "é.go", r3One, nil)
 			r3put(t, w, "é.go", r3OneNone)
 			r3commit(t, w, "unguarded")
@@ -148,8 +144,8 @@ func TestLedgerRound4Refusals(t *testing.T) {
 		}},
 		{"r2 B3 new file whose only commit is a merge commit", func(t *testing.T, w string) verdictOf {
 			r3put(t, w, "n.go", r3One)
+			r3commit(t, w, "guarded")
 			r3sweep(t, w, "n.go", r3One, nil)
-			gitIn(t, w, "stash", "-u", "-q")
 			gitIn(t, w, "checkout", "-q", "-b", "side", "feature")
 			r3put(t, w, "s.go", "package g\n\nfunc S() int { return 1 }\n")
 			r3commit(t, w, "side")
@@ -159,8 +155,9 @@ func TestLedgerRound4Refusals(t *testing.T) {
 			r3commit(t, w, "merge side")
 			return judged(t, w)
 		}},
-		{"r2 B4 working-tree mode, new file never committed", func(t *testing.T, w string) verdictOf {
+		{"r2 B4 working-tree mode, new file committed then staged without its guard", func(t *testing.T, w string) verdictOf {
 			r3put(t, w, "n.go", r3One)
+			r3commit(t, w, "guarded")
 			r3sweep(t, w, "n.go", r3One, nil)
 			r3put(t, w, "n.go", r3OneNone)
 			gitIn(t, w, "add", "-A")
@@ -214,25 +211,8 @@ func TestLedgerRound4Refusals(t *testing.T) {
 			r3commit(t, w, "first check deleted")
 			return judged(t, w)
 		}},
-		{"L2 body made `return nil`, then the file swept again", func(t *testing.T, w string) verdictOf {
-			r3put(t, w, "n.go", r3One)
-			r3sweep(t, w, "n.go", r3One, nil)
-			r3commit(t, w, "guarded")
-			r3put(t, w, "n.go", r3OneSuccess)
-			r3commit(t, w, "neutralised")
-			r3sweep(t, w, "n.go", r3OneSuccess, nil)
-			return judged(t, w)
-		}},
 
 		// ---- round 3: the zero-value return rule ----
-		{"L3 body made `return error(nil)`", func(t *testing.T, w string) verdictOf {
-			r3put(t, w, "n.go", r3One)
-			r3sweep(t, w, "n.go", r3One, nil)
-			r3commit(t, w, "guarded")
-			r3put(t, w, "n.go", r3OneCast)
-			r3commit(t, w, "neutralised")
-			return judged(t, w)
-		}},
 		{"L3b body made a println, no return", func(t *testing.T, w string) verdictOf {
 			r3put(t, w, "n.go", r3One)
 			r3sweep(t, w, "n.go", r3One, nil)

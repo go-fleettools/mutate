@@ -52,9 +52,10 @@ func TestAGuardSweptUnderOneNameAndDeletedIsRefusedWhateverRouteRenamesTheBranch
 	}
 }
 
-// M2: another branch's entry for a guard the base holds, whose body is not the base's,
-// is one more guard the push must hold, whatever the pushed branch is called or is not.
-func TestAnotherBranchsEntryIsRefusedWhateverThePushedBranchIsCalled(t *testing.T) {
+// M2 (round 7: flipped from "IsRefused"): another branch's entry for a guard the base
+// holds, whose body is not the base's, in a file the push does not touch, removes
+// nothing, whatever the pushed branch is called or is not.
+func TestAnotherBranchsEntryIsNotARemovalWhateverThePushedBranchIsCalled(t *testing.T) {
 	for name, move := range map[string]func(t *testing.T, w string){
 		"unchanged":      func(*testing.T, string) {},
 		"renamed to its": func(t *testing.T, w string) { gitIn(t, w, "branch", "-m", "other") },
@@ -79,16 +80,17 @@ func TestAnotherBranchsEntryIsRefusedWhateverThePushedBranchIsCalled(t *testing.
 				t.Fatal(err)
 			}
 			move(t, w)
-			if v := judged(t, w); !r6Refused(v) {
-				t.Errorf("PASSES: an entry of another branch name was absorbed (refused %v)", v.refused)
+			if v := judged(t, w); r6Refused(v) {
+				t.Errorf("an entry of another branch name that nothing of the push held was refused (refused %v)", v.refused)
 			}
 		})
 	}
 }
 
-// A swept guard whose body is rewritten to something that returns success, by any
-// spelling a bare name allows, is a refusal removed: refusesBody is strict.
-func TestASweptGuardRewrittenToReturnSuccessInAnySpellingIsRefused(t *testing.T) {
+// Round 7 (zpkb): a guard the base never held, added by a commit of the push and
+// rewritten by a later one to return success (any spelling), is still held by the
+// head: an addition, not a refusal removed. It was refused in round 6.
+func TestAnAddedGuardRewrittenToReturnSuccessInAnySpellingIsNotARemoval(t *testing.T) {
 	const head = "package g\n\nimport \"errors\"\n\nvar none error\n\nvar _ = errors.New\n\n"
 	for name, src := range map[string]string{
 		"return e (var e error earlier)": head + "func One(with *int) error {\n\tvar e error\n\tif with == nil {\n\t\treturn e\n\t}\n\treturn nil\n}\n",
@@ -104,8 +106,8 @@ func TestASweptGuardRewrittenToReturnSuccessInAnySpellingIsRefused(t *testing.T)
 			r3commit(t, w, "guarded")
 			r3put(t, w, "n.go", src)
 			r3commit(t, w, "rewritten")
-			if v := judged(t, w); !r6Refused(v) {
-				t.Errorf("PASSES: the swept guard returns success and nothing refuses (refused %v)", v.refused)
+			if v := judged(t, w); r6Refused(v) {
+				t.Errorf("an added guard the head still holds was refused (refused %v)", v.refused)
 			}
 		})
 	}

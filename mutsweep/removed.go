@@ -84,6 +84,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -954,7 +955,7 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 	// What a callee ADDED is read against the real base, before the ledger.
 	fresh := freshConds(old.funcs, cur.funcs)
 	// What this branch's sweeps asked about counts as the base's: see ledger.go.
-	overlay(old.funcs, f, swept)
+	overlay(old.funcs, f, seenInRange(was.root, was.ref, now.ref, f, swept))
 	if isGenerated(oldSrc) && isGenerated(cur.src[f]) {
 		return nil, false, nil // regenerated, not edited: the generator is what holds it
 	}
@@ -1081,6 +1082,98 @@ func movedTo(root, head, f string, touched []string, entries []ledgerEntry, pkgs
 	return false
 }
 
+// maxRangeCommits bounds the commits seenInRange reads; past it every entry stays.
+const maxRangeCommits = 300
+
+// seenInRange keeps of the entries of file f those a push can remove. The base's
+// guards are judged on the base itself, so an entry stands for a guard BEYOND the
+// ones the base holds: it is kept only when some commit of base..head held more
+// guards of that function and condition than the base does AND the head holds fewer
+// than that commit did (committed in the push, dropped by a later commit of it). A
+// guard no commit of the push ever held is a draft swept and reverted before any
+// commit; one the head still holds is an addition, whatever body an earlier commit
+// gave it: the push neither adds nor removes the first, and removes none of the second.
+// While a key may lose a guard, EVERY entry of it is kept, not as many as may be lost:
+// which entry stands for the dropped guard is the body comparison's to say, and keeping
+// all of them sends more entries to it, so none is excused by a count (round 7).
+// The condition alone counts, not the body: a commit that held the guard with
+// another body held it, and the removal is judged on the body after. Any doubt (git
+// failing, a file that does not parse, too many commits) keeps every entry.
+func seenInRange(root, base, head, f string, extra []ledgerEntry) []ledgerEntry {
+	if len(extra) == 0 {
+		return extra
+	}
+	headRev, to := head, head // headRev "" is the working tree, which the range ends at HEAD
+	if to == "" {
+		to = "HEAD"
+	}
+	out, err := gitOut(root, "rev-list", "--max-count="+strconv.Itoa(maxRangeCommits+1), base+".."+to)
+	if err != nil {
+		return extra
+	}
+	commits := strings.Fields(string(out))
+	if len(commits) > maxRangeCommits {
+		return extra
+	}
+	counts := func(rev string) (map[[2]string]int, error) {
+		var src []byte
+		var err error
+		if rev == "" { // the working tree
+			src, err = readSource(filepath.Join(root, filepath.FromSlash(f)))
+		} else {
+			src, err = gitOut(root, "show", rev+":"+f)
+		}
+		if err != nil {
+			return nil, nil // the file is absent from this revision
+		}
+		fns, err := funcsOf(".", f, src)
+		if err != nil {
+			return nil, err
+		}
+		n := map[[2]string]int{}
+		for fn, refs := range fns {
+			for _, r := range refs.refs {
+				n[[2]string{fn, r.cond}]++
+			}
+		}
+		return n, nil
+	}
+	held, err := counts(base)
+	if err != nil {
+		return extra
+	}
+	atHead, err := counts(headRev)
+	if err != nil {
+		return extra
+	}
+	peak := map[[2]string]int{} // the most guards of a key any commit of the range held
+	for _, c := range commits {
+		n, err := counts(c)
+		if err != nil {
+			return extra
+		}
+		for k, v := range n {
+			peak[k] = max(peak[k], v)
+		}
+	}
+	// What a push can remove of a key: the guards beyond the base's that a commit
+	// held (peak - base) and the head no longer holds (peak - head), whichever is
+	// fewer. A guard the base never held and the head still holds is an addition,
+	// whatever body an earlier commit gave it.
+	beyond := map[[2]string]int{}
+	for k, v := range peak {
+		beyond[k] = max(0, min(v-held[k], v-atHead[k]))
+	}
+	var res []ledgerEntry
+	for _, e := range extra {
+		k := [2]string{e.Fn, e.Cond}
+		if beyond[k] > 0 { // which of several entries stands for the dropped guard is the body's to say
+			res = append(res, e)
+		}
+	}
+	return res
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -1106,14 +1199,10 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		if slices.Contains(files, f) {
 			continue
 		}
-		// ⛔ An entry for a file the base holds is judged whether or not the push
-		// touches the file: a guard committed, swept and then reset away leaves no
-		// commit naming the file, yet the force-push removes a guard that was seen.
-		// No branch name decides it (a name is the pusher's to choose).
-		if _, err := gitOut(v.root, "cat-file", "-e", base+":"+f); err == nil {
-			files = append(files, f)
-			continue
-		}
+		// A file the push does not touch loses nothing: a guard the base holds is
+		// still there, and one the base lacks that some commit of the push held would
+		// be removed by a commit naming the file (seenInRange). Content decides, never
+		// a branch name.
 		if !asked {
 			asked = true
 			if touched, err = touchedFiles(v.root, base, worktree); err != nil {

@@ -74,23 +74,9 @@ func TestLedgerRound5Refusals(t *testing.T) {
 			r3commit(t, w, "guard dropped")
 			return judged(t, w)
 		}},
-		{"a committed, swept guard reset away on its own branch, the file untouched", func(t *testing.T, w string) verdictOf {
-			r3put(t, w, "o.go", r3BaseDraft)
-			r3commit(t, w, "guard")
-			r3sweep(t, w, "o.go", r3BaseDraft, nil)
-			gitIn(t, w, "reset", "-q", "--hard", "HEAD~1")
-			r3put(t, w, "k.go", "package g\n\nfunc K() int { return 1 }\n")
-			r3commit(t, w, "something else")
-			return judged(t, w)
-		}},
-		{"a draft swept on a base file and reverted before any commit", func(t *testing.T, w string) verdictOf {
-			r3put(t, w, "o.go", r3BaseDraft)
-			r3sweep(t, w, "o.go", r3BaseDraft, nil)
-			r3put(t, w, "o.go", r3Base)
-			r3put(t, w, "k.go", "package g\n\nfunc K() int { return 1 }\n")
-			r3commit(t, w, "something else")
-			return judged(t, w)
-		}},
+		// Round 7: a swept guard reset away on its own branch, and a draft reverted
+		// before any commit, are in none of base, head or range: not removals (see
+		// ledgerround7_test.go).
 
 		// ---- names ----
 		{"a new file whose name starts with a space", func(t *testing.T, w string) verdictOf {
@@ -302,11 +288,12 @@ func TestALiveGuardWithTwoSpellingsOfOneValueIsRead(t *testing.T) {
 	}
 }
 
-// ⛔ Round 6: no provenance absorbs an entry. An entry filed under another branch name,
-// at an unknown commit or at the base itself, whose body differs from the base guard's
-// is one more guard the push must hold: the base guard (kept) is its own, the entry has
-// no HEAD guard of its own, so it is refused (a name is the pusher's to choose).
-func TestAnotherBranchsBodyEditOfABaseGuardIsRefusedWhateverItsProvenance(t *testing.T) {
+// Round 7 (flipped from "IsRefused"): an entry filed under another branch name, at an
+// unknown commit or at the base itself, whose body differs from the base guard's, in a
+// file the push does not touch: no commit of the push held a guard beyond the base's,
+// and the base's own is still there, so the push removes nothing. A name decides
+// nothing; the content does.
+func TestAnotherBranchsBodyEditOfABaseGuardInAnUntouchedFileIsNotARemoval(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"h.go": "package g\n\nfunc H() int { return 1 }\n"})
 	root := rootOf(t, work)
 	_, base, err := baseOf(work)
@@ -322,8 +309,8 @@ func TestAnotherBranchsBodyEditOfABaseGuardIsRefusedWhateverItsProvenance(t *tes
 		if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, "{ return 1 , nil ; } ;", commit, base}}); err != nil {
 			t.Fatal(err)
 		}
-		if v := judged(t, work); len(v.removed) == 0 {
-			t.Errorf("%s: an entry of another branch name was absorbed: removed %q unread %q", name, removedOf(v), v.unread)
+		if v := judged(t, work); len(v.removed) != 0 {
+			t.Errorf("%s: an entry nothing of the push held was judged: removed %q unread %q", name, removedOf(v), v.unread)
 		}
 	}
 }

@@ -154,9 +154,11 @@ func TestHoldsIsStructuralNotATextSearch(t *testing.T) {
 }
 
 func TestABodyMadeABareReturnOfZeroValuesIsNotTheSameGuard(t *testing.T) {
+	// Round 7: the base never held this guard and the head still holds its
+	// condition, so it is an addition and its body is not compared.
 	v := guardsRemoved(t, rdOne, rdOneSuccess)
-	if got := removedOf(v); len(got) != 1 {
-		t.Errorf("a refusal made a success passed: removed %q unread %q", got, v.unread)
+	if got := removedOf(v); len(got) != 0 || len(v.unread) != 0 {
+		t.Errorf("an added guard the head still holds was refused: removed %q unread %q", got, v.unread)
 	}
 	for body, want := range map[string]bool{
 		"{ return nil ; }":               true,
@@ -199,6 +201,7 @@ func TestAnEntryFiledTwiceIsOneGuardAndABaseGuardAnswersOneEntry(t *testing.T) {
 func TestADraftMovedToAnotherFileWithoutItsGuardIsRefused(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "n.go", rdOne)
+	commitAllFiles(t, work, "guarded")
 	sweepFile(t, work, "n.go", rdOne)
 	if err := os.Remove(filepath.Join(work, "n.go")); err != nil {
 		t.Fatal(err)
@@ -208,19 +211,26 @@ func TestADraftMovedToAnotherFileWithoutItsGuardIsRefused(t *testing.T) {
 	if got := removedOf(judged(t, work)); len(got) != 1 || got[0] != "n.go:One  if with == nil" {
 		t.Errorf("removed %q", got)
 	}
-	// A function the push does not define anywhere nearby stays unjudged.
-	putFile(t, work, "m.go", "package g\n\nfunc Other() int { return 1 }\n")
-	commitAllFiles(t, work, "another function")
-	if got := removedOf(judged(t, work)); len(got) != 0 {
+	// A draft no commit of the push held, whose function the push does not define
+	// anywhere, stays unjudged.
+	other := rdRepo(t)
+	putFile(t, other, "n.go", rdOne)
+	sweepFile(t, other, "n.go", rdOne)
+	if err := os.Remove(filepath.Join(other, "n.go")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, other, "m.go", "package g\n\nfunc Other() int { return 1 }\n")
+	commitAllFiles(t, other, "another function")
+	if got := removedOf(judged(t, other)); len(got) != 0 {
 		t.Errorf("an unrelated push was refused: %q", got)
 	}
 }
 
 // A draft guard added to a function of an existing file, swept on this branch, and
 // reverted before any commit leaves the file as the base has it and no commit names
-// it. It is judged all the same (round 5): the same shape is a guard committed,
-// pushed and reset away, and a draft's refusal needs an honest Refusal-Removed trailer.
-func TestADraftRevertedInAFileNoCommitNamesIsRefusedLikeAResetGuard(t *testing.T) {
+// it. Round 7 (flipped from "IsRefused"): the guard is in none of base, head or the
+// range, so the push never held it and removes nothing (the harden#8 shape).
+func TestADraftRevertedInAFileNoCommitNamesIsNotARemoval(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "o.go", rdBaseDraft)
 	sweepFile(t, work, "o.go", rdBaseDraft)
@@ -228,7 +238,7 @@ func TestADraftRevertedInAFileNoCommitNamesIsRefusedLikeAResetGuard(t *testing.T
 	putFile(t, work, "h.go", "package g\n\nfunc H() int { return 2 }\n")
 	commitAllFiles(t, work, "something else")
 	v := judged(t, work)
-	if got := removedOf(v); len(got) != 1 || got[0] != "o.go:O  if x < 0" || len(v.unread) != 0 || len(v.failed) != 0 {
+	if got := removedOf(v); len(got) != 0 || len(v.unread) != 0 || len(v.failed) != 0 {
 		t.Errorf("removed %q unread %q failed %q", got, v.unread, v.failed)
 	}
 }
@@ -236,6 +246,7 @@ func TestADraftRevertedInAFileNoCommitNamesIsRefusedLikeAResetGuard(t *testing.T
 func TestANonASCIIFileNameIsNamedByTheCommitsThatTouchedIt(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "é.go", rdOne)
+	commitAllFiles(t, work, "guarded")
 	sweepFile(t, work, "é.go", rdOne)
 	putFile(t, work, "é.go", rdOneNone)
 	commitAllFiles(t, work, "unguarded")
@@ -247,8 +258,8 @@ func TestANonASCIIFileNameIsNamedByTheCommitsThatTouchedIt(t *testing.T) {
 func TestAFileOnlyAMergeCommitChangedIsNamed(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "n.go", rdOne)
+	commitAllFiles(t, work, "guarded")
 	sweepFile(t, work, "n.go", rdOne)
-	gitIn(t, work, "stash", "-u", "-q")
 	gitIn(t, work, "checkout", "-q", "-b", "side", "feature")
 	putFile(t, work, "s.go", "package g\n\nfunc S() int { return 1 }\n")
 	commitAllFiles(t, work, "side")
@@ -266,6 +277,7 @@ func TestAFileOnlyAMergeCommitChangedIsNamed(t *testing.T) {
 func TestAStagedNewFileIsJudgedInWorkingTreeMode(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "n.go", rdOne)
+	commitAllFiles(t, work, "guarded")
 	sweepFile(t, work, "n.go", rdOne)
 	putFile(t, work, "n.go", rdOneNone)
 	gitIn(t, work, "add", "-A")
@@ -309,6 +321,7 @@ func TestAWorkingTreeDiffGitCannotAnswerIsSaidNotGuessed(t *testing.T) {
 func TestAPackageThatCannotBeReadWhereADraftMayHaveMovedIsJudgedAnyway(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "n.go", rdOne)
+	commitAllFiles(t, work, "guarded")
 	sweepFile(t, work, "n.go", rdOne)
 	if err := os.Remove(filepath.Join(work, "n.go")); err != nil {
 		t.Fatal(err)
@@ -392,7 +405,9 @@ func TestAGuardStrengthenedBetweenSweepsLeavesTwoEntries(t *testing.T) {
 	putFile(t, work, "n.go", rdOneStrong)
 	sweepFile(t, work, "n.go", rdOneStrong)
 	commitAllFiles(t, work, "strengthened")
-	if got := removedOf(judged(t, work)); len(got) != 1 {
-		t.Errorf("the strengthened guard is a second entry: removed %q, want one", got)
+	// Round 7: the base never held the guard and the head holds its strengthened form,
+	// so an addition, not a removal (it was a second refused entry before).
+	if got := removedOf(judged(t, work)); len(got) != 0 {
+		t.Errorf("an added guard the head holds in a stronger form was refused: removed %q", got)
 	}
 }
