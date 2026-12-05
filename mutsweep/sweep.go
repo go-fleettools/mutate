@@ -91,8 +91,8 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	// Which tests each refusal runs against. Nothing is mutated while it is
 	// collected, and a collection that cannot be complete is said, never hidden.
 	var sel *selection
-	if cfg.noCoverSelect {
-		fmt.Fprintln(stdout, "mutsweep: coverage selection is OFF (-no-cover-select): every mutant runs the full command")
+	if !cfg.coverSelect {
+		fmt.Fprintln(stdout, "mutsweep: coverage selection is OFF (-cover-select turns it on): every mutant runs the full command")
 	} else {
 		var why string
 		if sel, why = collectCoverage(cfg, cmd, guards, stdout); sel == nil {

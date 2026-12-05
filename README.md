@@ -80,8 +80,11 @@ files it was given. The cost is one run of the command per target — about fift
 seconds each here, plus whatever a `HUNG` one waits out — against a whole sweep's
 half hour.
 
-**Each mutant runs only the tests that execute its line.** When the command is a
-`go test` one, `mutsweep` first runs every top-level test alone, once, under
+**With `-cover-select`, each mutant runs only the tests that execute its line.**
+Off by default: a test whose coverage is not attributed to it (one that runs a
+built binary as a subprocess) would make a covered line read `NOT COVERED`. The
+default flips once an A/B sweep, same verdicts and wall time, is measured at a
+1-minute load of 8 or less. When the command is a `go test` one, `mutsweep` first runs every top-level test alone, once, under
 `-coverprofile`, and keeps which tests cover which line. A mutant is then run
 with `-failfast -run '^(A|B)$'` over just those tests. A line no test executes is
 never run: it is reported `NOT COVERED`, counted apart, listed among the lines
@@ -89,7 +92,7 @@ to read, and filed as `survived` in the record, because nothing holds it. Any
 step that cannot be completed — the command is not a `go test`, it already has
 `-run`, a test fails alone, a profile is unreadable, a file is in no profile —
 falls back to the full command for the lines concerned, or for the whole sweep,
-and says so on stderr. `-no-cover-select` turns the selection off. The report
+and says so on stderr. The report
 also prints the sweep's wall time, and the record keeps it with each mutant's
 time (`sweep_ms`, `mutants`), which older readers ignore.
 

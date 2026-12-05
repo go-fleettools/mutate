@@ -23,9 +23,9 @@ type config struct {
 	files   []string
 	only    []target
 	timeout time.Duration
-	// noCoverSelect keeps the old behaviour: every mutant runs the full command
-	// instead of the tests whose coverage holds its line (covselect.go).
-	noCoverSelect bool
+	// coverSelect runs each mutant against the tests whose coverage holds its
+	// line (covselect.go). Off by default: the whole command runs for every mutant.
+	coverSelect bool
 	// wall is the sweep's wall time, set once it is over, for the record.
 	wall   time.Duration
 	mutate string
@@ -118,10 +118,11 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"been written for them: one run of the command per target, rather than one per\n"+
 		"refusal in the package. A target matching no refusal is an error, because a\n"+
 		"sweep that quietly swept nothing reads as a clean one")
-	fs.BoolVar(&cfg.noCoverSelect, "no-cover-select", false, "run the WHOLE command for every mutant. By default, when the command is a\n"+
-		"plain go test, each test is run once alone under coverage and a mutant runs only the tests that\n"+
-		"execute its line, with -failfast; a line no test executes is reported NOT COVERED without running\n"+
-		"anything. A collection that cannot be complete says so and falls back to the full command.")
+	fs.BoolVar(&cfg.coverSelect, "cover-select", false, "when the command is a plain go test, run each test once alone under coverage\n"+
+		"and run a mutant against only the tests that execute its line, with -failfast; a line no\n"+
+		"test executes is reported NOT COVERED without running anything. A collection that cannot be\n"+
+		"complete says so and falls back to the full command. Off by default: a test whose coverage\n"+
+		"is not attributed to it (one that runs a built binary) would make a covered line read NOT COVERED")
 	fs.DurationVar(&cfg.timeout, "timeout", 5*time.Minute, "how long one mutant may run before it is called HUNG")
 	fs.IntVar(&cfg.minFreeMB, "min-free-mb", 1024, "stop, before each mutant, when the file system of the run directory or\n"+
 		"of the temporary directory has fewer than this many MiB free (0 turns it off).\n"+

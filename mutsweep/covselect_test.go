@@ -552,18 +552,18 @@ func TestSweepSaysWhenCoverageSelectionIsUnavailableOrOff(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	for _, tt := range []struct {
 		name   string
-		off    bool
+		on     bool
 		stream string
 		want   string
 	}{
-		{"unavailable", false, "err", "coverage selection UNAVAILABLE (the command is not `go test`): every mutant runs the full command"},
-		{"off", true, "out", "coverage selection is OFF (-no-cover-select)"},
+		{"unavailable", true, "err", "coverage selection UNAVAILABLE (the command is not `go test`): every mutant runs the full command"},
+		{"off", false, "out", "coverage selection is OFF (-cover-select turns it on)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
 			write(t, dir, "x.go", "package x\n\nfunc F(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n")
-			cfg := config{dir: dir, runIn: dir, timeout: time.Minute, mutate: buildMutate(t), noCoverSelect: tt.off}
+			cfg := config{dir: dir, runIn: dir, timeout: time.Minute, mutate: buildMutate(t), coverSelect: tt.on}
 			var out, errOut bytes.Buffer
 			sweep(cfg, oneGuardOf(t, dir), []string{"true"}, &out, &errOut)
 			got := out.String()
@@ -582,12 +582,16 @@ func TestSweepSaysWhenCoverageSelectionIsUnavailableOrOff(t *testing.T) {
 
 func TestTheFlagIsParsed(t *testing.T) {
 	var errOut bytes.Buffer
-	cfg, _, code := parse([]string{"-no-cover-select", "-dir", t.TempDir(), "--", "go", "test", "./..."}, &errOut)
+	cfg, _, code := parse([]string{"-cover-select", "-dir", t.TempDir(), "--", "go", "test", "./..."}, &errOut)
 	if code != 0 && code != -1 {
 		t.Logf("parse said %d: %s", code, errOut.String())
 	}
-	if !cfg.noCoverSelect {
+	if !cfg.coverSelect {
 		t.Errorf("the flag was not read: %+v", cfg)
+	}
+	cfg, _, _ = parse([]string{"-dir", t.TempDir(), "--", "go", "test", "./..."}, &bytes.Buffer{})
+	if cfg.coverSelect {
+		t.Errorf("selection is on without the flag: %+v", cfg)
 	}
 }
 
@@ -647,7 +651,7 @@ func TestExternal(t *testing.T) {
 	}
 }
 `)
-	cfg := config{dir: dir, runIn: dir, timeout: 3 * time.Minute, mutate: buildMutate(t)}
+	cfg := config{dir: dir, runIn: dir, timeout: 3 * time.Minute, mutate: buildMutate(t), coverSelect: true}
 	gs, _, err := collect(cfg)
 	if err != nil || len(gs) != 2 {
 		t.Fatalf("guards %v, err %v", gs, err)

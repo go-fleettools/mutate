@@ -42,7 +42,7 @@ package main
 // What the coverage cannot see, said rather than implied: a test that kills a
 // mutant without executing the line (it reads the source text, it runs the
 // built binary as a subprocess, it depends on state a test run before it left
-// in the process). -no-cover-select keeps the old behaviour.
+// in the process). -cover-select turns it on; it is off by default.
 
 import (
 	"context"
