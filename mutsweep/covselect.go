@@ -317,7 +317,9 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 	}
 	var mods []module
 	dec := json.NewDecoder(strings.NewReader(string(out)))
-	for dec.More() {
+	// Each object takes at least two bytes, so the count bounds the loop even if
+	// a decode error were ever not returned: a syntax error leaves More true.
+	for n := 0; dec.More() && n <= len(out); n++ {
 		var m module
 		if err := dec.Decode(&m); err != nil {
 			return nil, "`go list -m` printed what is not JSON: " + err.Error()

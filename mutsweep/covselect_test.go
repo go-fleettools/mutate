@@ -51,6 +51,56 @@ func TestParseGoTest(t *testing.T) {
 	}
 }
 
+func TestGuardsHoldWithoutPanicking(t *testing.T) {
+	for _, cmd := range [][]string{nil, {}, {"go"}, {"/usr/bin/go.exe"}} {
+		noPanic(t, "parseGoTest", func() {
+			if _, why := parseGoTest(cmd); !strings.Contains(why, "not `go test`") {
+				t.Errorf("%q: why %q", cmd, why)
+			}
+		})
+	}
+	// A value flag as the last word: the same refusal for every spelling.
+	for _, cmd := range [][]string{{"go", "test", "-count"}, {"go", "test", "./...", "-timeout"}} {
+		noPanic(t, "parseGoTest", func() {
+			if _, why := parseGoTest(cmd); !strings.Contains(why, "has no value") {
+				t.Errorf("%q: why %q", cmd, why)
+			}
+		})
+	}
+	// With its value it is accepted.
+	if g, why := parseGoTest([]string{"go", "test", "-count", "1"}); why != "" || len(g.flags) != 2 {
+		t.Errorf("flags %q why %q", g.flags, why)
+	}
+	cfg := config{dir: t.TempDir(), timeout: time.Second, mutate: filepath.Join(t.TempDir(), "absent")}
+	noPanic(t, "mutant without a selection", func() {
+		r := mutant(cfg, nil, guard{dir: "d", file: "f.go", line: 1}, nil)
+		if r.verdict == uncovered || strings.Contains(r.note, "selected") {
+			t.Errorf("%+v", r)
+		}
+	})
+}
+
+func TestGarbageFromGoListIsRefusedNotLoopedOn(t *testing.T) {
+	f := &tool{mod: "{nonsense", list: "TestA\n"}
+	f.install(t)
+	done := make(chan string, 1)
+	go func() {
+		sel, why := collectCoverage(config{dir: t.TempDir(), timeout: time.Minute}, []string{"go", "test", "."}, nil, &bytes.Buffer{})
+		if sel != nil {
+			why = "selection built"
+		}
+		done <- why
+	}()
+	select {
+	case why := <-done:
+		if !strings.Contains(why, "not JSON") {
+			t.Fatalf("why %q", why)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("collectCoverage does not return on garbage")
+	}
+}
+
 func TestArgvAndSelected(t *testing.T) {
 	g, why := parseGoTest([]string{"go", "test", "-json", "-count=1", "./..."})
 	if why != "" {
