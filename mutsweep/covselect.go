@@ -104,8 +104,11 @@ func parseGoTest(cmd []string) (testCmd, string) {
 	if !slices.Equal(head, []string{"go", "test"}) {
 		return testCmd{}, "the command is not `go test`"
 	}
-	g := testCmd{bin: cmd[0]}
-	args := cmd[2:]
+	g := testCmd{}
+	for _, w := range cmd[:min(len(cmd), 1)] {
+		g.bin = w
+	}
+	args := cmd[min(len(cmd), 2):]
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
