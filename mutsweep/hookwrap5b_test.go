@@ -219,6 +219,32 @@ func TestAutoCDMarksTheDirectoryUnknown(t *testing.T) {
 	}
 }
 
+// A scan asks the file system once per (directory, word): the answer is kept.
+func TestAutoCDIsAskedOncePerWord(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "d")
+	if err := os.Mkdir(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var r scanResult
+	if !r.autoCD(dir, "d") {
+		t.Fatal("an existing directory is AUTO_CD")
+	}
+	if err := os.Remove(d); err != nil {
+		t.Fatal(err)
+	}
+	if !r.autoCD(dir, "d") {
+		t.Error("the first answer is kept for the rest of the scan")
+	}
+	if r.autoCD(dir, "e") {
+		t.Error("another word is asked again, and is no directory")
+	}
+	var fresh scanResult
+	if fresh.autoCD(dir, "d") {
+		t.Error("a new scan asks again")
+	}
+}
+
 // Builtins that run nothing never make a line non-inert.
 func TestQuietBuiltinsDoNotJudgeAWrite(t *testing.T) {
 	checkJudged(t, false,
