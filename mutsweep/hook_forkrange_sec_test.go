@@ -40,9 +40,15 @@ func TestADestinationTheParserMisreadsIsJudgedAsTheOldRuleJudgedIt(t *testing.T)
 	// A URL in the remote's place has no tracking default branch to read the
 	// removals from: refused, never read against another remote's refs.
 	// Nor does a remote that fetches into another namespace (refs/other/odd/*).
-	for _, args := range []string{url + " feature", "odd feature"} {
-		if _, err := judge(work, args); err == nil {
-			t.Errorf("%s: judged against another remote's refs", args)
+	if _, err := judge(work, "odd feature"); err == nil {
+		t.Errorf("odd feature: judged against another remote's refs")
+	}
+	// A URL is refused, unless the platform's spelling of it (a Windows path)
+	// names origin itself: then it is origin's own refs that read it, and the
+	// verdict is the one origin gives.
+	if v, err := judge(work, url+" feature"); err == nil {
+		if got := refusedFiles(v); got != "g.go" {
+			t.Errorf("%s feature: judged %q against refs that are not origin's, want g.go", url, got)
 		}
 	}
 }
