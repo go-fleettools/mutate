@@ -286,6 +286,62 @@ func pushPositionals(args string) (pos []string, bad string) {
 	return pos, ""
 }
 
+// deletesOnly reports whether the gitpush arguments delete remote refs and send
+// nothing else, so that there is no commit to judge. Two exact spellings, read
+// the way safeFlags are (no abbreviation such as `--del`, no bundle such as
+// `-df`): `--delete`/`-d` with an explicit remote and at least one plain
+// refspec, or an explicit remote and EVERY refspec of the form `:dst` (empty
+// source). A line with any other option (`--all`, `--mirror`, `--tags`, `-C`, an
+// unknown flag), a word a shell may expand, or a remote that has a configured
+// push refspec or mirror is NOT one: it is judged as before.
+//
+// Deleting remote refs can only WIDEN a later push's range, never narrow it:
+// the range is "commits of HEAD that are on no remote ref" (forkrange.go), and
+// git removes the remote-tracking ref of a branch it deletes, so fewer commits
+// are held by a remote ref afterwards, hence more are judged.
+func deletesOnly(root, args string) bool {
+	f, bad := pushWords(args)
+	if bad != "" {
+		return false
+	}
+	del := false
+	var pos []string
+	for i := 0; i < len(f); i++ {
+		switch {
+		case f[i] == "--delete" || f[i] == "-d":
+			del = true
+		case f[i] == "-o" || f[i] == "--push-option":
+			i++ // the option's value
+		case strings.HasPrefix(f[i], "-"):
+			if !safeFlag(f[i]) {
+				return false
+			}
+		default:
+			pos = append(pos, f[i])
+		}
+	}
+	if len(pos) < 2 || strings.HasPrefix(pos[0], ":") {
+		return false
+	}
+	for _, spec := range pos[1:] {
+		if del && strings.Contains(spec, ":") || !del && (!strings.HasPrefix(spec, ":") || len(spec) == 1) {
+			return false
+		}
+	}
+	out, err := gitOut(root, "config", "--list", "-z")
+	if err != nil {
+		return false
+	}
+	for _, kv := range strings.Split(string(out), "\x00") {
+		k, _, _ := strings.Cut(kv, "\n")
+		k = strings.ToLower(k)
+		if strings.HasPrefix(k, "remote.") && (strings.HasSuffix(k, ".push") || strings.HasSuffix(k, ".mirror")) {
+			return false
+		}
+	}
+	return true
+}
+
 // destinations names the remote-tracking refs (without refs/remotes/) that a
 // push with these gitpush arguments would overwrite. When it cannot, it returns
 // no refs and the reason: judge then uses the old base and says why.

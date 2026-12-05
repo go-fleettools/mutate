@@ -332,6 +332,10 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	// refspec, a push URL, a vouching server, a deadline spent on the network) can
 	// move this base, because nothing below has run yet. A guard the commits delete
 	// is refused here or it is not a push of this gate.
+	if deletesOnly(root, strings.Join(args, " ")) {
+		v.notes = append(v.notes, "delete-only push: it sends no commit, so none is judged")
+		return v, nil
+	}
 	judgeRemoved(&v, wide, false)
 	base := wide
 	remote := destRemote(root, strings.Join(args, " "))
