@@ -22,13 +22,11 @@ func TestADestinationTheParserMisreadsIsJudgedAsTheOldRuleJudgedIt(t *testing.T)
 	gitIn(t, work, "fetch", "origin")
 	for _, args := range []string{
 		`origin "feature"`,
-		url + " feature",
 		"</dev/null origin feature",
 		"-C . origin feature",
 		`origin "$b"`,
 		"origin $(git branch --show-current)",
 		"origin heads/feature",
-		"odd feature",
 		"--repo origin feature",
 	} {
 		v, err := judge(work, args)
@@ -37,6 +35,14 @@ func TestADestinationTheParserMisreadsIsJudgedAsTheOldRuleJudgedIt(t *testing.T)
 		}
 		if got := refusedFiles(v); got != "g.go" {
 			t.Errorf("%s: judged %q, want g.go as v0.21.1 does", args, got)
+		}
+	}
+	// A URL in the remote's place has no tracking default branch to read the
+	// removals from: refused, never read against another remote's refs.
+	// Nor does a remote that fetches into another namespace (refs/other/odd/*).
+	for _, args := range []string{url + " feature", "odd feature"} {
+		if _, err := judge(work, args); err == nil {
+			t.Errorf("%s: judged against another remote's refs", args)
 		}
 	}
 }

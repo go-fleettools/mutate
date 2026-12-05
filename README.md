@@ -644,10 +644,18 @@ Only the refusals the push **changes** are asked about: the commits it adds, not
 how far HEAD is from the default branch. On a fork, commits that another
 configured network remote's server advertises (`git ls-remote`, once per remote
 per push, 8 s each, with your own credentials) are left out of that range, and
-the hook says which remote and tip vouched. A remote on this machine or its local
-network (loopback, private, link-local, a bare hostname) never vouches, and a
-refusal a commit **deletes** is always read against the default branch, whoever
-else holds the commit.
+the hook says which remote and tip vouched, or that there is no voucher, whenever
+the range is narrower than the default branch's. Only an `https://` address
+(after `insteadOf`) vouches, on a DNS name with two labels or more: an IP address
+in any spelling, a bare hostname, `.local`, `.lan`, `.internal`, `.home.arpa`,
+wildcard-DNS names such as `nip.io`, a port, userinfo, and every `ssh://`,
+`git://`, `http://`, `file://` or `user@host:path` address never vouch. A public
+fork you control can still narrow which **added** lines are judged; it never
+narrows which refusals a commit **deletes**: those are always read against the
+default branch of the remote the push goes to (`refs/remotes/<remote>/HEAD`,
+`main` or `master`, whatever the remote is called), whoever else holds the
+commit. With no such branch the push is refused. Naming the voucher probes at
+most 20 advertised tips.
 
 Editing a file changes its key, so a record cannot vouch for bytes it never
 saw — a comment included. The loop the report recommends clears it: write the
@@ -673,10 +681,12 @@ correct code. A gate that must always be waived teaches waiving.
 * it reads the command's text, not a shell: a push inside a quoted string or an
   `eval` is not seen.
 
-**When it cannot read** — a payload it cannot parse, a repository with no
-`origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
-the user through the hook's `systemMessage`. An allowance that is not announced
-would be the gate-that-does-nothing again.
+**When it cannot read** — a payload it cannot parse — it **allows, and says so**
+to the user through the hook's `systemMessage`. An allowance that is not announced
+would be the gate-that-does-nothing again. A repository with no `HEAD`, `main` or
+`master` under `refs/remotes/<the remote the push goes to>` (a branch with no
+merge base with it, a URL in the remote's place) is **refused**: nothing can say
+what the push deletes.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
 the files that went out unswept. A waiver is made in public or not at all.

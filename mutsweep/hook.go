@@ -322,64 +322,47 @@ func judgedFiles(list []byte) []string {
 // branch's own push ref is assumed.
 func judge(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	root, base, err := baseOf(dir)
+	root, err := repoRoot(dir)
 	v.root = root
-	dests, bad := destinations(root, strings.Join(args, " "))
-	noBase := err
 	if err != nil {
-		// No merge base with the default branch: a fast-forward of the branch's own
-		// remote ref is the base for COVERAGE (the commits the push adds).
-		ff := ""
-		if root != "" {
-			ff = fastForwardBase(root, dests, bad, strings.Join(args, " "))
-		}
-		if ff == "" {
-			return v, err
-		}
-		base = ff
-		v.notes = append(v.notes, "range in "+root+": no merge base with the default branch, judging the fast-forward of "+strings.Join(dests, ",")+" ("+ff[:min(10, len(ff))]+")")
+		return v, err
 	}
-	// base (the merge base with the remote's default branch) is the WIDE base.
-	// Only the mutation-coverage range narrows below it: a ref that holds the
-	// commits says they were fetched or pushed, not that the gate judged them, so
-	// a deleted refusal is read against the wide base on every path that has one.
-	// Only the no-merge-base path below takes its removals base from a voucher,
-	// for want of any other.
+	remote := destRemote(root, strings.Join(args, " "))
+	// The WIDE base: the merge base of HEAD with the default branch of the remote
+	// the push goes to, whatever that remote is called. It reads the deleted
+	// refusals and nothing else does: no voucher, no ref of the pusher's, no
+	// fast-forward base ever replaces it. With none the push is refused, as v0.21.3
+	// refused it.
+	base, err := baseOfRemote(root, remote)
+	if err != nil {
+		return v, err
+	}
+	dests, bad := destinations(root, strings.Join(args, " "))
 	wide := base
 	rg := pushRange(v.root, dests, bad)
 	// What ANOTHER server vouches for is never judged again, whatever the
 	// destination's default branch says (git-rev-list(1) `HEAD --not <tips>`): a
 	// branch stacked on one that carries upstream's commits is judged on the
-	// commits it adds. One ls-remote per other remote, once, for both uses below.
-	remote := destRemote(v.root, strings.Join(args, " "))
+	// commits it adds. It narrows the COVERAGE of added lines only. The output says
+	// who vouched, or that nobody did, on every path.
 	vouched := forkPoint(v.root, remote)
-	if noBase == nil && vouched.ok {
-		if vouched.base != wide {
+	// Said only when it CHANGES the verdict's scope (or a narrowing was tried and
+	// fell back): the hook runs before every push on the machine, and a line that
+	// says what the plain rule would have said is noise on all of them. Whenever
+	// a line is said it names the voucher, or says there is none.
+	switch {
+	case vouched.ok:
+		base = vouched.base
+		if base != wide {
 			v.notes = append(v.notes, "range in "+v.root+": "+vouched.why)
 		}
-		// The voucher narrows the COVERAGE range only; wide stays where it was, so a
-		// guard a commit deletes is read whoever else holds that commit.
-		base = vouched.base
-	} else if noBase != nil {
-		// The destination remote already holds whatever an earlier waived push, or a
-		// throwaway branch, sent: removals are read from a fork point that ONLY
-		// ANOTHER remote vouches for, never from the destination's refs. With none
-		// there is nothing to read them from, and the refusal stands.
-		fp := vouched
-		if !fp.ok {
-			return v, fmt.Errorf("no voucher for the fork point of this branch: no repository other than %q (by address, a server advertising it now) holds it, so what the push deletes cannot be read (%s; %v)", remote, fp.said, noBase)
-		}
-		wide = fp.base
-	} else if rg.ok {
+	case rg.ok:
 		base = rg.base
-		// Said only when it CHANGES the verdict's scope: the hook runs before
-		// every push on the machine, and a line that says what the old rule
-		// would have said is noise on all of them.
 		if base != wide {
-			v.notes = append(v.notes, "range in "+v.root+": "+rg.why)
+			v.notes = append(v.notes, "range in "+v.root+": "+rg.why+"; no voucher ("+vouched.said+")")
 		}
-	} else if rg.said != "" {
-		v.notes = append(v.notes, "range in "+v.root+": the old origin/* base is used, "+rg.said)
+	case rg.said != "":
+		v.notes = append(v.notes, "range in "+v.root+": the merge base with the default branch is used, "+rg.said+"; no voucher ("+vouched.said+")")
 	}
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
@@ -398,20 +381,44 @@ func judge(dir string, args ...string) (verdictOf, error) {
 	return v, nil
 }
 
-// baseOf is the repository's root and the merge base of HEAD with the remote's
-// default branch.
-func baseOf(dir string) (root, base string, err error) {
+// repoRoot is the top of the repository dir is in.
+func repoRoot(dir string) (string, error) {
 	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(top)), nil
+}
+
+// baseOfRemote is the merge base of HEAD with the default branch of the named
+// remote (its remote-tracking HEAD, else main, else master), whatever the remote
+// is called. It depends on nothing a pusher can vouch for: only on the remote the
+// push goes to.
+func baseOfRemote(root, remote string) (string, error) {
+	if isBranchName(root, remote) {
+		for _, name := range []string{"HEAD", "main", "master"} {
+			if out, err := gitOut(root, "merge-base", "HEAD", "refs/remotes/"+remote+"/"+name); err == nil {
+				return strings.TrimSpace(string(out)), nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no %[1]s/HEAD, %[1]s/main or %[1]s/master in %[2]s to compare HEAD with", remote, root)
+}
+
+// baseOf is the repository's root and the merge base of HEAD with the default
+// branch of the remote a bare push of the current branch goes to.
+func baseOf(dir string) (root, base string, err error) {
+	return baseOfArgs(dir, "")
+}
+
+// baseOfArgs is baseOf for the push described by args.
+func baseOfArgs(dir, args string) (root, base string, err error) {
+	root, err = repoRoot(dir)
 	if err != nil {
 		return "", "", err
 	}
-	root = strings.TrimSpace(string(top))
-	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
-		if out, err := gitOut(root, "merge-base", "HEAD", ref); err == nil {
-			return root, strings.TrimSpace(string(out)), nil
-		}
-	}
-	return root, "", fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", root)
+	base, err = baseOfRemote(root, destRemote(root, args))
+	return root, base, err
 }
 
 // judgeRemovals is the removal check alone, for a push that comes after a commit
@@ -419,9 +426,9 @@ func baseOf(dir string) (root, base string, err error) {
 // the working tree (what `git commit -a` would take). The trailers are the ones of
 // base..HEAD, so a trailer written by that same command's commit is not seen: the
 // remedy is to commit first and push as a command of its own.
-func judgeRemovals(dir string) (verdictOf, error) {
+func judgeRemovals(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{}
-	root, base, err := baseOf(dir)
+	root, base, err := baseOfArgs(dir, strings.Join(args, " "))
 	v.root = root
 	if err != nil {
 		return v, err
@@ -772,14 +779,15 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}
-	// ⛔ A push the gate cannot even find a base for (no origin ref, a remote not
-	// named origin) is judged by nothing: refused like any git failure.
+	// ⛔ A push the gate cannot even find a base for (no default branch of the
+	// remote the push goes to under refs/remotes) is judged by nothing: refused like
+	// any git failure.
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
 	for _, ps := range pushes {
 		if ps.moved != "" {
-			if v, err := judgeRemovals(ps.dir); err != nil {
+			if v, err := judgeRemovals(ps.dir, ps.args); err != nil {
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)

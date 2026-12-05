@@ -108,13 +108,32 @@ func TestAServerOnThisMachineNeverVouches(t *testing.T) {
 func TestWhichHostsMayVouch(t *testing.T) {
 	for url, want := range map[string]bool{
 		"https://github.com/o/r":               true,
-		"git@github.com:o/r.git":               true,
-		"ssh://git@git.example.org:2222/o/r":   true,
-		"https://user:pw@gitlab.example.org/o": true,
-		"https://8.8.8.8/o/r":                  true,
-		"git@[2001:db8::1]:o/r":                true,
-		"https://[2606:4700::1]:8443/o/r":      true,
+		"https://gitlab.example.org/o":         true,
 		"https://example.org./o/r":             true,
+		"https://git.company.dev/o/r.git":      true,
+		"git@github.com:o/r.git":               false,
+		"ssh://git@git.example.org:2222/o/r":   false,
+		"ssh://git@github.com/o/r":             false,
+		"git://github.com/o/r":                 false,
+		"http://github.com/o/r":                false,
+		"file:///srv/git/r":                    false,
+		"HTTPS://github.com/o/r":               false,
+		"https://user:pw@gitlab.example.org/o": false,
+		"https://github.com:8443/o/r":          false,
+		"https://github.com/o/r?x=1":           false,
+		"https://github.com/o/r#f":             false,
+		"https://git%68ub.com/o/r":             false,
+		"https://8.8.8.8/o/r":                  false,
+		"https://[2606:4700::1]:8443/o/r":      false,
+		"https://10.0.0.5.nip.io/o":            false,
+		"https://x.sslip.io/o":                 false,
+		"https://10-0-0-5.example.org/o":       false,
+		"https://git.corp.lan/o":               false,
+		"https://nas.local/o":                  false,
+		"https://nas.internal/o":               false,
+		"https://nas.home.arpa/o":              false,
+		"https://-a.example.org/o":             false,
+		"https://a..example.org/o":             false,
 		"https://127.0.0.1/o/r":                false,
 		"git://127.0.0.1:9418/o/r":             false,
 		"http://127.255.255.254/o":             false,
@@ -153,27 +172,13 @@ func TestWhichHostsMayVouch(t *testing.T) {
 		"/srv/git/repo.git":                    false,
 		"https://exa mple.org/o":               false,
 		"https://example.org\\@127.0.0.1/o":    false,
-		"https://example.org?x@127.0.0.1/o":    true,
-		"https://100.128.0.1/o":                true,
-		"https://172.32.0.1/o":                 true,
+		"https://example.org?x@127.0.0.1/o":    false,
+		"https://100.128.0.1/o":                false,
+		"https://172.32.0.1/o":                 false,
 		"https://example.0/o":                  false,
 	} {
 		if got := realPublicHost(url); got != want {
-			t.Errorf("realPublicHost(%q) = %v, want %v (host %q)", url, got, want, urlHost(url))
-		}
-	}
-}
-
-// An unclosed bracket has no host; a closed one yields the address inside it.
-func TestURLHostOfABracketedAddress(t *testing.T) {
-	for url, want := range map[string]string{
-		"https://[::1/o":              "",
-		"git@[2001:db8::1":            "",
-		"https://[2606:4700::1]:8443": "2606:4700::1",
-		"git@[2001:db8::1]:o/r":       "2001:db8::1",
-	} {
-		if got := urlHost(url); got != want {
-			t.Errorf("urlHost(%q) = %q, want %q", url, got, want)
+			t.Errorf("realPublicHost(%q) = %v, want %v", url, got, want)
 		}
 	}
 }

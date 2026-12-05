@@ -59,13 +59,14 @@ func TestTwoBlackHoledRemotesRefuseWithinTheDeadline(t *testing.T) {
 
 // The hook itself sets the deadline: a refusal (exit 2) well inside the budget.
 func TestTheHookRefusesWhenItsBudgetRunsOut(t *testing.T) {
-	work, _ := orphanDeleted(t)
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t) // a merge base exists: the remotes are asked, for the range
 	blackHoles(t, work)
 	old := hookBudget
 	hookBudget = 2 * time.Second
 	t.Cleanup(func() { hookBudget = old })
 	start := time.Now()
-	code, _, why := hookOn(t, work, "gitpush origin ob")
+	code, _, why := hookOn(t, work, "gitpush origin feature")
 	if d := time.Since(start); d > 8*time.Second {
 		t.Errorf("the hook took %v with a 2 s budget", d)
 	}

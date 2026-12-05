@@ -79,7 +79,7 @@ func TestCommitsHangingOffUnrelatedRemotePointsFallBackToTheOldBase(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "old origin/* base is used") || !strings.Contains(n, "unrelated points") {
+	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "merge base with the default branch is used") || !strings.Contains(n, "unrelated points") {
 		t.Errorf("the fallback is not said: %q", n)
 	}
 	if got := refusedFiles(v); got != "h.go" {
@@ -87,23 +87,14 @@ func TestCommitsHangingOffUnrelatedRemotePointsFallBackToTheOldBase(t *testing.T
 	}
 }
 
-// S2. A remote given as a URL cannot be named <remote>/<branch>: the old base,
-// said, not an exclusion that quietly drops out.
-func TestARemoteGivenAsAURLFallsBackToTheOldBaseAndSaysSo(t *testing.T) {
+// S2. A remote given as a URL cannot be named <remote>/<branch>: it has no
+// remote-tracking default branch, so there is no wide base and the push is
+// refused (no URL stands in for a name, and no other remote's refs do).
+func TestARemoteGivenAsAURLIsRefused(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
-	v, err := judge(work, "https://example.invalid/x.git", "feature:b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Round 8: origin is ANOTHER address than the URL, so its server vouches and
-	// the range is read from it; the verdict is the same, and nothing is said
-	// because the base did not move.
-	if n := strings.Join(v.notes, "\n"); n != "" {
-		t.Errorf("said something where the base did not move: %q", n)
-	}
-	if got := refusedFiles(v); got != "g.go" {
-		t.Errorf("judged %q, want g.go", got)
+	if _, err := judge(work, "https://example.invalid/x.git", "feature:b"); err == nil || !strings.Contains(err.Error(), "example.invalid") {
+		t.Errorf("err = %v, want the missing-base refusal naming the URL", err)
 	}
 }
 
@@ -117,7 +108,7 @@ func TestAHistoryPastTheBoundIsJudgedByTheOldBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "old origin/* base is used") || !strings.Contains(n, "1 or more commits") {
+	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "merge base with the default branch is used") || !strings.Contains(n, "1 or more commits") {
 		t.Errorf("the fallback is not said: %q", n)
 	}
 }
@@ -164,7 +155,7 @@ func Total(xs []int) (int, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "old origin/* base is used") {
+	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "merge base with the default branch is used") {
 		t.Errorf("not said: %q", n)
 	}
 	if got := strings.Join(removedOf(v), "|"); got != "g.go:Total  if len(xs) == 0" {

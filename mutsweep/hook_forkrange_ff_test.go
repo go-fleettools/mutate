@@ -41,17 +41,42 @@ func orphanPushed(t *testing.T) string {
 	return work
 }
 
-func TestABranchWithNoMergeBaseIsJudgedAsTheFastForwardOfItsOwnRef(t *testing.T) {
+// ffOf is what fastForwardBase says of a push line, the way judge would ask it.
+func ffOf(work, line string) string {
+	dests, bad := destinations(work, line)
+	return fastForwardBase(work, dests, bad, line)
+}
+
+// ⛔ A branch with no merge base with the default branch of the remote it is
+// pushed to has no WIDE base, and nothing else may stand in for one: not its own
+// remote-tracking ref, not a server that vouches. It is refused, as v0.21.3
+// refused it.
+func TestABranchWithNoMergeBaseIsRefusedWhoeverVouches(t *testing.T) {
 	work := orphanPushed(t)
-	v, err := judge(work, "origin", "ob")
-	if err != nil {
-		t.Fatal(err)
+	if fp := forkPoint(work, "origin"); !fp.ok {
+		t.Fatalf("control: upstream vouches for the tag commit: %+v", fp)
 	}
-	if got := refusedFiles(v); got != "h.go" {
-		t.Errorf("judged %q, want only h.go (g.go is already on origin/ob)", got)
+	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "origin/main") {
+		t.Errorf("err = %v, want the missing-base refusal naming origin/main", err)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "fast-forward of origin/ob") {
-		t.Errorf("the base is not said: %q", n)
+}
+
+// The wide base is read from the remote the push goes to, whatever it is called.
+func TestTheWideBaseIsTheDefaultBranchOfTheRemoteThePushGoesTo(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	gitIn(t, work, "remote", "rename", "origin", "fork")
+	if _, err := judge(work, "fork", "main"); err != nil {
+		t.Errorf("a remote called fork has refs/remotes/fork/main: %v", err)
+	}
+	_, err := judge(work, "elsewhere", "main")
+	if err == nil || !strings.Contains(err.Error(), "elsewhere/main") {
+		t.Errorf("a remote with no refs here: err = %v, want the refusal naming it", err)
+	}
+	// a ref the pusher forges under another name is no base for this push
+	gitIn(t, work, "update-ref", "refs/remotes/origin/main", "HEAD")
+	if _, err := judge(work, "elsewhere", "main"); err == nil {
+		t.Error("refs/remotes/origin/main served as the base of a push to elsewhere")
 	}
 }
 
@@ -77,29 +102,21 @@ func TestAWaivedNoBasePushDoesNotHideItsDeletionFromTheNextOne(t *testing.T) {
 	writeIn(t, work, "h.go", "package g\n\nfunc H() int { return 1 }\n")
 	gitIn(t, work, "add", ".")
 	gitIn(t, work, "commit", "-m", "on top")
-	v, err := judge(work, "origin", "ob")
-	if err != nil {
-		t.Fatal(err)
+	// Whatever holds the commit, a server that vouches included, the removals have
+	// no wide base: the refusal stands at every step.
+	refused := func(step string) {
+		t.Helper()
+		if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "origin/main") {
+			t.Errorf("%s: err = %v, want the missing-base refusal", step, err)
+		}
 	}
-	if got := strings.Join(removedOf(v), "|"); got != "g.go:Total  if len(xs) == 0" {
-		t.Errorf("removed = %q: the waived push hid the deletion", got)
-	}
-	// A throwaway branch of the DESTINATION remote holding the deletion does not
-	// vouch for it, whatever it holds.
+	refused("after the waived push")
 	gitIn(t, work, "push", "origin", "HEAD~1:refs/heads/throwaway")
-	if v, err := judge(work, "origin", "ob"); err != nil || len(removedOf(v)) != 1 {
-		t.Errorf("a throwaway of the destination hid the deletion: removed %v, err %v", removedOf(v), err)
-	}
-	// Without a fork point on ANOTHER remote there is nothing to read the removals
-	// from: the refusal stands, in one line that says so, and the destination's
-	// own refs are never the fallback.
+	refused("with a throwaway of the destination")
 	gitIn(t, work, "push", "upstream", "--delete", "upstreamtag")
 	gitIn(t, work, "fetch", "--prune", "upstream")
 	gitIn(t, work, "push", "origin", "HEAD~1:refs/heads/upstreamtag")
-	_, err = judge(work, "origin", "ob")
-	if err == nil || !strings.Contains(err.Error(), "origin/main") || !strings.Contains(err.Error(), `no voucher for the fork point`) {
-		t.Errorf("no fork point: err = %v, want the missing-base refusal naming the remote", err)
-	}
+	refused("with no other remote holding the fork point")
 }
 
 func TestOnlyTheDestinationsOwnRemoteIsNeverAForkPoint(t *testing.T) {
@@ -197,9 +214,8 @@ func TestOnlyKnownSpellingsOfAnOptionAreRead(t *testing.T) {
 		"origin --push-opt -o evil:ob", "origin ob --tags", "origin --tag", "origin --delete",
 		"origin -d", "origin --receive-pack=x", "origin --exec=x", "origin --force-with-leas",
 	} {
-		args := strings.Fields(line)
-		if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "origin/main") {
-			t.Errorf("%q: err = %v, want the missing-base refusal", line, err)
+		if got := ffOf(work, line); got != "" {
+			t.Errorf("%q: base %q, want none for a spelling that is not read", line, got)
 		}
 	}
 	for _, line := range []string{
@@ -207,8 +223,8 @@ func TestOnlyKnownSpellingsOfAnOptionAreRead(t *testing.T) {
 		"--no-verify --follow-tags --atomic origin ob", "-o evil:ob origin ob", "--push-option=x origin ob",
 		"--force-with-lease --force-if-includes origin ob",
 	} {
-		if _, err := judge(work, strings.Fields(line)...); err != nil {
-			t.Errorf("%q: %v, a known flag", line, err)
+		if got := ffOf(work, line); got == "" {
+			t.Errorf("%q: no base, a known flag", line)
 		}
 	}
 }
@@ -222,19 +238,19 @@ func TestAConfiguredPushRefspecIsNotAPushOfHead(t *testing.T) {
 	} {
 		work := orphanPushed(t)
 		gitIn(t, work, "config", set[0], set[1])
-		for _, args := range [][]string{{"origin"}, {}} {
-			if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "origin/main") {
-				t.Errorf("%v with %v: err = %v, want the missing-base refusal", args, set, err)
+		for _, line := range []string{"origin", ""} {
+			if got := ffOf(work, line); got != "" {
+				t.Errorf("%q with %v: base %q, want none", line, set, got)
 			}
 		}
-		if _, err := judge(work, "origin", "ob"); err != nil && set[0] != "remote.origin.mirror" {
-			t.Errorf("a refspec on the line wins over %v: %v", set, err)
+		if got := ffOf(work, "origin ob"); got == "" && set[0] != "remote.origin.mirror" {
+			t.Errorf("a refspec on the line wins over %v: no base", set)
 		}
 	}
 	work := orphanPushed(t)
 	gitIn(t, work, "config", "push.default", "simple")
-	if _, err := judge(work, "origin"); err != nil {
-		t.Errorf("push.default simple sends HEAD: %v", err)
+	if got := ffOf(work, "origin"); got == "" {
+		t.Error("push.default simple sends HEAD: no base")
 	}
 }
 
@@ -265,8 +281,8 @@ func orphanDeleted(t *testing.T) (work, tag string) {
 
 func noVoucher(t *testing.T, work string, args ...string) {
 	t.Helper()
-	if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "no voucher for the fork point") || !strings.Contains(err.Error(), "origin/main") {
-		t.Errorf("%v: err = %v, want the no-voucher refusal", args, err)
+	if fp := forkPoint(work, args[0]); fp.ok {
+		t.Errorf("%v: vouched: %+v", args, fp)
 	}
 }
 
@@ -297,16 +313,19 @@ func TestAForgedTrackingRefDoesNotVouch(t *testing.T) {
 	noVoucher(t, work, "origin", "ob")
 	// ...and a server that fails to answer is no voucher either
 	gitIn(t, work, "remote", "set-url", "upstream", filepath.Join(t.TempDir(), "gone.git"))
-	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "ls-remote upstream failed") {
-		t.Errorf("a dead server: err = %v", err)
+	if fp := forkPoint(work, "origin"); fp.ok || !strings.Contains(fp.said, "ls-remote upstream failed") {
+		t.Errorf("a dead server: %+v", fp)
 	}
-	// the server advertises the tag commit: it vouches, and the deletion is read
+	// the server advertises the tag commit: it vouches (for coverage; the removals
+	// still have no base and the push is refused)
 	gitIn(t, work, "remote", "set-url", "upstream", filepath.Join(t.TempDir(), "up2.git"))
 	gitIn(t, filepath.Dir(work), "init", "--bare", "-b", "main", strings.TrimSpace(gitIn(t, work, "remote", "get-url", "upstream")))
 	gitIn(t, work, "push", "upstream", tag+":refs/heads/tag")
-	v, err := judge(work, "origin", "ob")
-	if err != nil || len(removedOf(v)) != 1 {
-		t.Errorf("an advertised tag commit: removed %v, err %v", removedOf(v), err)
+	if fp := forkPoint(work, "origin"); !fp.ok || !strings.Contains(fp.why, "vouched by remote upstream") {
+		t.Errorf("an advertised tag commit: %+v", fp)
+	}
+	if _, err := judge(work, "origin", "ob"); err == nil {
+		t.Error("a voucher stood in for the wide base")
 	}
 }
 
@@ -362,8 +381,8 @@ func TestAnUnrelatedAdvertisedTipDoesNotVouch(t *testing.T) {
 	gitIn(t, work, "commit", "--allow-empty", "-m", "unrelated")
 	gitIn(t, work, "push", "upstream", "other")
 	gitIn(t, work, "checkout", "ob")
-	if _, err := judge(work, "origin", "ob"); err == nil || !strings.Contains(err.Error(), "no voucher for the fork point") || !strings.Contains(err.Error(), "no other remote advertises") {
-		t.Errorf("err = %v, want no voucher: no other remote advertises", err)
+	if fp := forkPoint(work, "origin"); fp.ok || !strings.Contains(fp.said, "no other remote advertises") {
+		t.Errorf("%+v, want no voucher: no other remote advertises", fp)
 	}
 }
 

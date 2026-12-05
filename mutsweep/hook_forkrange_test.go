@@ -88,12 +88,15 @@ func TestAForkPushIsJudgedOnlyOnTheCommitsItAdds(t *testing.T) {
 	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "2 commit(s)") {
 		t.Errorf("the range is not said: %q", n)
 	}
-	// The same push through a remote that is not called origin: no wide base can
-	// be found, and that stays REFUSED (v0.21.2): the range narrows a base, it
-	// never turns the absence of one into an allow.
+	// The same push through a remote that is not called origin: the wide base is
+	// read from THAT remote's default branch, so it is judged, not refused.
 	gitIn(t, work, "remote", "rename", "origin", "fork")
-	if _, err = judge(work, "fork", "v4-new:arm64-virt-upstream-v4"); err == nil || !strings.Contains(err.Error(), "origin/main") {
-		t.Errorf("remote named fork: err = %v, want the missing-base refusal", err)
+	if _, err = judge(work, "fork", "v4-new:arm64-virt-upstream-v4"); err != nil {
+		t.Errorf("remote named fork: err = %v, want it judged against fork/main", err)
+	}
+	// A remote with no default branch here has no wide base: refused, naming it.
+	if _, err = judge(work, "elsewhere", "v4-new:x"); err == nil || !strings.Contains(err.Error(), "elsewhere/main") {
+		t.Errorf("remote with no refs: err = %v, want the missing-base refusal", err)
 	}
 }
 
@@ -156,7 +159,7 @@ func TestACommitAlreadyOnAnotherRemoteRefIsJudgedByTheOldRuleAndSaysSo(t *testin
 	if got := refusedFiles(v); got != "g.go" {
 		t.Errorf("judged %q, want g.go as v0.21.1 does", got)
 	}
-	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "old origin/* base is used") || !strings.Contains(n, "origin/feature") {
+	if n := strings.Join(v.notes, "\n"); !strings.Contains(n, "merge base with the default branch is used") || !strings.Contains(n, "origin/feature") {
 		t.Errorf("not said: %q", n)
 	}
 }
