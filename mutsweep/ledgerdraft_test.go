@@ -12,9 +12,14 @@ import (
 // go-filesystems-apfs case 1: the draft's body is not the committed one, HEAD holds
 // the same condition.
 func TestADraftBodyOfAGuardHeadStillHoldsIsNotARemoval(t *testing.T) {
-	committedBody := strings.Replace(newGuarded, "return -1", "return -2", 1)
+	// Round 6 (strict refusesBody): a body that is seen to refuse (a panic here) holds
+	// the draft; `return -2` is a literal whose type the AST cannot tell, so it is not
+	// seen to refuse and the push needs a Refusal-Removed trailer (the stated cost).
+	// (sweepOf names line 4 for the guard.)
+	const draft = "package g\n\nfunc New(with *int, errNo error) error {\n\tif with == nil {\n\t\treturn errNo\n\t}\n\treturn nil\n}\n"
+	committedBody := strings.Replace(draft, "return errNo", "return wrap(errNo)", 1)
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": committedBody})
-	sweepOf(t, work, newGuarded) // the draft's body is `return -1`
+	sweepOf(t, work, draft) // the draft's body is errors.New, the commit's is a wrapping call
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
 		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
 	}
@@ -22,6 +27,11 @@ func TestADraftBodyOfAGuardHeadStillHoldsIsNotARemoval(t *testing.T) {
 	commitNew(t, work, newUnguarded)
 	if v := judged(t, work); len(v.removed) != 1 {
 		t.Errorf("a removed guard escaped: removed %q unread %q", removedOf(v), v.unread)
+	}
+	lit := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": strings.Replace(newGuarded, "return -1", "return -2", 1)})
+	sweepOf(t, lit, newGuarded)
+	if v := judged(t, lit); len(v.removed) != 1 {
+		t.Errorf("a literal body that cannot be seen to refuse held the draft: removed %q unread %q", removedOf(v), v.unread)
 	}
 }
 

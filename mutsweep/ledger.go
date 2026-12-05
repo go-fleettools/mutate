@@ -54,12 +54,16 @@ package main
 //     parsed, is the entry's or the entry's with more `&&` operands (a draft
 //     strengthened before its commit). Never a text that merely contains it
 //     (`cerr != nil` is not `err != nil`), never an `||`; each HEAD guard answers ONE
-//     entry, chosen by a maximum bipartite matching (entries x HEAD guards); the body
-//     is not compared, a draft's is not what was committed, except that a body
-//     different from the entry's must be SEEN to refuse (a return whose last result
-//     is a call, or a name the body does not declare, a panic of a non-nil value, a
-//     Fatal, an os.Exit of non-zero): the rule is positive because a list of the
-//     spellings of "success" cannot be completed. A condition made one no input
+//     entry, chosen by a maximum bipartite matching (entries x HEAD guards); a HEAD
+//     guard holds an entry only when its body is the entry's, or is the body that
+//     same guard had at the merge base (the push did not change it), or is SEEN to
+//     refuse (refusesBody: a panic of a non-nil value, t.Fatal*, log.Fatal*, os.Exit
+//     of a non-zero literal, or a return whose error-position result is a call with
+//     at least one argument). The rule is positive because a list of the spellings
+//     of "success" cannot be completed; it is a courtesy that relies on strictness:
+//     a bare identifier or selector never counts, so `return e`, `return none`,
+//     `return errors.Join()` and `return err` do not. The cost: a branch that
+//     rewrites a guard's body to `return err` needs a Refusal-Removed trailer. A condition made one no input
 //     satisfies (`x && false`, `x && !x`, `len(p) < 0`) is read as dead on the HEAD
 //     side only, as a courtesy and NOT a boundary: other never-true conditions (`n != n`,
 //     an `X` true only under `go test`) are not seen, and a base guard is never excused
@@ -79,11 +83,11 @@ package main
 //     parent; the index and working tree too in working-tree mode), or when a file
 //     the push names, in the same package directory, now defines the entry's
 //     function (a draft moved to another file);
-//   - an entry swept under ANOTHER branch (a sibling: its commit unknown here, or
-//     the base itself) never answers for this branch's guards except by provenance:
-//     a sibling's entry is absorbed by one same-condition guard of the base, whatever
-//     its body, one entry per base guard, so a sibling's body edit is not this
-//     branch's removal; one filed under the branch pushed is never absorbed so.
+//   - no branch name decides anything (a name is the pusher's to choose: `checkout
+//     -b`, `branch -m`, a detached HEAD, a second name at the same commit): there is
+//     no sibling notion and no absorption outside the one-to-one matching, except
+//     by an IDENTICAL base guard (condition and body). A body edited in place of a
+//     base guard is not filed by a sweep (editedInPlace): the diff judges it.
 //
 // A guard swept and then deleted (or committed without it) on the branch that wrote
 // it is still refused. What is not: a ledger guard weakened with its condition kept or
@@ -134,6 +138,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -227,10 +232,31 @@ func readLedger(root string) (ledger, error) {
 	return readLedgerAt(dir, name, common)
 }
 
+// maxLedgerBytes bounds the ledger file the gate reads: a larger one is an error
+// that refuses the push, it is never read whole.
+var maxLedgerBytes int64 = 64 << 20
+
+// readBounded is os.ReadFile that refuses a file over max bytes.
+func readBounded(p string, max int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is over %d bytes", p, max)
+	}
+	return b, nil
+}
+
 // readLedgerAt is readLedger for a ledger whose file is already named.
 func readLedgerAt(dir, name, common string) (ledger, error) {
 	l := ledger{Repo: common}
-	b, err := os.ReadFile(filepath.Join(dir, name))
+	b, err := readBounded(filepath.Join(dir, name), maxLedgerBytes)
 	marked, merr := os.ReadFile(markerAt(common))
 	if merr != nil && !errors.Is(merr, fs.ErrNotExist) {
 		return l, merr
@@ -372,7 +398,12 @@ func editedInPlace(was, now *fnRefusals) func(ref) bool {
 		if slices.ContainsFunc(had, func(b ref) bool { return b.id() == r.id() }) {
 			return false
 		}
-		return take(&lost, func(b ref) bool { return b.body == r.body })
+		if take(&lost, func(b ref) bool { return b.body == r.body }) {
+			return true
+		}
+		// A body edited in place is the base guard's, which the diff judges against
+		// HEAD (neutered): filing it would add an entry no base guard answers.
+		return take(&lost, func(b ref) bool { return b.cond == r.cond })
 	}
 }
 
@@ -493,61 +524,41 @@ func idsOf(l ledger) ([]string, error) {
 // An entry that cannot be read, or git failing to answer, is an error that names
 // the ledger: the caller refuses the push, it never judges "nothing".
 func branchLedger(root string) (map[string][]ledgerEntry, error) {
-	out, _, err := branchLedgerFor(root)
-	return out, err
-}
-
-// branchLedgerFor is branchLedger and, besides, the entries that are a SIBLING's: filed
-// under another branch, and by a commit this push does not hold. Such an entry is a
-// draft of work that is not this push's (see overlay).
-func branchLedgerFor(root string) (map[string][]ledgerEntry, map[ledgerEntry]bool, error) {
 	out := map[string][]ledgerEntry{}
 	l, err := readLedger(root)
 	if err != nil {
-		return out, nil, err
+		return out, err
 	}
 	dir, name, _ := ledgerAt(l.Repo)
 	file := filepath.Join(dir, name)
 	ids, err := idsOf(l)
 	if err != nil {
-		return out, nil, fmt.Errorf("branch ledger %s: %w", file, err)
+		return out, fmt.Errorf("branch ledger %s: %w", file, err)
 	}
 	if len(ids) == 0 {
-		return out, nil, nil
+		return out, nil
 	}
 	r, err := reachOf(root, ids)
 	if err != nil {
-		return out, nil, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
+		return out, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
 	}
 	here := branchOf(root)
-	sibling, own := map[ledgerEntry]bool{}, map[ledgerEntry]bool{}
 	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
 		for _, e := range l.Branches[branch] {
 			if branch == here && !r.known[e.Base] {
 				// ⛔ The pushed branch's own entry, against a base this repository does
 				// not hold: it is not "another history's", it is unjudgeable.
-				return out, nil, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
+				return out, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
 			}
+			// No branch name decides what is the push's (a name is the pusher's to
+			// choose): an entry applies when its base is in the push and its commit
+			// is unknown here or in the push.
 			if r.inHead[e.Base] && (branch == here || !r.known[e.Commit] || r.inHead[e.Commit]) {
 				out[e.File] = append(out[e.File], e)
-				// A sibling's draft: filed under another branch, at a commit this
-				// repository does not hold or at the merge base itself (the working
-				// tree of the base, no commit of its own). The graph cannot tell it
-				// from the push's own work, so it is the base guard's to answer. An
-				// entry of the pushed branch, or of a commit of this history past the
-				// base, is this push's own whoever else filed the same text.
-				if branch != here && (!r.known[e.Commit] || e.Commit == e.Base) {
-					sibling[e] = true
-				} else {
-					own[e] = true
-				}
 			}
 		}
 	}
-	for e := range own {
-		delete(sibling, e)
-	}
-	return out, sibling, nil
+	return out, nil
 }
 
 // overlay adds the ledger's refusals of file f to the base's, where it does not
@@ -557,25 +568,15 @@ func branchLedgerFor(root string) (map[string][]ledgerEntry, map[ledgerEntry]boo
 // entries are never merged because they share a condition: a re-sweep removes and
 // replaces nothing (see the header).
 //
-// ⛔ A SIBLING's entry (branchLedgerFor) is also answered by a base guard of the same
-// CONDITION whatever its body, one entry per base guard: another branch's draft of
-// that guard's body (a swept edit it reverted) is no obligation of this push, which
-// keeps the guard as the base has it, and a deletion of the guard is the diff's
-// removal (the round-4 false red). Only a sibling's: the push's own entries are
-// answered by an identical guard alone, so a second same-condition guard that this
-// branch wrote, swept and deleted is still refused.
-func overlay(base pkgFuncs, f string, extra []ledgerEntry, siblings ...map[ledgerEntry]bool) {
+// ⛔ Nothing else absorbs an entry: no branch name, no "sibling" notion. Every
+// other entry is a guard the push must still hold, one HEAD guard each.
+func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
 	if base[f] == nil {
 		base[f] = map[string]*fnRefusals{}
 	}
-	sibling := map[ledgerEntry]bool{}
-	for _, s := range siblings {
-		maps.Copy(sibling, s)
-	}
 	// absorbs is how many entries of an identical guard each function's own base
-	// guards answer; byCond is how many base guards of a condition no entry has
-	// answered yet.
-	absorbs, byCond, filed := map[string]int{}, map[string]int{}, map[string]bool{}
+	// guards answer.
+	absorbs, filed := map[string]int{}, map[string]bool{}
 	for _, e := range extra {
 		fn := base[f][e.Fn]
 		if fn == nil {
@@ -596,22 +597,8 @@ func overlay(base pkgFuncs, f string, extra []ledgerEntry, siblings ...map[ledge
 				}
 			}
 		}
-		k := e.Fn + "\x00" + e.Cond
-		if _, seen := byCond[k]; !seen {
-			byCond[k] = 0
-			for _, x := range fn.refs {
-				if !x.swept && x.cond == e.Cond {
-					byCond[k]++
-				}
-			}
-		}
 		if absorbs[id] > 0 {
 			absorbs[id]--
-			byCond[k] = max(byCond[k]-1, 0)
-			continue
-		}
-		if sibling[e] && byCond[k] > 0 {
-			byCond[k]--
 			continue
 		}
 		fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body, swept: true})

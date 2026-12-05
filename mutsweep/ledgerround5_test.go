@@ -214,20 +214,27 @@ func r5BaseDeleted(t *testing.T, cond string) verdictOf {
 // A body different from the entry's holds it only if it can be seen to refuse.
 func TestARefusalBodyIsSeenOrItIsNotOne(t *testing.T) {
 	for body, want := range map[string]bool{
-		"{ return errors . New ( \"x\" ) ; }":                   true,
-		"{ return 0 , fmt . Errorf ( \"x\" ) ; }":               true,
-		"{ return err ; }":                                      true,
-		"{ return pkg . ErrNo ; }":                              true,
-		"{ panic ( \"no\" ) ; }":                                true,
-		"{ t . Fatalf ( \"no\" ) ; }":                           true,
-		"{ os . Exit ( 2 ) ; }":                                 true,
-		"{ log . Fatal ( err ) ; }":                             true,
-		"{ return - 2 ; }":                                      true,
-		"{ return 1 ; }":                                        true,
+		"{ return errors . New ( \"x\" ) ; }":     true,
+		"{ return 0 , fmt . Errorf ( \"x\" ) ; }": true,
+		"{ return wrap ( err ) ; }":               true,
+		"{ panic ( \"no\" ) ; }":                  true,
+		"{ t . Fatalf ( \"no\" ) ; }":             true,
+		"{ os . Exit ( 2 ) ; }":                   true,
+		"{ log . Fatal ( err ) ; }":               true,
+		// ⛔ Strict (round 6): a name or selector is never seen to refuse, whatever it
+		// is (`return e` may be a nil error), nor a literal, nor a call with no argument.
+		"{ return err ; }":                                      false,
+		"{ return e ; }":                                        false,
+		"{ return none ; }":                                     false,
+		"{ return pkg . ErrNo ; }":                              false,
+		"{ return errors . Join ( ) ; }":                        false,
+		"{ return errors . Join ( nil ) ; }":                    false,
+		"{ return - 2 ; }":                                      false,
+		"{ return 1 ; }":                                        false,
 		"{ return 0 ; }":                                        false,
 		"{ return - 0 ; }":                                      false,
 		"{ return false ; }":                                    false,
-		"{ return true ; }":                                     true,
+		"{ return true ; }":                                     false,
 		"{ return nil ; }":                                      false,
 		"{ _ = 0 ; return nil ; }":                              false,
 		"{ var e error ; return e ; }":                          false,
@@ -249,8 +256,13 @@ func TestARefusalBodyIsSeenOrItIsNotOne(t *testing.T) {
 		}
 	}
 	zero, real := ref{body: "{ return nil ; }"}, ref{body: "{ return errors . New ( \"x\" ) ; }"}
-	if !neutered(ref{body: "{ var e error ; return e ; }"}, real) || neutered(real, real) || neutered(ref{body: "{ return errors . New ( \"y\" ) ; }"}, real) || !neutered(zero, real) {
+	none := map[string]bool{}
+	if !neutered(ref{body: "{ var e error ; return e ; }"}, real, none) || neutered(real, real, none) || neutered(ref{body: "{ return errors . New ( \"y\" ) ; }"}, real, none) || !neutered(zero, real, none) {
 		t.Error("neutered: a body that cannot be seen to refuse is neutered, one that is seen to, or the entry's own, is not")
+	}
+	// A body the base's guard already had (the push did not change it) is not neutered.
+	if neutered(zero, real, map[string]bool{zero.body: true}) {
+		t.Error("neutered: the body the base held is the push's no change")
 	}
 }
 
@@ -290,9 +302,11 @@ func TestALiveGuardWithTwoSpellingsOfOneValueIsRead(t *testing.T) {
 	}
 }
 
-// ⛔ A sibling branch's body edit of a guard the base holds is not this branch's
-// removal: the HEAD guard keeps the condition.
-func TestASiblingsBodyEditOfABaseGuardIsNotThisBranchsRemoval(t *testing.T) {
+// ⛔ Round 6: no provenance absorbs an entry. An entry filed under another branch name,
+// at an unknown commit or at the base itself, whose body differs from the base guard's
+// is one more guard the push must hold: the base guard (kept) is its own, the entry has
+// no HEAD guard of its own, so it is refused (a name is the pusher's to choose).
+func TestAnotherBranchsBodyEditOfABaseGuardIsRefusedWhateverItsProvenance(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"h.go": "package g\n\nfunc H() int { return 1 }\n"})
 	root := rootOf(t, work)
 	_, base, err := baseOf(work)
@@ -308,8 +322,8 @@ func TestASiblingsBodyEditOfABaseGuardIsNotThisBranchsRemoval(t *testing.T) {
 		if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, "{ return 1 , nil ; } ;", commit, base}}); err != nil {
 			t.Fatal(err)
 		}
-		if v := judged(t, work); len(v.removed) != 0 {
-			t.Errorf("%s: a sibling's edit of a base guard is refused: removed %q unread %q", name, removedOf(v), v.unread)
+		if v := judged(t, work); len(v.removed) == 0 {
+			t.Errorf("%s: an entry of another branch name was absorbed: removed %q unread %q", name, removedOf(v), v.unread)
 		}
 	}
 }

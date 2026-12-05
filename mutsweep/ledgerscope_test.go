@@ -61,7 +61,10 @@ func TestADraftOfAGuardTheBaseHoldsIsNotJudged(t *testing.T) {
 	for i, filedUnder := range []string{"other"} {
 		var es []ledgerEntry
 		for _, r := range fns["hasSource"].refs {
-			for _, body := range []string{r.body, "{ return true ; } ;"} {
+			// Round 6: only the base's own body. An entry whose body the base never had
+			// is one more guard the push must hold (see round 6's tests); a real sweep
+			// no longer files one (editedInPlace).
+			for _, body := range []string{r.body} {
 				es = append(es,
 					ledgerEntry{path, "hasSource", r.cond, body, base, base},
 					ledgerEntry{path, "hasSource", r.cond, body, unknown[i], base},
@@ -132,9 +135,12 @@ func TestAGuardTheBaseHoldsAndTheBranchRemovesIsRefusedByTheDiff(t *testing.T) {
 		t.Fatalf("refs %v, %v", fns, err)
 	}
 	r := fns["Total"].refs[0]
-	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, "{ return 0 , nil ; } ;", fakeID, base}}); err != nil {
+	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, r.body, fakeID, base}}); err != nil {
 		t.Fatal(err)
 	}
+	// Round 6: the entry's body is the base guard's own (r.body), so the IDENTICAL
+	// base guard absorbs it. The round-5 text filed `return 0, nil`, a body the base
+	// never had: that is a second guard, and is refused with the first.
 	if v := judged(t, work); len(v.removed) != 1 {
 		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
 	}

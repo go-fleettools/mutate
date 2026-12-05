@@ -63,6 +63,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -209,15 +210,25 @@ func resolveDir(dir, arg string) string {
 // merge-base that worked, or a file the diff just listed that HEAD does not
 // hold, cannot be arranged in a real repository.
 var gitOut = func(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
-	out, err := cmd.Output()
-	if err != nil {
+	out := &capped{left: maxGitOut, cancel: cancel}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		if out.over {
+			return nil, fmt.Errorf("git %s: output over %d bytes", strings.Join(args, " "), maxGitOut)
+		}
 		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 	}
-	return out, nil
+	return out.buf.Bytes(), nil
 }
+
+// maxGitOut bounds what gitOut reads: a blob or diff larger than this is an error
+// that refuses, never a truncated answer.
+var maxGitOut = 256 << 20
 
 // verdictOf is what the gate concluded about one pushed repository.
 type verdictOf struct {
@@ -233,6 +244,10 @@ type verdictOf struct {
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+
+	ledgerRead  bool // the branch ledger below was read (ledger)
+	ledgerSwept map[string][]ledgerEntry
+	ledgerErr   error
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -361,12 +376,23 @@ func underSkippedDir(f string) bool {
 // markerAdded says whether the generated-code marker of f at HEAD is the push's own:
 // the base held the file without it, or this branch swept the file (a ledger entry
 // names it). A ledger that cannot be read says no: the removal side reports it.
-func markerAdded(root, base, f string) bool {
-	if was, err := gitOut(root, "show", base+":"+f); err == nil && !isGenerated(was) {
+func (v *verdictOf) markerAdded(base, f string) bool {
+	if was, err := gitOut(v.root, "show", base+":"+f); err == nil && !isGenerated(was) {
 		return true
 	}
-	swept, _, err := branchLedgerFor(root)
+	swept, err := v.ledger()
 	return err == nil && len(swept[f]) > 0
+}
+
+// ledger is the branch ledger of the push, read ONCE for the whole verdict: every
+// generated file and the removal check ask for it, and each read is a git history
+// walk.
+func (v *verdictOf) ledger() (map[string][]ledgerEntry, error) {
+	if !v.ledgerRead {
+		v.ledgerSwept, v.ledgerErr = branchLedger(v.root)
+		v.ledgerRead = true
+	}
+	return v.ledgerSwept, v.ledgerErr
 }
 
 // judgeFile decides one pushed file, on the refusals the push CHANGED (#24): a
@@ -383,7 +409,7 @@ func judgeFile(v *verdictOf, base, f string) {
 	// to a file the base held unmarked does not switch the gate off: the removal side
 	// reads a file as generated only when both sides are (removalsIn), and the sweep
 	// side must not be quieter. A generated file nobody swept is skipped and said.
-	if isGenerated(src) && !markerAdded(v.root, base, f) {
+	if isGenerated(src) && !v.markerAdded(base, f) {
 		v.generated = append(v.generated, f)
 		return
 	}

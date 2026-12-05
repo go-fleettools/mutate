@@ -59,18 +59,18 @@ func TestAMaximumMatchingKeepsEveryEntryThatAnAssignmentKeeps(t *testing.T) {
 
 func TestHoldSweptMatchesMaximally(t *testing.T) {
 	r := func(c string) ref { return ref{cond: c, body: "{ return e ; }", swept: true} }
-	held, left := holdSwept([]ref{r("a"), r("a && b")}, []ref{r("a && b && c"), r("a && c")})
+	held, left := holdSwept([]ref{r("a"), r("a && b")}, []ref{r("a && b && c"), r("a && c")}, nil)
 	if !slices.Equal(held, []bool{true, true}) || len(left) != 0 {
 		t.Errorf("held %v left %v", held, left)
 	}
 	// Three entries, two guards that hold: one entry is left, and the guard no entry
 	// wants stays.
-	held, left = holdSwept([]ref{r("a"), r("a"), r("a")}, []ref{r("a"), r("z"), r("a")})
+	held, left = holdSwept([]ref{r("a"), r("a"), r("a")}, []ref{r("a"), r("z"), r("a")}, nil)
 	if !slices.Equal(held, []bool{true, true, false}) || len(left) != 1 || left[0].cond != "z" {
 		t.Errorf("held %v left %v", held, left)
 	}
 	// A base refusal is never held by the ledger rule.
-	if held, _ := holdSwept([]ref{{cond: "a"}}, []ref{r("a")}); held[0] {
+	if held, _ := holdSwept([]ref{{cond: "a"}}, []ref{r("a")}, nil); held[0] {
 		t.Error("a base refusal was held by the ledger rule")
 	}
 }
@@ -149,7 +149,8 @@ func TestDeadCondReadsWhatNoInputSatisfies(t *testing.T) {
 func TestNeuteredNeedsTheEntryToHaveRefused(t *testing.T) {
 	zero := ref{cond: "a", body: "{ return nil ; }"}
 	real := ref{cond: "a", body: "{ return err ; }"}
-	if !neutered(zero, real) || neutered(zero, zero) || neutered(real, real) {
+	none := map[string]bool{}
+	if !neutered(zero, real, none) || neutered(zero, zero, none) || neutered(real, real, none) {
 		t.Error("the zero-return rule")
 	}
 }
