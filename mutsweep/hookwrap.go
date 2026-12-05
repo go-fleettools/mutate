@@ -547,6 +547,9 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 			if a.Name == nil && a.Value != nil {
 				c.exportWord(a.Value)
 			}
+			if setsHooksPathEnv(declText(a)) {
+				s.res.protect(s, st)
+			}
 		}
 	default: // [[ ]], (( )), let: only their substitutions run commands
 		s.substs(x, c)
@@ -702,6 +705,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	if len(x.Args) == 0 { // `GIT_DIR=x` alone sets a shell variable git may read
 		for _, a := range x.Assigns {
 			c.export(declText(a))
+			if setsHooksPathEnv(declText(a)) {
+				s.res.protect(s, st)
+			}
 		}
 		if s.stores(st) { // stored now, handed to a runner by the next statement
 			s.unread(st, "a variable set to a value naming gitpush")
@@ -774,6 +780,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 			t, _ := wordText(w)
 			c.export(t)
 			c.exportWord(w)
+			if setsHooksPathEnv(t) {
+				s.res.protect(s, st)
+			}
 		}
 	case base == "unset" || base == "read":
 		if base == "read" && s.stores(st) {
@@ -858,7 +867,7 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state)
 	case !inert(base, u.argv):
 		s.res.nonInert = true
 	}
-	if base == "git" && setsHooksPath(u.argv[1:]) {
+	if base == "git" && setsHooksPath(u.argv[1:]) || slices.ContainsFunc(u.envs, setsHooksPathEnv) {
 		s.res.protect(s, st)
 	}
 	if writerCmds[base] || outputOption(base, u.argv) {
@@ -867,6 +876,33 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state)
 			s.res.protect(s, st)
 		}
 	}
+}
+
+// setsHooksPathEnv reports a variable assignment (NAME=value, as far as the
+// value is literal) that sets a git configuration key through the environment
+// (git-config(1), ENVIRONMENT): GIT_CONFIG_KEY_<n> naming core.hooksPath, or
+// possibly naming it when its value cannot be read, and GIT_CONFIG_PARAMETERS
+// naming it or unreadable. An unset is no assignment.
+func setsHooksPathEnv(text string) bool {
+	if strings.HasPrefix(text, "unset ") {
+		return false
+	}
+	name, val, ok := strings.Cut(text, "=")
+	if !ok {
+		return false
+	}
+	f := strings.Fields(name)
+	if len(f) == 0 {
+		return false
+	}
+	name, val = f[len(f)-1], strings.ToLower(val)
+	switch {
+	case strings.HasPrefix(name, "GIT_CONFIG_KEY_"):
+		return strings.Contains(val, "hookspath") || strings.HasPrefix("core.hookspath", val)
+	case name == "GIT_CONFIG_PARAMETERS":
+		return strings.Contains(val, "hookspath") || val == ""
+	}
+	return false
 }
 
 // setsHooksPath reports a git command that sets core.hooksPath, the setting that
