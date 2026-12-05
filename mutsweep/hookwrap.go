@@ -246,8 +246,9 @@ type cmdReader struct {
 type scanResult struct {
 	pushes   []push
 	unread   []string
-	deadline time.Time // the whole scan answers by then, or refuses
-	parsed   int       // bytes handed to the parser so far, evals included
+	deadline time.Time          // the whole scan answers by then, or refuses
+	parsed   int                // bytes handed to the parser so far, evals included
+	cd       map[[2]string]bool // autoCD answers, one stat per (directory, word)
 
 	// why is the first reason the whole command line is JUDGED AS A PUSH ("" when
 	// none): see the header. wrote and nonInert are the two halves of the second.
@@ -723,7 +724,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		return
 	}
 	s.effects(st, base, u, c)
-	if base != "gitpush" && autoCD(c.dir, name.text) {
+	if base != "gitpush" && s.res.autoCD(c.dir, name.text) {
 		c.unknown = true // zsh AUTO_CD: a bare directory used as a command is `cd` into it
 	}
 	switch {
@@ -783,6 +784,19 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 // directory, or a path it cannot resolve to a program (a "~" word, a path that
 // does not exist from here). A bare name that is no directory is a program,
 // a builtin or a function, and stays what it was.
+func (r *scanResult) autoCD(dir, word string) bool {
+	key := [2]string{dir, word}
+	if v, ok := r.cd[key]; ok {
+		return v
+	}
+	if r.cd == nil {
+		r.cd = map[[2]string]bool{}
+	}
+	v := autoCD(dir, word)
+	r.cd[key] = v
+	return v
+}
+
 func autoCD(dir, word string) bool {
 	if strings.HasPrefix(word, "~") {
 		return true
