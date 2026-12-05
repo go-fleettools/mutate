@@ -640,6 +640,15 @@ push if it sends a non-test Go file holding refusals that:
 | were swept by an older walk that found **fewer** refusals | refused |
 | have only **caught by PANIC** | allowed, and said |
 
+Only the refusals the push **changes** are asked about: the commits it adds, not
+how far HEAD is from the default branch. On a fork, commits that another
+configured network remote's server advertises (`git ls-remote`, once per remote
+per push, 8 s each, with your own credentials) are left out of that range, and
+the hook says which remote and tip vouched. A remote on this machine or its local
+network (loopback, private, link-local, a bare hostname) never vouches, and a
+refusal a commit **deletes** is always read against the default branch, whoever
+else holds the commit.
+
 Editing a file changes its key, so a record cannot vouch for bytes it never
 saw — a comment included. The loop the report recommends clears it: write the
 test a survivor asks for, re-ask just that line with `-only file.go:line`, and

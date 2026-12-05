@@ -63,7 +63,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,7 +74,41 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// hookBudget is the time the WHOLE judgement of one hook call may take, every
+// git and network call included. Claude Code kills a hook after 30 s and then
+// lets the tool call through, so a slow hook fails OPEN: the judgement must end,
+// with a refusal, well before that.
+var hookBudget = 20 * time.Second
+
+// hookDeadline is when the judgement in progress must be over; zero when none is
+// (the tests that call judge directly).
+var hookDeadline time.Time
+
+// errDeadline says a call was cut off by hookDeadline.
+var errDeadline = errors.New("the hook's deadline ran out")
+
+// boundCtx is a context that ends at hookDeadline, or sooner when max says so
+// (max <= 0: no sooner).
+func boundCtx(max time.Duration) (context.Context, context.CancelFunc) {
+	dl := hookDeadline
+	if max > 0 {
+		if at := time.Now().Add(max); dl.IsZero() || at.Before(dl) {
+			dl = at
+		}
+	}
+	if dl.IsZero() {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadline(context.Background(), dl)
+}
+
+// deadlineOver says the judgement's deadline has passed (never when none is set).
+func deadlineOver() bool {
+	return !hookDeadline.IsZero() && !time.Now().Before(hookDeadline)
+}
 
 // skipEnv is the waiver's variable, as a command prefix.
 const skipEnv = "MUTSWEEP_SKIP"
@@ -93,6 +129,9 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// args is what follows `gitpush`: remote and refspecs, which name the
+	// remote ref the push overwrites.
+	args string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -135,24 +174,37 @@ func headMover(f []string) string {
 func pushesIn(command, cwd string) []push {
 	dir := cwd
 	moved := ""
+	var exported []string
 	var out []push
 	for _, seg := range splitSegments(command) {
 		f := strings.Fields(seg)
 		skip := false
+		var gitEnv []string // GIT_* the command line sets: git reads them, the gate does not
+		if len(f) > 0 && f[0] == "export" {
+			f = f[1:]
+			for len(f) > 0 && isAssignment(f[0]) {
+				exported = append(exported, gitAssignment(f[0])...)
+				f = f[1:]
+			}
+			continue
+		}
 		for len(f) > 0 && isAssignment(f[0]) {
 			if f[0] == skipEnv+"=1" {
 				skip = true
 			}
+			gitEnv = append(gitEnv, gitAssignment(f[0])...)
 			f = f[1:]
 		}
 		if len(f) == 0 {
+			exported = append(exported, gitEnv...) // `GIT_X=y` alone sets a shell variable git may read
 			continue
 		}
 		switch {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			words := append(append(append([]string{}, exported...), gitEnv...), f[1:]...)
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(words, " ")})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -167,6 +219,16 @@ func pushesIn(command, cwd string) []push {
 func splitSegments(command string) []string {
 	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
 	return strings.Split(r.Replace(command), "\x00")
+}
+
+// gitAssignment is the word itself when it sets a GIT_* variable (GIT_CONFIG_COUNT,
+// GIT_CONFIG_PARAMETERS, GIT_DIR, GIT_SSH_COMMAND…), which git reads and the gate
+// does not: it travels in the push's arguments, where pushWords refuses it.
+func gitAssignment(w string) []string {
+	if strings.HasPrefix(w, "GIT_") || strings.HasPrefix(w, "HOME=") || strings.HasPrefix(w, "XDG_CONFIG_HOME=") {
+		return []string{w}
+	}
+	return nil
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -209,10 +271,16 @@ func resolveDir(dir, arg string) string {
 // merge-base that worked, or a file the diff just listed that HEAD does not
 // hold, cannot be arranged in a real repository.
 var gitOut = func(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	ctx, cancel := boundCtx(0)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.WaitDelay = time.Second
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), errDeadline)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 	}
@@ -232,6 +300,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	notes     []string            // what range was judged, when it is not the wide one: said
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -247,12 +316,70 @@ func judgedFiles(list []byte) []string {
 }
 
 // judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+//
+// args are the words after `gitpush`: they say which remote ref the push
+// overwrites, and so which commits it adds (forkrange.go). With none, the
+// branch's own push ref is assumed.
+func judge(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
+	dests, bad := destinations(root, strings.Join(args, " "))
+	noBase := err
 	if err != nil {
-		return v, err
+		// No merge base with the default branch: a fast-forward of the branch's own
+		// remote ref is the base for COVERAGE (the commits the push adds).
+		ff := ""
+		if root != "" {
+			ff = fastForwardBase(root, dests, bad, strings.Join(args, " "))
+		}
+		if ff == "" {
+			return v, err
+		}
+		base = ff
+		v.notes = append(v.notes, "range in "+root+": no merge base with the default branch, judging the fast-forward of "+strings.Join(dests, ",")+" ("+ff[:min(10, len(ff))]+")")
+	}
+	// base (the merge base with the remote's default branch) is the WIDE base.
+	// Only the mutation-coverage range narrows below it: a ref that holds the
+	// commits says they were fetched or pushed, not that the gate judged them, so
+	// a deleted refusal is read against the wide base on every path that has one.
+	// Only the no-merge-base path below takes its removals base from a voucher,
+	// for want of any other.
+	wide := base
+	rg := pushRange(v.root, dests, bad)
+	// What ANOTHER server vouches for is never judged again, whatever the
+	// destination's default branch says (git-rev-list(1) `HEAD --not <tips>`): a
+	// branch stacked on one that carries upstream's commits is judged on the
+	// commits it adds. One ls-remote per other remote, once, for both uses below.
+	remote := destRemote(v.root, strings.Join(args, " "))
+	vouched := forkPoint(v.root, remote)
+	if noBase == nil && vouched.ok {
+		if vouched.base != wide {
+			v.notes = append(v.notes, "range in "+v.root+": "+vouched.why)
+		}
+		// The voucher narrows the COVERAGE range only; wide stays where it was, so a
+		// guard a commit deletes is read whoever else holds that commit.
+		base = vouched.base
+	} else if noBase != nil {
+		// The destination remote already holds whatever an earlier waived push, or a
+		// throwaway branch, sent: removals are read from a fork point that ONLY
+		// ANOTHER remote vouches for, never from the destination's refs. With none
+		// there is nothing to read them from, and the refusal stands.
+		fp := vouched
+		if !fp.ok {
+			return v, fmt.Errorf("no voucher for the fork point of this branch: no repository other than %q (by address, a server advertising it now) holds it, so what the push deletes cannot be read (%s; %v)", remote, fp.said, noBase)
+		}
+		wide = fp.base
+	} else if rg.ok {
+		base = rg.base
+		// Said only when it CHANGES the verdict's scope: the hook runs before
+		// every push on the machine, and a line that says what the old rule
+		// would have said is noise on all of them.
+		if base != wide {
+			v.notes = append(v.notes, "range in "+v.root+": "+rg.why)
+		}
+	} else if rg.said != "" {
+		v.notes = append(v.notes, "range in "+v.root+": the old origin/* base is used, "+rg.said)
 	}
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
@@ -260,8 +387,14 @@ func judge(dir string) (verdictOf, error) {
 	}
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
+		// A deadline that ran out inside the file is a refusal of its own (failed,
+		// waivable only in public), not "NOT JUDGED", which alone is allowed: it
+		// must not depend on judgeRemoved running after it and failing the same way.
+		if deadlineOver() {
+			v.failed = append(v.failed, f+": "+errDeadline.Error())
+		}
 	}
-	judgeRemoved(&v, base, false)
+	judgeRemoved(&v, wide, false)
 	return v, nil
 }
 
@@ -602,6 +735,8 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
+	hookDeadline = time.Now().Add(hookBudget)
+	defer func() { hookDeadline = time.Time{} }()
 	var p hookPayload
 	if err := json.NewDecoder(in).Decode(&p); err != nil {
 		return systemMessage(stdout, "mutsweep gate: NOT JUDGED, the hook payload could not be read ("+
@@ -632,6 +767,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 			said = append(said, "NOT JUDGED "+u)
 		}
 		said = append(said, v.allowed...)
+		said = append(said, v.notes...)
 		removals = append(removals, v.removed...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
@@ -662,7 +798,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judge(ps.dir, ps.args)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue
