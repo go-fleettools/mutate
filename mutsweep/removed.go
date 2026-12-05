@@ -108,6 +108,9 @@ type ref struct {
 	// swept marks a refusal that came from the ledger, not from the base's tree: a
 	// guard of this branch's own, whose body is a draft's. See removedFrom.
 	swept bool
+	// dead marks a guard no input makes fire (deadCond). It is read on the HEAD side
+	// only (removedFrom): the base's and the ledger's refusals are never dropped for it.
+	dead bool
 }
 
 func (r ref) id() string { return r.cond + "\x00" + r.body }
@@ -339,7 +342,13 @@ func contradict(fset *token.FileSet, ca, cb *ast.BinaryExpr) bool {
 	}
 	la, lok := ca.Y.(*ast.BasicLit)
 	lb, mok := cb.Y.(*ast.BasicLit)
-	return ca.Op == token.EQL && cb.Op == token.EQL && lok && mok && la.Kind == lb.Kind
+	if !(ca.Op == token.EQL && cb.Op == token.EQL && lok && mok && la.Kind == lb.Kind) {
+		return false
+	}
+	// ⛔ Compared as VALUES (go/constant), not as spellings: `x == 1 && x == 0x1` and
+	// "a" against `a` are one value, and satisfiable.
+	va, vb := constant.MakeFromLiteral(la.Value, la.Kind, 0), constant.MakeFromLiteral(lb.Value, lb.Kind, 0)
+	return constant.Compare(va, token.NEQ, vb) // false when either is Unknown
 }
 
 // negates says whether n is `!x`, x being the expression it is asked against.
@@ -372,13 +381,44 @@ func lenOrCap(e ast.Expr) bool {
 	return isIdent && (fn.Name == "len" || fn.Name == "cap")
 }
 
+// pureCond says whether evaluating e twice gives the same value and does nothing
+// else: identifiers, literals, selectors (a field or a qualified name) and operators,
+// and the builtin len and cap of such operands. A call, a receive, or an index or
+// slice of one (`f()[0]`) is not pure: `next() == 1 && next() == 2` is satisfiable,
+// and `more() && !more()` too (go.dev/ref/spec#Order_of_evaluation: operands are
+// evaluated left to right, each call is its own evaluation). A method value is a
+// selector and cannot be told from a field by syntax; it can only be compared with
+// nil, which is the same value both times.
+func pureCond(e ast.Expr) bool {
+	pure := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if !lenOrCap(x.Fun) || len(x.Args) != 1 {
+				pure = false
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.ARROW {
+				pure = false
+			}
+		}
+		return pure
+	})
+	return pure
+}
+
 // deadCond says whether the condition can never be true because of an operand of
 // its `&&` chain: a constant false, a comparison no value passes, or two operands
-// no input satisfies together (`x && !x`). A condition that does not parse is not.
+// no input satisfies together (`x && !x`). A condition that does not parse is not,
+// and neither is one that is not pureCond: it can give another value the second time.
 // It reads syntax only: a `len(p) < 0` over a shadowed `len` is not seen.
+//
+// ⛔ It is used on the HEAD side only (removalsIn): a dead HEAD guard cannot answer a
+// refusal. It never drops or excuses a refusal of the base or of the ledger: a
+// base guard such as `next() == 1 && next() == 2` that a branch deletes is refused.
 func deadCond(cond string) bool {
 	e, err := parser.ParseExpr(cond)
-	if err != nil {
+	if err != nil || !pureCond(e) {
 		return false
 	}
 	terms := conjuncts(e)
@@ -395,11 +435,116 @@ func deadCond(cond string) bool {
 	return false
 }
 
+// refusesBody says whether a guard body (bodyTokens) can be seen to refuse: some
+// path ends in a return whose last result is a call, or an identifier or selector the
+// body does not declare (and not nil), or in a panic of a non-nil value, a Fatal or
+// Fatalf, or an os.Exit of a non-zero literal. A denylist of the spellings of
+// "success" cannot be completed (`var e error; return e`, `return *new(error)`), so
+// the rule is positive: what is not seen to refuse is not one. A body that does not
+// parse is not one.
+func refusesBody(body string) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\nfunc _() "+body, 0)
+	if err != nil {
+		return false
+	}
+	fd := f.Decls[0].(*ast.FuncDecl)
+	if fd.Body == nil {
+		return false
+	}
+	local := map[string]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if x.Tok == token.DEFINE {
+				for _, l := range x.Lhs {
+					if id, ok := l.(*ast.Ident); ok {
+						local[id.Name] = true
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				local[id.Name] = true
+			}
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if id, ok := e.(*ast.Ident); ok {
+					local[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	refuses := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(x.Results) > 0 && refusingResult(x.Results[len(x.Results)-1], local) {
+				refuses = true
+			}
+		case *ast.CallExpr:
+			if refusingCall(x) {
+				refuses = true
+			}
+		}
+		return !refuses
+	})
+	return refuses
+}
+
+// refusingResult says whether e, the last result of a return, is seen to be a
+// refusal: a call that is not a conversion of a zero value, or a name nothing in the
+// body declares and that is not nil.
+func refusingResult(e ast.Expr, local map[string]bool) bool {
+	switch x := unparen(e).(type) {
+	case *ast.CallExpr:
+		return !zeroExpr(x)
+	case *ast.BasicLit:
+		return !zeroExpr(x)
+	case *ast.UnaryExpr:
+		lit, ok := unparen(x.X).(*ast.BasicLit)
+		return ok && (x.Op == token.SUB || x.Op == token.ADD) && !zeroExpr(lit)
+	case *ast.Ident:
+		return x.Name != "nil" && x.Name != "false" && !local[x.Name]
+	case *ast.SelectorExpr:
+		root := ast.Expr(x)
+		for s, ok := root.(*ast.SelectorExpr); ok; s, ok = root.(*ast.SelectorExpr) {
+			root = s.X
+		}
+		id, ok := root.(*ast.Ident)
+		return ok && !local[id.Name]
+	}
+	return false
+}
+
+// refusingCall says whether c ends the path in failure: panic of a non-nil value,
+// Fatal, Fatalf, Fatalln, or os.Exit of a literal other than 0.
+func refusingCall(c *ast.CallExpr) bool {
+	switch fn := c.Fun.(type) {
+	case *ast.Ident:
+		return fn.Name == "panic" && len(c.Args) == 1 && !zeroExpr(c.Args[0])
+	case *ast.SelectorExpr:
+		switch fn.Sel.Name {
+		case "Fatal", "Fatalf", "Fatalln":
+			return true
+		case "Exit":
+			if x, ok := fn.X.(*ast.Ident); ok && x.Name == "os" && len(c.Args) == 1 {
+				lit, isLit := c.Args[0].(*ast.BasicLit)
+				return !isLit || lit.Value != "0"
+			}
+		}
+	}
+	return false
+}
+
 // neutered says whether the HEAD guard r is the ledger entry b made to refuse
-// nothing: its body became a bare return of zero values, which the entry's was not.
-// (A condition no input satisfies is no refusal at all, see funcsOf.)
+// nothing: its body is not the entry's, and cannot be seen to refuse (refusesBody).
+// A body identical to the entry's always holds it. (A condition no input satisfies is
+// no refusal at all, see funcsOf.)
 func neutered(r, b ref) bool {
-	return bareZeroReturn(r.body) && !bareZeroReturn(b.body)
+	return r.body != b.body && !refusesBody(r.body)
 }
 
 // holdSwept settles which of the ledger entries among rest HEAD's guards still hold:
@@ -544,18 +689,20 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found.
 		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
-		if deadCond(g.cond) {
-			continue // a guard that cannot fire refuses nothing
-		}
 		fr := out[packageLevel]
 		for _, fd := range decls {
 			if g.line >= fset.Position(fd.Pos()).Line && g.line <= fset.Position(fd.End()).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
 			}
 		}
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, false})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, false, deadCond(g.cond)})
 	}
 	return out, nil
+}
+
+// live is refs without the guards that cannot fire.
+func live(refs []ref) []ref {
+	return slices.DeleteFunc(slices.Clone(refs), func(r ref) bool { return r.dead })
 }
 
 // pkgFuncs is the refusals of a package: file (repo-relative) -> function key.
@@ -577,7 +724,7 @@ func freshConds(base, head pkgFuncs) map[string]int {
 	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
 		for _, fns := range pkg {
 			for _, fn := range fns {
-				for _, r := range fn.refs {
+				for _, r := range live(fn.refs) {
 					count[fn.bare+"\x00"+r.cond] += sign
 				}
 			}
@@ -599,7 +746,7 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 					continue
 				}
 				seen[c] = true
-				for _, r := range c.refs {
+				for _, r := range live(c.refs) {
 					if k := c.bare + "\x00" + r.cond; left[k] > 0 {
 						left[k]--
 						got[r.cond]++
@@ -699,6 +846,10 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		// ONE entry (a maximum matching, holdSwept); a body made a bare return of
 		// zero values, or a condition made one no input satisfies, which the draft's
 		// was not, is a removal.
+		// ⛔ A HEAD guard that no input fires (deadCond, pure operands only) is the
+		// base's own when it is unchanged (the exact matching above), and answers
+		// nothing else.
+		spare = live(spare)
 		held, spare := holdSwept(rest, spare)
 		for i, b := range rest {
 			switch {
@@ -799,7 +950,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 // removalsIn is what the push removes from one file it modifies or deletes.
 // broken says err is a file of the HEAD side that the build includes and that does
 // not parse: a refusal, where any other err is only said.
-func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal, broken bool, err error) {
+func removalsIn(was, now source, f string, swept []ledgerEntry, siblings ...map[ledgerEntry]bool) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
 	old, err := pkgOf(was, dir)
 	if err != nil {
@@ -817,7 +968,7 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 	// What a callee ADDED is read against the real base, before the ledger.
 	fresh := freshConds(old.funcs, cur.funcs)
 	// What this branch's sweeps asked about counts as the base's: see ledger.go.
-	overlay(old.funcs, f, swept)
+	overlay(old.funcs, f, swept, siblings...)
 	if isGenerated(oldSrc) && isGenerated(cur.src[f]) {
 		return nil, false, nil // regenerated, not edited: the generator is what holds it
 	}
@@ -842,6 +993,32 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	return why, nil
 }
 
+// strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
+// messages that spell a Refusal-Removed trailer and that git does not read as one:
+// a trailer block is the LAST paragraph of a message (git-interpret-trailers(1)), so
+// a line in a paragraph above it, say above a separate Co-Authored-By paragraph,
+// answers nothing. It is only used to say so: it never answers a removal.
+func strayTrailers(root, base string) (map[string]bool, error) {
+	out, err := gitOut(root, "log", "-z", "--format=%B", base+"..HEAD")
+	if err != nil {
+		return nil, err
+	}
+	stray := map[string]bool{}
+	for _, msg := range strings.Split(string(out), "\x00") {
+		for _, line := range strings.Split(msg, "\n") {
+			head, rest, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if !ok || !strings.EqualFold(strings.TrimSpace(head), trailerKey) {
+				continue
+			}
+			parts := strings.SplitN(rest, ":", 3)
+			if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
+				stray[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = true
+			}
+		}
+	}
+	return stray, nil
+}
+
 // touchedFiles is the Go files the push names. It asks for the commits' own names,
 // not the net diff, so a guard added and deleted inside the push is still named;
 // -z, so a non-ASCII name is the raw one the ledger holds; and a merge commit is
@@ -851,7 +1028,7 @@ func removalTrailers(root, base string) (map[string]string, error) {
 // them). With worktree the commit being made is not in the range: the index and
 // working tree against base are named too, added files included.
 func touchedFiles(root, base string, worktree bool) ([]string, error) {
-	out, err := gitOut(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", base+"..HEAD", "--", "*.go")
+	out, err := gitOut(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--full-history", "--diff-merges=first-parent", base+"..HEAD", "--", "*.go")
 	if err != nil {
 		return nil, err
 	}
@@ -863,11 +1040,20 @@ func touchedFiles(root, base string, worktree bool) ([]string, error) {
 		}
 		all += "\x00" + string(more)
 	}
-	var names []string
-	for _, n := range strings.Split(all, "\x00") {
-		names = append(names, judgedFiles([]byte(n))...)
+	return judgedFilesZ(all), nil
+}
+
+// judgedFilesZ is judgedFiles for the NUL-separated names of a `-z` listing, used as
+// git printed them: judgedFiles trims and splits on newlines, which would lose a
+// directory whose name starts with white space or holds a newline.
+func judgedFilesZ(list string) []string {
+	var out []string
+	for _, n := range strings.Split(list, "\x00") {
+		if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n) {
+			out = append(out, n)
+		}
 	}
-	return names, nil
+	return out
 }
 
 // pkgReadOf is a package read once: its refusals, or why it could not be.
@@ -913,26 +1099,39 @@ func movedTo(root, head, f string, touched []string, entries []ledgerEntry, pkgs
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	swept, err := branchLedger(v.root)
+	swept, siblings, err := branchLedgerFor(v.root)
 	if err != nil {
 		v.unread = append(v.unread, err.Error())
 	}
-	files := judgedFiles(list)
+	files := judgedFilesZ(string(list))
 	var touched []string // what the push changes at all, asked once and only if needed
 	asked := false
 	pkgs := map[string]pkgReadOf{}
 	for _, f := range slices.Sorted(maps.Keys(swept)) {
 		if slices.Contains(files, f) {
 			continue
+		}
+		// ⛔ An entry swept on THIS branch for a file the base holds is judged whether
+		// or not the push touches the file: a guard committed, swept and then reset
+		// away on the same branch name leaves no commit naming the file, yet the
+		// force-push removes a guard that was seen. (Entries of a sibling branch are
+		// not this branch's, see branchLedgerFor.)
+		// A SIBLING's entry (filed under another branch at a commit this push does not
+		// hold) is not: the file is judged for it only when the push touches it.
+		if slices.ContainsFunc(swept[f], func(e ledgerEntry) bool { return !siblings[e] }) {
+			if _, err := gitOut(v.root, "cat-file", "-e", base+":"+f); err == nil {
+				files = append(files, f)
+				continue
+			}
 		}
 		if !asked {
 			asked = true
@@ -941,16 +1140,16 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 				return
 			}
 		}
-		// ⛔ A ledger entry's file the push does not touch holds no guard the push
-		// removed, whatever a sibling branch swept there. A function the push
-		// moved to another file of the package is the file's own removal.
+		// A file the base does not hold has no guard to lose unless the push names it.
+		// A function the push moved to another file of the package is the file's own
+		// removal.
 		if slices.Contains(touched, f) || movedTo(v.root, head, f, touched, swept[f], pkgs) {
 			files = append(files, f)
 		}
 	}
 	var gone []removal
 	for _, f := range files {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, swept[f])
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, swept[f], siblings)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
@@ -971,7 +1170,15 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
+	strays, err := strayTrailers(v.root, base)
+	if err != nil {
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
+		return
+	}
 	for _, r := range gone {
+		if _, ok := why[r.trailerKeyOf()]; !ok && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
+			v.stray = append(v.stray, r.trailerKeyOf())
+		}
 		if reason, ok := why[r.trailerKeyOf()]; ok {
 			v.allowed = append(v.allowed, fmt.Sprintf("refusal REMOVED, allowed by %s: %s — %s", trailerKey, r, reason))
 			continue

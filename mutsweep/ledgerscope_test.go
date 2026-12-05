@@ -55,7 +55,10 @@ func TestADraftOfAGuardTheBaseHoldsIsNotJudged(t *testing.T) {
 		"2a3beac156391072a5a99600a2681e4ba83795e8",
 		"71dd5c1c3fb2b929671e94ce47e26790dff064bb",
 	}
-	for i, filedUnder := range []string{"other", "feature"} {
+	// ⛔ Only ANOTHER branch's entries: an entry filed under the pushed branch for a
+	// file the base holds is judged even when the push does not touch the file (round
+	// 5), so a draft of its own that rewrote a base guard's body needs a trailer.
+	for i, filedUnder := range []string{"other"} {
 		var es []ledgerEntry
 		for _, r := range fns["hasSource"].refs {
 			for _, body := range []string{r.body, "{ return true ; } ;"} {
@@ -63,13 +66,6 @@ func TestADraftOfAGuardTheBaseHoldsIsNotJudged(t *testing.T) {
 					ledgerEntry{path, "hasSource", r.cond, body, base, base},
 					ledgerEntry{path, "hasSource", r.cond, body, unknown[i], base},
 					ledgerEntry{path, "hasSource", r.cond, body, unknown[i+2], unknown[i+2]})
-			}
-		}
-		if filedUnder == "feature" {
-			// the pushed branch's own entries are judged against a base it holds
-			es = es[:0]
-			for _, r := range fns["hasSource"].refs {
-				es = append(es, ledgerEntry{path, "hasSource", r.cond, "{ return true ; } ;", unknown[i], base})
 			}
 		}
 		if err := addToLedger(root, filedUnder, es); err != nil {
@@ -136,7 +132,7 @@ func TestAGuardTheBaseHoldsAndTheBranchRemovesIsRefusedByTheDiff(t *testing.T) {
 		t.Fatalf("refs %v, %v", fns, err)
 	}
 	r := fns["Total"].refs[0]
-	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, r.body, fakeID, base}}); err != nil {
+	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, "{ return 0 , nil ; } ;", fakeID, base}}); err != nil {
 		t.Fatal(err)
 	}
 	if v := judged(t, work); len(v.removed) != 1 {

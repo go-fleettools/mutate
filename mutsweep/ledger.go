@@ -55,30 +55,43 @@ package main
 //     strengthened before its commit). Never a text that merely contains it
 //     (`cerr != nil` is not `err != nil`), never an `||`; each HEAD guard answers ONE
 //     entry, chosen by a maximum bipartite matching (entries x HEAD guards); the body
-//     is not compared, a draft's is not what was committed, except that a body made
-//     a bare return of zero values (`nil`, `error(nil)`, `nil, nil`, `T{}`), or a
-//     condition made one no input satisfies (`x && false`, `x && !x`, `len(p) < 0`),
-//     which the entry's was not, is not the same guard. A draft strengthened or
+//     is not compared, a draft's is not what was committed, except that a body
+//     different from the entry's must be SEEN to refuse (a return whose last result
+//     is a call, or a name the body does not declare, a panic of a non-nil value, a
+//     Fatal, an os.Exit of non-zero): the rule is positive because a list of the
+//     spellings of "success" cannot be completed. A condition made one no input
+//     satisfies (`x && false`, `x && !x`, `len(p) < 0`) is read as dead on the HEAD
+//     side only, as a courtesy and NOT a boundary: other never-true conditions (`n != n`,
+//     an `X` true only under `go test`) are not seen, and a base guard is never excused
+//     by it. A guard whose condition calls anything but len and cap is never read
+//     as dead. A draft strengthened or
 //     rewritten between two sweeps leaves TWO entries (their bodies differ, or their
 //     conditions do), and the one guard HEAD holds answers one of them: the other is
 //     refused, and a Refusal-Removed trailer says why. That false red is deliberate:
 //     merging two entries because they share a condition lets a deleted guard hide
 //     behind a re-sweep (go-fleettools/mutate#57, round 3);
-//   - a ledger entry's file is judged when a commit of the push base..HEAD names it
-//     (a merge against its first parent; the index and working tree too in
-//     working-tree mode), or when a file the push names, in the same package
-//     directory, now defines the entry's function (a draft moved to another file).
+//   - an entry swept on THIS branch for a file the base holds is judged whether or
+//     not the push touches the file (a guard committed, swept and reset away on the
+//     same branch leaves no commit naming it, yet the force-push removes a guard
+//     that was seen); the cost is that a draft refused on a base file needs an
+//     honest Refusal-Removed trailer. For a file the base does not hold, the entry is
+//     judged when a commit of base..HEAD names it (a merge against its first
+//     parent; the index and working tree too in working-tree mode), or when a file
+//     the push names, in the same package directory, now defines the entry's
+//     function (a draft moved to another file);
+//   - an entry swept under ANOTHER branch (a sibling: its commit unknown here, or
+//     the base itself) never answers for this branch's guards except by provenance:
+//     a sibling's entry is absorbed by one same-condition guard of the base, whatever
+//     its body, one entry per base guard, so a sibling's body edit is not this
+//     branch's removal; one filed under the branch pushed is never absorbed so.
 //
 // A guard swept and then deleted (or committed without it) on the branch that wrote
 // it is still refused. What is not: a ledger guard weakened with its condition kept or
 // strengthened (a base guard still is refused).
 //
-// ⚠ A DELIBERATE LIMIT: a draft guard added to a function of an EXISTING file, swept,
-// and reverted before any commit leaves that file as the base has it, and no commit
-// names it, so it is not judged. The pushed tree's copy equals the base: the push
-// removes no guard from published history, and a guard of the base is judged by the
-// ordinary diff. A sibling's draft cannot be told from this one by the graph, so
-// judging it would refuse every push on the same base. A test pins this.
+// A draft guard added to a function of an EXISTING file, swept and reverted before
+// any commit, is therefore refused too (it was withdrawn from the ledger's view of
+// this branch, see above): say why in a Refusal-Removed trailer.
 //
 // ⚠ A DELIBERATE LIMIT (B2): a draft function MOVED to another package directory, or
 // RENAMED, is not followed: the entry is judged in its own file's directory and under
@@ -90,6 +103,10 @@ package main
 //
 // ⚠ LIMITS:
 //
+//   - known and not closed (as on v0.21.3): identical guards of one function are one
+//     entry, so one of two can go; a helper's guard swept with its caller's also
+//     answers the caller's deleted entry; a file tagged out of every build keeps its
+//     guards on the removal side and is skipped on the sweep side.
 //   - a branch swept from a detached HEAD, or in a repository without an origin to
 //     take a base from, is not recorded.
 //   - a branch both rebased AND renamed loses its entries: its commits are no
@@ -476,38 +493,61 @@ func idsOf(l ledger) ([]string, error) {
 // An entry that cannot be read, or git failing to answer, is an error that names
 // the ledger: the caller refuses the push, it never judges "nothing".
 func branchLedger(root string) (map[string][]ledgerEntry, error) {
+	out, _, err := branchLedgerFor(root)
+	return out, err
+}
+
+// branchLedgerFor is branchLedger and, besides, the entries that are a SIBLING's: filed
+// under another branch, and by a commit this push does not hold. Such an entry is a
+// draft of work that is not this push's (see overlay).
+func branchLedgerFor(root string) (map[string][]ledgerEntry, map[ledgerEntry]bool, error) {
 	out := map[string][]ledgerEntry{}
 	l, err := readLedger(root)
 	if err != nil {
-		return out, err
+		return out, nil, err
 	}
 	dir, name, _ := ledgerAt(l.Repo)
 	file := filepath.Join(dir, name)
 	ids, err := idsOf(l)
 	if err != nil {
-		return out, fmt.Errorf("branch ledger %s: %w", file, err)
+		return out, nil, fmt.Errorf("branch ledger %s: %w", file, err)
 	}
 	if len(ids) == 0 {
-		return out, nil
+		return out, nil, nil
 	}
 	r, err := reachOf(root, ids)
 	if err != nil {
-		return out, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
+		return out, nil, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
 	}
 	here := branchOf(root)
+	sibling, own := map[ledgerEntry]bool{}, map[ledgerEntry]bool{}
 	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
 		for _, e := range l.Branches[branch] {
 			if branch == here && !r.known[e.Base] {
 				// ⛔ The pushed branch's own entry, against a base this repository does
 				// not hold: it is not "another history's", it is unjudgeable.
-				return out, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
+				return out, nil, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
 			}
 			if r.inHead[e.Base] && (branch == here || !r.known[e.Commit] || r.inHead[e.Commit]) {
 				out[e.File] = append(out[e.File], e)
+				// A sibling's draft: filed under another branch, at a commit this
+				// repository does not hold or at the merge base itself (the working
+				// tree of the base, no commit of its own). The graph cannot tell it
+				// from the push's own work, so it is the base guard's to answer. An
+				// entry of the pushed branch, or of a commit of this history past the
+				// base, is this push's own whoever else filed the same text.
+				if branch != here && (!r.known[e.Commit] || e.Commit == e.Base) {
+					sibling[e] = true
+				} else {
+					own[e] = true
+				}
 			}
 		}
 	}
-	return out, nil
+	for e := range own {
+		delete(sibling, e)
+	}
+	return out, sibling, nil
 }
 
 // overlay adds the ledger's refusals of file f to the base's, where it does not
@@ -516,13 +556,26 @@ func branchLedger(root string) (map[string][]ledgerEntry, error) {
 // same function: condition AND body identical, one entry per base guard. Two
 // entries are never merged because they share a condition: a re-sweep removes and
 // replaces nothing (see the header).
-func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
+//
+// ⛔ A SIBLING's entry (branchLedgerFor) is also answered by a base guard of the same
+// CONDITION whatever its body, one entry per base guard: another branch's draft of
+// that guard's body (a swept edit it reverted) is no obligation of this push, which
+// keeps the guard as the base has it, and a deletion of the guard is the diff's
+// removal (the round-4 false red). Only a sibling's: the push's own entries are
+// answered by an identical guard alone, so a second same-condition guard that this
+// branch wrote, swept and deleted is still refused.
+func overlay(base pkgFuncs, f string, extra []ledgerEntry, siblings ...map[ledgerEntry]bool) {
 	if base[f] == nil {
 		base[f] = map[string]*fnRefusals{}
 	}
+	sibling := map[ledgerEntry]bool{}
+	for _, s := range siblings {
+		maps.Copy(sibling, s)
+	}
 	// absorbs is how many entries of an identical guard each function's own base
-	// guards answer.
-	absorbs, filed := map[string]int{}, map[string]bool{}
+	// guards answer; byCond is how many base guards of a condition no entry has
+	// answered yet.
+	absorbs, byCond, filed := map[string]int{}, map[string]int{}, map[string]bool{}
 	for _, e := range extra {
 		fn := base[f][e.Fn]
 		if fn == nil {
@@ -543,8 +596,22 @@ func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
 				}
 			}
 		}
+		k := e.Fn + "\x00" + e.Cond
+		if _, seen := byCond[k]; !seen {
+			byCond[k] = 0
+			for _, x := range fn.refs {
+				if !x.swept && x.cond == e.Cond {
+					byCond[k]++
+				}
+			}
+		}
 		if absorbs[id] > 0 {
 			absorbs[id]--
+			byCond[k] = max(byCond[k]-1, 0)
+			continue
+		}
+		if sibling[e] && byCond[k] > 0 {
+			byCond[k]--
 			continue
 		}
 		fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body, swept: true})

@@ -594,7 +594,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		fail func(args []string) bool // which git call fails
 		want string
 	}{
-		{"the file list", removing, func(a []string) bool { return len(a) > 3 && a[0] == "diff" && a[3] == "--diff-filter=MD" },
+		{"the file list", removing, func(a []string) bool { return a[0] == "diff" && slices.Contains(a, "--diff-filter=MD") },
 			"NOT JUDGED refusals removed: "},
 		{"the list of what the push touches", func(t *testing.T) string {
 			work := removing(t)
@@ -622,6 +622,9 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
 			"NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
+			"NOT JUDGED refusals removed: "},
+		// The trailers were read; only the messages' text, for a stray trailer, fails.
+		{"the messages", removing, func(a []string) bool { return a[0] == "log" && slices.Contains(a, "--format=%B") },
 			"NOT JUDGED refusals removed: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -232,6 +232,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -357,6 +358,17 @@ func underSkippedDir(f string) bool {
 	return false
 }
 
+// markerAdded says whether the generated-code marker of f at HEAD is the push's own:
+// the base held the file without it, or this branch swept the file (a ledger entry
+// names it). A ledger that cannot be read says no: the removal side reports it.
+func markerAdded(root, base, f string) bool {
+	if was, err := gitOut(root, "show", base+":"+f); err == nil && !isGenerated(was) {
+		return true
+	}
+	swept, _, err := branchLedgerFor(root)
+	return err == nil && len(swept[f]) > 0
+}
+
 // judgeFile decides one pushed file, on the refusals the push CHANGED (#24): a
 // guard whose condition line is in the diff against base. The others were there
 // before this push and are not its to answer for -- they are judged when their
@@ -367,7 +379,11 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
-	if isGenerated(src) {
+	// ⛔ A marker the push ADDS to a file this branch swept (a ledger entry names it) or
+	// to a file the base held unmarked does not switch the gate off: the removal side
+	// reads a file as generated only when both sides are (removalsIn), and the sweep
+	// side must not be quieter. A generated file nobody swept is skipped and said.
+	if isGenerated(src) && !markerAdded(v.root, base, f) {
 		v.generated = append(v.generated, f)
 		return
 	}
@@ -635,7 +651,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
-	var broken, unread, failed []string
+	var broken, unread, failed, stray []string
 	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
 	// and a package that cannot be read are answered by a trailer or a fix, never
 	// by the variable, so they are read BEFORE it, on every path. What git could
@@ -653,6 +669,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		said = append(said, v.allowed...)
 		removals = append(removals, v.removed...)
+		stray = append(stray, v.stray...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}
@@ -722,6 +739,11 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
+			for _, k := range stray {
+				fmt.Fprintln(stderr, "⚠ a trailer outside the last paragraph is not read by git; move it into the trailer block:")
+				fmt.Fprintln(stderr, "  the "+trailerKey+" line for "+k+" is in a paragraph above the last one of its message,")
+				fmt.Fprintln(stderr, "  so it answers nothing (git interpret-trailers reads the LAST paragraph only).")
+			}
 		}
 		if len(failed) > 0 {
 			refuseFailed(stderr, failed)

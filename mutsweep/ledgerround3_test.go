@@ -216,12 +216,11 @@ func TestADraftMovedToAnotherFileWithoutItsGuardIsRefused(t *testing.T) {
 	}
 }
 
-// A DELIBERATE LIMIT, pinned so that a change to it is seen: a draft guard added to
-// a function of an existing file, swept, and reverted before any commit leaves the
-// file as the base has it, and no commit names it. The pushed tree holds the
-// base's copy, so the push removes nothing from published history; a guard of the
-// base is judged by the ordinary diff.
-func TestADraftRevertedInAFileNoCommitNamesIsADeliberateLimit(t *testing.T) {
+// A draft guard added to a function of an existing file, swept on this branch, and
+// reverted before any commit leaves the file as the base has it and no commit names
+// it. It is judged all the same (round 5): the same shape is a guard committed,
+// pushed and reset away, and a draft's refusal needs an honest Refusal-Removed trailer.
+func TestADraftRevertedInAFileNoCommitNamesIsRefusedLikeAResetGuard(t *testing.T) {
 	work := rdRepo(t)
 	putFile(t, work, "o.go", rdBaseDraft)
 	sweepFile(t, work, "o.go", rdBaseDraft)
@@ -229,8 +228,8 @@ func TestADraftRevertedInAFileNoCommitNamesIsADeliberateLimit(t *testing.T) {
 	putFile(t, work, "h.go", "package g\n\nfunc H() int { return 2 }\n")
 	commitAllFiles(t, work, "something else")
 	v := judged(t, work)
-	if got := removedOf(v); len(got) != 0 || len(v.unread) != 0 || len(v.failed) != 0 {
-		t.Errorf("the limit moved: removed %q unread %q failed %q", got, v.unread, v.failed)
+	if got := removedOf(v); len(got) != 1 || got[0] != "o.go:O  if x < 0" || len(v.unread) != 0 || len(v.failed) != 0 {
+		t.Errorf("removed %q unread %q failed %q", got, v.unread, v.failed)
 	}
 }
 
