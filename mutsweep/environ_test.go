@@ -90,6 +90,8 @@ func main() {
 	to := flag.String("to", "", "")
 	flag.String("name", "", "")
 	flag.Bool("echo", false, "")
+	flag.String("unread-exit", "", "")
+	flag.String("caught-exit", "", "")
 	flag.Parse()
 	if c := os.Getenv("STANDIN_COUNT"); c != "" {
 		f, _ := os.OpenFile(c, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)

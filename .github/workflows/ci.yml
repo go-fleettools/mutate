@@ -124,7 +124,7 @@ jobs:
       - name: coverage
         run: |
           set -eu
-          go test -count=1 -coverpkg=./mutsweep,./internal/atomicwrite -coverprofile=cover.out ./mutsweep ./internal/atomicwrite
+          go test -count=1 -coverpkg=./mutsweep,./internal/atomicwrite,./internal/exitset -coverprofile=cover.out ./mutsweep ./internal/atomicwrite ./internal/exitset
           # covblocks is a tool of the side module tools/covblocks (pinned
           # there): go run pkg@version hits sum.golang.org for the LATEST tag.
           go tool -modfile=tools/covblocks/go.mod covblocks --max 0 cover.out

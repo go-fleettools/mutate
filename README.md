@@ -224,10 +224,37 @@ The baseline costs one run of the command, against one per guard.
 | **SURVIVED** | the suite stayed green: nothing holds it |
 | **not a mutant** | neither mutation compiled (the deletion, then `false && (C)`, see below). Before the fallback this was often **half** of everything tried — 242 of 574 — and counting it either way is wrong |
 | **HUNG** | no answer in time. The guard is load-bearing *and* nothing says so: a timeout names no cause and costs a runner its whole budget |
+| **UNREAD** | the command's exit status says nothing about the mutation (runner down or busy, signal, unknown code, see below): no verdict, the sweep is incomplete, exit 5 |
 
 `caught`, `caught by PANIC`, `SURVIVED` and `HUNG` are the ones that decide the
 exit status: it is **non-zero** when anything survived, hung, or was caught only
 by a panic, so a sweep can stand as a CI gate.
+
+#### A non-zero exit is not always a failed test: UNREAD
+
+`go test` prints a final `FAIL` status when a package test fails
+([cmd/go, Test packages](https://pkg.go.dev/cmd/go#hdr-Test_packages); the page
+gives no number, and the exit status 1 is what the tool does in practice).
+A remote runner such as `offload test` exits 71 to 77 when its host is
+unreachable, overloaded, out of slots, or spoke a bad protocol, from the
+sysexits range 64 to 78 ([sysexits(3)](https://man.freebsd.org/cgi/man.cgi?query=sysexits)).
+Reading those as "the suite went red" counted a mutant nobody ran as **caught**,
+a false green. Now the exit status of the command is classified:
+
+| status | read as |
+| --- | --- |
+| 0 | the suite passed: SURVIVED |
+| in `-caught-exit` (default `1`) | a test failed: caught |
+| in `-unread-exit` (default `64-78`; wins over `-caught-exit`) | **UNREAD**: says nothing about the mutation |
+| killed by a signal, command not started, any other status (2, 99, 137...) | **UNREAD** |
+
+Lists are comma-separated numbers and ranges (`64-78,137`); overlapping lists or a
+malformed one are refused with exit 2. `mutate` itself exits **5** for an UNREAD
+mutant. `mutsweep` then reports the sweep as **INCOMPLETE**: exit **5** (it outranks
+survived), **no record is filed** (the older one is left alone, and the `-hook`
+gate does not clear), and each unread guard is listed with the last lines of its
+output. A baseline run with such a status is reported as infrastructure, not as
+a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
 
 #### When the machine fails, there is no verdict
 

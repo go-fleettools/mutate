@@ -33,9 +33,14 @@
 //
 // It exits 0 only when the command FAILED, which is the point: a mutation
 // the tests survive is a hole, and this says so in those words.
+//
+// "Failed" means a status in -caught-exit (default 1, `go test`'s). Any other
+// non-zero status -- a remote runner's 71-77, a signal, an unknown 99 -- is
+// UNREAD: exit 5, never a kill. See -unread-exit.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -49,6 +54,7 @@ import (
 	"syscall"
 
 	"github.com/go-fleettools/mutate/internal/atomicwrite"
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -64,7 +70,22 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		"on a caught mutation, print the command's output to stdout. For mutsweep, which reads it to tell an assertion from a panic")
 	wantPass := fs.Bool("expect-pass", false,
 		"invert: succeed when the command still PASSES. For a mutation that must NOT matter")
+	unreadList := fs.String("unread-exit", exitset.DefaultUnread,
+		"exit statuses of the command that say NOTHING about the mutation (a remote runner's host-unreachable,\n"+
+			"overloaded, protocol failure): exit 5 instead of 0 or 1. LIST is `71-77,99`")
+	caughtList := fs.String("caught-exit", exitset.DefaultCaught,
+		"exit statuses that mean a test FAILED (go test: 1). Any other non-zero status is unread")
 	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	unread, uerr := exitset.Parse(*unreadList, exitset.DefaultUnread)
+	caught, cerr := exitset.Parse(*caughtList, exitset.DefaultCaught)
+	if err := errors.Join(uerr, cerr); err != nil {
+		fmt.Fprintln(stderr, "mutate:", err)
+		return 2
+	}
+	if n := exitset.Overlap(caught, unread); n != 0 {
+		fmt.Fprintf(stderr, "mutate: exit status %d is in both -caught-exit and -unread-exit\n", n)
 		return 2
 	}
 	cmd := fs.Args()
@@ -108,6 +129,18 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mutate: %s DID NOT COMPILE — rewrite the mutation, this proves nothing\n", m.label())
 		fmt.Fprint(stderr, indent(string(out)))
 		return 2
+	}
+
+	// ⛔ A NON-ZERO STATUS IS NOT YET "THE TEST FAILED". A remote runner exits
+	// 71-77 when its host is unreachable or overloaded, a killed command has no
+	// status at all, and read as failures they are kills: a false green sweep.
+	// Only a status the caller names as a test failure (default 1, go test's)
+	// counts; anything else is UNREAD, and says so with its own exit status.
+	if runErr != nil && exitset.Classify(exitCode(runErr), caught, unread) == exitset.Unread {
+		fmt.Fprintf(stderr, "mutate: %s — UNREAD: the command %s, which is not a test failure (-caught-exit %s); "+
+			"this says nothing about the mutation\n", m.label(), describeExit(runErr), *caughtList)
+		fmt.Fprint(stderr, indent(lastLines(string(out), 5)))
+		return exitUnread
 	}
 
 	passed := runErr == nil
@@ -224,7 +257,36 @@ func (m *mutation) apply() error {
 const (
 	exitEnvironment = 3 // the mutation could not be written
 	exitRestore     = 4 // the file could not be put back and still holds the mutation
+	exitUnread      = 5 // the command exited with a status that is not a test failure
 )
+
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode() // -1 when a signal ended it
+	}
+	return -1 // it never started
+}
+
+func describeExit(err error) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return "could not be started: " + err.Error()
+	}
+	if ee.ExitCode() < 0 {
+		return "was ended by a signal (" + ee.ProcessState.String() + ")"
+	}
+	return fmt.Sprintf("exited with status %d", ee.ExitCode())
+}
+
+// lastLines is the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (m *mutation) restore() error {
 	m.mu.Lock()

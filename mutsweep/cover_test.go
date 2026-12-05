@@ -714,14 +714,22 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 func main() {
 	for _, a := range os.Args[1:] {
 		if a == "-h" {
-			fmt.Println("-echo")
+			help := "-echo\n-unread-exit"
+			if h, ok := os.LookupEnv("STUB_HELP"); ok {
+				help = h
+			}
+			fmt.Println(help)
 			return
 		}
+	}
+	if f := os.Getenv("STUB_ARGS"); f != "" {
+		os.WriteFile(f, []byte(strings.Join(os.Args[1:], " ")), 0o644)
 	}
 	fmt.Print(os.Getenv("STUB_OUT"))
 	n, _ := strconv.Atoi(os.Getenv("STUB_EXIT"))

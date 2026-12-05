@@ -32,12 +32,17 @@ const (
 const (
 	exitEnvironment = 3
 	exitRestore     = 4
+	// exitUnread: at least one mutant, or the baseline, got a status from the test
+	// command that is not a test failure (a remote runner's host down, a signal, an
+	// unknown code). The sweep is incomplete; no record is filed.
+	exitUnread = 5
 )
 
 // mutate's own exit codes, which main.go in the repository root defines.
 const (
 	mutateEnvironment = 3 // the mutation could not be written
 	mutateRestore     = 4 // the file could not be put back
+	mutateUnread      = 5 // the command's status was not a test failure
 )
 
 // environmentSigns are what the operating system says when it, and not the code,

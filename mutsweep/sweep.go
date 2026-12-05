@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-fleettools/mutate/internal/atomicwrite"
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // verdict is what one deleted guard did to the suite.
@@ -26,6 +27,10 @@ const (
 	noBuild  verdict = "not a mutant"
 	unrun    verdict = "NOT RUN" // mutate itself could not be started
 	hung     verdict = "HUNG"    // no answer in time: held, but only by a timeout
+	// unread: the command exited with a status that is not a test failure (a
+	// remote runner's host unreachable, a signal, an unknown code). Neither caught
+	// nor survived; the sweep is incomplete, exits 5 and files no record.
+	unread verdict = "UNREAD"
 	// caughtByPanic is red, but only through a runtime panic: no test failed by
 	// an assertion. It is counted apart from caught and read like SURVIVED.
 	caughtByPanic verdict = "caught by PANIC"
@@ -135,14 +140,19 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 // "the mutant did not compile": every mutant of a sweep read as "not a mutant",
 // which does not fail the gate, so a sweep that RAN NOTHING exited 0. Asked first,
 // so that is refused before any time is spent.
+func baselineUnread(cfg config, err error) bool {
+	caught, unread, _ := cfg.exitSets()
+	return exitset.Classify(exitCode(err), caught, unread) == exitset.Unread
+}
+
 func supportsEcho(bin string) error {
 	out, err := exec.Command(bin, "-h").CombinedOutput()
 	if err != nil && exitCode(err) < 0 {
 		return fmt.Errorf("could not run %q: %v", bin, err)
 	}
-	if !strings.Contains(string(out), "-echo") {
-		return fmt.Errorf("%q does not understand -echo, which mutsweep needs to tell a panic from an assertion "+
-			"— every mutant would be rejected and nothing would run; install the mutate that comes with this mutsweep "+
+	if !strings.Contains(string(out), "-echo") || !strings.Contains(string(out), "-unread-exit") {
+		return fmt.Errorf("%q does not understand -echo and -unread-exit, which mutsweep needs to tell a panic from an assertion "+
+			"and a failed test from a runner that could not run it — every mutant would be rejected and nothing would run; install the mutate that comes with this mutsweep "+
 			"(go install github.com/go-fleettools/mutate@latest)", bin)
 	}
 	return nil
@@ -193,6 +203,15 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 			"below it could mean anything — raise -timeout past what the suite itself takes\n%s\n",
 			cfg.timeout, lastOf(out))
 		return 0, 2
+	case err != nil && baselineUnread(cfg, err):
+		// A status that is not a test failure (a remote runner's host down, a
+		// signal, an unknown code) says nothing about the suite: it is the
+		// infrastructure, not a red baseline.
+		fmt.Fprintf(stderr, "mutsweep: infrastructure, not a red suite: the command exited with a status that is not "+
+			"a test failure (%v) with nothing mutated, so no verdict below it could be read — "+
+			"fix the runner, or list the status in -caught-exit if it does mean a failed test\n%s\n",
+			err, lastOf(out))
+		return 0, exitUnread
 	case err != nil:
 		fmt.Fprintf(stderr, "mutsweep: the command FAILS with nothing mutated, so every guard would be reported "+
 			"as caught and the sweep would read as a clean one — fix the suite first\n%v\n%s\n",
@@ -273,7 +292,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
 	defer cancel()
 
-	argv := append([]string{
+	argv := []string{
 		// -echo: a caught mutant's output is what says whether it went red by an
 		// assertion or by a panic, and mutate prints it only when asked.
 		"-echo",
@@ -281,8 +300,15 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		"-from", g.from,
 		"-to", g.to,
 		"-name", fmt.Sprintf("%s:%d %s", g.file, g.line, trim(g.cond, 40)),
-		"--",
-	}, cmd...)
+	}
+	// The lists as typed; empty leaves mutate's own defaults, which are the same.
+	if cfg.unreadExit != "" {
+		argv = append(argv, "-unread-exit", cfg.unreadExit)
+	}
+	if cfg.caughtExit != "" {
+		argv = append(argv, "-caught-exit", cfg.caughtExit)
+	}
+	argv = append(append(argv, "--"), cmd...)
 
 	// The bytes as they are now, so a restore cannot depend on finding text.
 	// It must not: when a guard's text is unique the replacement is EMPTY, and
@@ -367,6 +393,10 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		r.verdict, r.note = unrun, "mutate rejected a flag: "+trim(strings.TrimSpace(lastLine(string(out))), 70)
 	case strings.Contains(string(out), "DID NOT COMPILE"):
 		r.verdict, r.note, r.compileFail = noBuild, firstBuildError(string(out)), true
+	case exitCode(err) == mutateUnread:
+		// The command's status was not a test failure (a remote runner's host is
+		// down, a signal, an unknown code): no verdict, never a kill.
+		r.verdict, r.note = unread, unreadNote(string(out))
 	case exitCode(err) == 1:
 		r.verdict, r.note = survived, took.Round(time.Second).String()
 	case exitCode(err) < 0:
@@ -403,6 +433,22 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 			needed = append(needed, r)
 		}
 	}
+	if counts[unread] > 0 {
+		fmt.Fprintf(stderr, "::error::%d of them are UNREAD: the command's exit status was not a test failure "+
+			"(a runner's host down or busy, a signal, an unknown code), so there is NO verdict for them — "+
+			"this sweep is INCOMPLETE, is not a pass and files no record\n", counts[unread])
+		for _, r := range rs {
+			if r.verdict == unread {
+				fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n      %s\n", r.verdict, r.file, r.line, trim(r.cond, 70), r.note)
+			}
+		}
+	}
+	if counts[unread] > 0 {
+		for _, r := range needed {
+			fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
+		}
+		return exitUnread
+	}
 	if counts[unrun] > 0 {
 		return 1
 	}
@@ -436,6 +482,28 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stderr, "writing a test, and read the END of the function -- most of them are held")
 	fmt.Fprintln(stderr, "by something further in.")
 	return 1
+}
+
+// unreadNote is mutate's UNREAD line (which names the status) and the last lines
+// the command printed, on one line: what a reader needs to tell a down host from
+// anything else.
+func unreadNote(out string) string {
+	var said, tail []string
+	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if strings.Contains(line, "— UNREAD:") {
+			said = append(said, trim(strings.TrimSpace(line), 160))
+		} else if strings.HasPrefix(line, "    ") {
+			tail = append(tail, strings.TrimSpace(line))
+		}
+	}
+	note := "the command's exit status is not a test failure"
+	if len(said) > 0 {
+		note = said[len(said)-1]
+	}
+	if len(tail) > 0 {
+		note += " | last output: " + trim(strings.Join(tail, " / "), 300)
+	}
+	return note
 }
 
 func exitCode(err error) int {

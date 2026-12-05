@@ -103,7 +103,7 @@ func contentKey(src []byte) string {
 
 // needsReading is the set report() lists under "what nothing holds".
 func needsReading(v verdict) bool {
-	return v == survived || v == hung || v == caughtByPanic
+	return v == survived || v == hung || v == caughtByPanic || v == unread
 }
 
 // lookupRecord returns the record for a content key, and whether there is one.
@@ -202,6 +202,9 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 	for _, r := range results {
 		if r.verdict == unrun {
 			return errors.New("mutate could not be started for some guards, so no verdict here is about the code")
+		}
+		if r.verdict == unread {
+			return errors.New("the command's exit status was not a test failure for some guards, so the sweep is incomplete")
 		}
 	}
 	byFile := map[string][]result{}
