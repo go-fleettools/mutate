@@ -182,3 +182,40 @@ func TestSettingCoreHooksPathIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// gitpush -C judges the directory it names, not the session's: an unswept
+// session directory does not refuse a push from a clean clone, and the same
+// push from the unswept one is still refused. A -C that cannot be read is
+// refused as unreadable, never allowed.
+func TestDashCJudgesTheTargetNotTheSessionDirectory(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	root := filepath.Dir(work)
+	clean := filepath.Join(root, "clean")
+	gitIn(t, root, "clone", "-q", filepath.Join(root, "origin.git"), clean)
+	wk, cl := filepath.ToSlash(work), filepath.ToSlash(clean)
+	if code, _, why := hookOn(t, work, "gitpush origin feature"); code != 2 {
+		t.Fatalf("control: the unswept session directory is not refused (exit %d)\n%s", code, why)
+	}
+	for _, cmd := range []string{
+		"gitpush -C " + cl + " -u origin feature",
+		"gitpush --dir " + cl + " -u origin feature",
+		"gitpush -C ../clean -u origin feature",
+	} {
+		if code, _, why := hookOn(t, work, cmd); code != 0 {
+			t.Errorf("%q from the unswept directory: exit %d, want 0 (the target is clean)\n%s", cmd, code, why)
+		}
+	}
+	if code, _, why := hookOn(t, clean, "gitpush -C "+wk+" -u origin feature"); code != 2 || !strings.Contains(why, "in ") {
+		t.Errorf("-C into the unswept directory from a clean one: exit %d, want refused\n%s", code, why)
+	}
+	for _, cmd := range []string{
+		"gitpush -C " + cl + "/nope -u origin feature",
+		`gitpush -C "$D" -u origin feature`,
+		"gitpush -C",
+	} {
+		if code, _, why := hookOn(t, clean, cmd); code != 2 {
+			t.Errorf("%q: exit %d, want refused as unreadable\n%s", cmd, code, why)
+		}
+	}
+}
