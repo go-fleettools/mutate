@@ -74,10 +74,15 @@ func TestTheExitStatusOfTheCommandDecidesWhatTheMutantIs(t *testing.T) {
 
 // A command that cannot be started, or is killed, has no status at all: unread.
 func TestACommandThatNeverRanIsUnreadToo(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("mutate panicked on a command that could not be started: %v", r)
+		}
+	}()
 	dir := t.TempDir()
 	p := write(t, dir, "x.go", "package x\n\nconst A = 1\n")
 	code, _, errb := runMutate(t, "-file", p, "-from", "A = 1", "-to", "A = 2", "--", "/nonexistent/command")
-	if code != 5 || !strings.Contains(errb, "UNREAD") {
+	if code != 5 || !strings.Contains(errb, "UNREAD") || !strings.Contains(errb, "could not be started") {
 		t.Errorf("exit %d: %q", code, errb)
 	}
 }
@@ -112,7 +117,14 @@ func TestExpectPassDoesNotReadAnUnreadStatusAsAFailure(t *testing.T) {
 }
 
 func TestDescribeExit(t *testing.T) {
-	if got := describeExit(fmt.Errorf("could not start")); !strings.Contains(got, "could not start") {
+	// A panic here is the guard gone, so it is reported as the assertion it is.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("describeExit of an error that is not an ExitError panicked: %v", r)
+		}
+	}()
+	if got := describeExit(fmt.Errorf("could not start")); !strings.Contains(got, "could not be started") ||
+		!strings.Contains(got, "could not start") {
 		t.Errorf("describeExit = %q", got)
 	}
 	if got := lastLines("a\nb\nc\n", 2); got != "b\nc" {
