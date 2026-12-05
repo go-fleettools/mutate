@@ -54,11 +54,11 @@ func braceForms(w *syntax.Word) (forms []string, known bool) {
 			b.WriteString(protect.Replace(v))
 		case *syntax.DblQuoted:
 			for _, q := range x.Parts {
-				l, ok := q.(*syntax.Lit)
-				if !ok {
-					return nil, true
+				if l, ok := q.(*syntax.Lit); ok {
+					b.WriteString(protect.Replace(unescape(l.Value, "$`\"\\")))
+					continue
 				}
-				b.WriteString(protect.Replace(unescape(l.Value, "$`\"\\")))
+				return nil, true // a variable or substitution: the caller reads it as unreadable
 			}
 		default:
 			return nil, true
@@ -158,11 +158,15 @@ func braceBody(s string, i int) (end int, parts []string) {
 // such form; fit is false when it holds more than maxBrace words.
 func sequence(t string) (words []string, ok, fit bool) {
 	f := strings.Split(t, "..")
-	if len(f) != 2 && len(f) != 3 {
+	if len(f) > 3 {
 		return nil, false, true
 	}
+	given := len(f)
+	for len(f) < 3 {
+		f = append(f, "") // a missing end is no number and no character: no form
+	}
 	step := 1
-	if len(f) == 3 {
+	if given == 3 {
 		n, err := strconv.Atoi(f[2])
 		if err != nil || n == 0 {
 			return nil, false, true
@@ -172,7 +176,8 @@ func sequence(t string) (words []string, ok, fit bool) {
 	a, errA := strconv.Atoi(f[0])
 	b, errB := strconv.Atoi(f[1])
 	if errA == nil && errB == nil {
-		if span := max(a-b, b-a)/step + 1; span > maxBrace {
+		span := max(a-b, b-a)/max(step, 1) + 1
+		if span > maxBrace {
 			return nil, true, false
 		}
 		width := 0
@@ -183,8 +188,8 @@ func sequence(t string) (words []string, ok, fit bool) {
 		if b < a {
 			dir = -1
 		}
-		for n := a; (dir > 0 && n <= b) || (dir < 0 && n >= b); n += dir * step {
-			words = append(words, fmt.Sprintf("%0*d", width, n))
+		for k := 0; k < span; k++ {
+			words = append(words, fmt.Sprintf("%0*d", width, a+dir*step*k))
 		}
 		return words, true, true
 	}
@@ -194,11 +199,12 @@ func sequence(t string) (words []string, ok, fit bool) {
 		if rb[0] < ra[0] {
 			dir = -1
 		}
-		if span := int(max(ra[0]-rb[0], rb[0]-ra[0]))/step + 1; span > maxBrace {
+		span := int(max(ra[0]-rb[0], rb[0]-ra[0]))/max(step, 1) + 1
+		if span > maxBrace {
 			return nil, true, false
 		}
-		for c := int(ra[0]); (dir > 0 && c <= int(rb[0])) || (dir < 0 && c >= int(rb[0])); c += dir * step {
-			words = append(words, string(rune(c)))
+		for k := 0; k < span; k++ {
+			words = append(words, string(ra[0]+rune(dir*step*k)))
 		}
 		return words, true, true
 	}

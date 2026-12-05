@@ -103,6 +103,12 @@ func TestBraceForms(t *testing.T) {
 		{"x{1..9999}", nil, false},
 		{"x{1..8}{1..9}", nil, false},
 		{"x{1..0..0}y{a,b}", []string{"x{1..0..0}ya", "x{1..0..0}yb"}, true},
+		{"x{1..2..3..4}", []string{"x{1..2..3..4}"}, true},
+		{"x{a..c..0}", []string{"x{a..c..0}"}, true},
+		{"x{1..2..}", []string{"x{1..2..}"}, true},
+		{"x{a..}", []string{"x{a..}"}, true},
+		{"x{a..e..2}", []string{"xa", "xc", "xe"}, true},
+		{"x{e..a..2}", []string{"xe", "xc", "xa"}, true},
 	} {
 		f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(c.src), "")
 		if err != nil {
@@ -116,7 +122,30 @@ func TestBraceForms(t *testing.T) {
 	}
 }
 
-// zsh AUTO_CD of ~+, ~-, ~N and ~name: the directory is unknown, so the push
+// A sequence wider than maxBrace is answered at once, without being built.
+func TestSequenceBoundIsAnsweredWithoutBuilding(t *testing.T) {
+	for _, c := range []struct {
+		t    string
+		want int
+		fit  bool
+	}{
+		{"1..64", 64, true},
+		{"1..65", 0, false},
+		{"1..999999999", 0, false},
+		{"1..129..2", 0, false},
+		{"1..127..2", 64, true},
+		{"!..~", 0, false},
+		{" ..`", 0, false},
+		{" .._", 64, true},
+	} {
+		w, ok, fit := sequence(c.t)
+		if !ok || fit != c.fit || len(w) != c.want {
+			t.Errorf("%q: %d words ok=%v fit=%v, want %d words fit=%v", c.t, len(w), ok, fit, c.want, c.fit)
+		}
+	}
+}
+
+// zsh AUTO_CD of ~+,~-, ~N and ~name: the directory is unknown, so the push
 // after it is judged from a directory the reader cannot follow.
 func TestTildeFormsAreAnUnknownDirectory(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
