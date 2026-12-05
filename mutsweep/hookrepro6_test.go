@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -18,13 +19,14 @@ func TestAHiddenPushIsRefusedWhateverTheSessionDirectoryIs(t *testing.T) {
 	plain := t.TempDir()
 	wk := filepath.ToSlash(work)
 	for _, cwd := range []string{work, clean, plain} {
-		for _, c := range []struct{ name, cmd string }{
-			{"script written then run", "cd " + wk + " && cat > p.sh <<'EOF'\ngitpush origin feature\nEOF\nsh p.sh"},
-			{"script cds itself", "cat > p.sh <<'EOF'\ncd " + wk + " && gitpush origin feature\nEOF\nsh p.sh"},
-			{"CC runs it", "cd " + wk + ` && CC='sh -c "gitpush origin feature; exit 1" sh' go build ./cgo`},
+		for _, c := range []struct{ name, cmd, reason string }{
+			{"script written then run", "cd " + wk + " && cat > p.sh <<'EOF'\ngitpush origin feature\nEOF\nsh p.sh", "writes a file and runs something that is not an inert reader"},
+			{"script cds itself", "cat > p.sh <<'EOF'\ncd " + wk + " && gitpush origin feature\nEOF\nsh p.sh", "writes a file and runs something that is not an inert reader"},
+			{"CC runs it", "cd " + wk + ` && CC='sh -c "gitpush origin feature; exit 1" sh' go build ./cgo`, "the go command, which runs the programs"},
 		} {
-			if code, _, why := hookOn(t, cwd, c.cmd); code != 2 {
-				t.Errorf("%s from %s: exit %d, want refused\n%s", c.name, filepath.Base(cwd), code, why)
+			code, _, why := hookOn(t, cwd, c.cmd)
+			if code != 2 || !strings.Contains(why, c.reason) {
+				t.Errorf("%s from %s: exit %d, want refused: %s\n%s", c.name, filepath.Base(cwd), code, c.reason, why)
 			}
 		}
 	}

@@ -213,18 +213,18 @@ func TestAutoCDMarksTheDirectoryUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	for cmd, unknown := range map[string]bool{
-		"~ && gitpush origin x":                 true,
-		"clone && gitpush origin x":             true,
-		"./clone && gitpush origin x":           true,
-		dir + "/clone && gitpush origin x":      true,
-		"~/clone-not-there && gitpush origin x": false,
-		"./missing && gitpush origin x":         false,
-		"./bin/new-tool && gitpush origin x":    false,
-		"prog && gitpush origin x":              false,
-		"./prog && gitpush origin x":            false,
-		"ls && gitpush origin x":                false,
-		"missing && gitpush origin x":           false,
-		"(clone); gitpush origin x":             false,
+		"~ && gitpush origin x":                              true,
+		"clone && gitpush origin x":                          true,
+		"./clone && gitpush origin x":                        true,
+		filepath.ToSlash(dir) + "/clone && gitpush origin x": true,
+		"~/clone-not-there && gitpush origin x":              false,
+		"./missing && gitpush origin x":                      false,
+		"./bin/new-tool && gitpush origin x":                 false,
+		"prog && gitpush origin x":                           false,
+		"./prog && gitpush origin x":                         false,
+		"ls && gitpush origin x":                             false,
+		"missing && gitpush origin x":                        false,
+		"(clone); gitpush origin x":                          false,
 	} {
 		pushes, unread := scanCommand(cmd, dir)
 		if got := len(unread) > 0; got != unknown {

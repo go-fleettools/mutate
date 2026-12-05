@@ -117,6 +117,8 @@ func refuseUnreadPush(stderr io.Writer, segs []string) {
 	fmt.Fprintln(stderr, "Run `gitpush <args>` as the first word of a command, on its own (optionally behind")
 	fmt.Fprintln(stderr, "brief/env/timeout/nice/nohup/command/exec/time/stdbuf, after a plain `cd <dir> &&`,")
 	fmt.Fprintln(stderr, "not inside xargs, find -exec, a variable, or a directory change it cannot follow.")
+	fmt.Fprintln(stderr, "Never join it to other commands that run something (`go test ./... && gitpush …`,")
+	fmt.Fprintln(stderr, "a script written and run in the same line): run the push in its own call.")
 }
 
 // state is what the statements before a point have left behind.
@@ -254,9 +256,10 @@ type scanResult struct {
 
 	// why is the first reason the whole command line is JUDGED AS A PUSH ("" when
 	// none): see the header. wrote and nonInert are the two halves of the second.
-	why      string
-	wrote    bool // a file is written
-	nonInert bool // a statement runs something that is not an inert reader
+	why       string
+	mentioned bool // some script the reader parsed, decoded ones included, names gitpush
+	wrote     bool // a file is written
+	nonInert  bool // a statement runs something that is not an inert reader
 }
 
 // judge records a reason the reader cannot follow what the command line runs.
@@ -309,7 +312,7 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	if res.wrote && res.nonInert {
 		res.judge("a command line that writes a file and runs something that is not an inert reader")
 	}
-	if res.why != "" && len(res.unread) == 0 && mentions(command) {
+	if res.why != "" && len(res.unread) == 0 && (res.mentioned || mentions(command)) {
 		res.unread = append(res.unread, res.why+" in a command line that names gitpush: "+clip(command))
 	}
 	return res.pushes, res.unread
@@ -367,6 +370,9 @@ var openers = toSet("if", "while", "until", "case", "for", "select", "time", "fu
 // that names gitpush: what it runs may be the name, passed as an argument.
 func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) {
 	mention := inherit || mentions(src)
+	if mention {
+		res.mentioned = true // a decoded script (eval, sh -c, env -S) may name it when the raw line does not
+	}
 	if len(src) > maxScript || tooDeep(src) {
 		res.fail(mention, "a command too long or too deeply nested to read: "+clip(src))
 		return
@@ -725,6 +731,13 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 	name := operandOf(u.argv[0])
 	if !name.ok {
+		if forms, known := braceForms(u.argv[0]); !known {
+			s.unread(st, "a command word with more brace expansions than the reader follows ("+strconv.Itoa(maxBrace)+")")
+			return
+		} else if slices.ContainsFunc(forms, func(f string) bool { return cmdBase(f) == "gitpush" }) {
+			s.unread(st, "a brace expansion that forms gitpush")
+			return
+		}
 		s.res.judge("a command word it cannot read")
 		if s.mention {
 			s.unread(st, "a command word it cannot read, in a script that names gitpush")
@@ -812,6 +825,12 @@ func (r *scanResult) autoCD(dir, word string) bool {
 
 func autoCD(dir, word string) bool {
 	path := word
+	if strings.HasPrefix(word, "~") && word != "~" && !strings.HasPrefix(word, "~/") {
+		// ~+, ~-, ~N and ~name name a directory only the shell's own state or
+		// the user database can tell (zsh manual, Filename Expansion): unknown,
+		// so treated as a directory change.
+		return true
+	}
 	if word == "~" || strings.HasPrefix(word, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -839,12 +858,37 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state)
 	case !inert(base, u.argv):
 		s.res.nonInert = true
 	}
+	if base == "git" && setsHooksPath(u.argv[1:]) {
+		s.res.protect(s, st)
+	}
 	if writerCmds[base] || outputOption(base, u.argv) {
 		s.res.wrote = true
 		if protectedWrite(s.text(st)) {
 			s.res.protect(s, st)
 		}
 	}
+}
+
+// setsHooksPath reports a git command that sets core.hooksPath, the setting that
+// moves the hooks away: `git config core.hooksPath x`, `git -c core.hooksPath=x …`.
+// A read (--get, --list…) is no write.
+func setsHooksPath(args []*syntax.Word) bool {
+	named, read, config := false, false, false
+	for _, w := range args {
+		t, _ := wordText(w)
+		t = strings.ToLower(t)
+		switch {
+		case strings.Contains(t, "hookspath="): // `-c core.hooksPath=x`, `config core.hooksPath=x`
+			return true
+		case strings.Contains(t, "hookspath"):
+			named = true
+		case t == "config":
+			config = true
+		case t == "--get" || t == "--get-all" || t == "--get-regexp" || t == "--list" || t == "-l":
+			read = true
+		}
+	}
+	return named && !(config && read)
 }
 
 // goQuiet reports a go command that runs nothing: see goReadOnly. An

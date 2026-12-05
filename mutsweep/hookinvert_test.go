@@ -328,7 +328,7 @@ func TestBraceExpansionIsNotALiteralWord(t *testing.T) {
 		"{1..2}gitpush origin feature",
 	} {
 		code, _, errb, _ := review58Run(c, cwd)
-		if code != 2 || !strings.Contains(errb, "a command word it cannot read") {
+		if code != 2 || !(strings.Contains(errb, "a command word it cannot read") || strings.Contains(errb, "a brace expansion that forms gitpush")) {
 			t.Errorf("%q: exit %d, want a refusal of an unreadable command word\n%s", c, code, errb)
 		}
 	}

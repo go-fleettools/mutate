@@ -56,8 +56,8 @@ func TestGitpushDashCIsJudgedFromItsDirectory(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		"gitpush -C " + filepath.Join(parent, "nope") + " origin feature",
-		"gitpush -C " + t.TempDir() + " origin feature", // exists, not a work tree
+		"gitpush -C " + filepath.ToSlash(filepath.Join(parent, "nope")) + " origin feature",
+		"gitpush -C " + filepath.ToSlash(t.TempDir()) + " origin feature", // exists, not a work tree
 		"gitpush -C",
 	} {
 		if code, why := run(work, cmd); code != 2 || !strings.Contains(why, "a push the hook cannot read") {
