@@ -87,14 +87,17 @@ func TestCommitsHangingOffUnrelatedRemotePointsFallBackToTheOldBase(t *testing.T
 	}
 }
 
-// S2. A remote given as a URL cannot be named <remote>/<branch>: it has no
-// remote-tracking default branch, so there is no wide base and the push is
-// refused (no URL stands in for a name, and no other remote's refs do).
-func TestARemoteGivenAsAURLIsRefused(t *testing.T) {
+// S2. A remote given as a URL changes nothing about the removals: they are read
+// against origin's refs as in v0.21.3, and with none the push is refused.
+func TestARemoteGivenAsAURLIsJudgedByOriginsRefs(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
-	if _, err := judge(work, "https://example.invalid/x.git", "feature:b"); err == nil || !strings.Contains(err.Error(), "example.invalid") {
-		t.Errorf("err = %v, want the missing-base refusal naming the URL", err)
+	if _, err := judge(work, "https://example.invalid/x.git", "feature:b"); err != nil {
+		t.Errorf("origin has refs: err = %v", err)
+	}
+	gitIn(t, work, "remote", "rename", "origin", "up")
+	if _, err := judge(work, "https://example.invalid/x.git", "feature:b"); err == nil || !strings.Contains(err.Error(), "origin/main") {
+		t.Errorf("no origin refs: err = %v, want the missing-base refusal", err)
 	}
 }
 

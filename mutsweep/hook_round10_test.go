@@ -85,8 +85,10 @@ func TestARenamedRemoteAndADiskVoucherDoNotExcuseADeletedRefusal(t *testing.T) {
 		t.Fatal("fixture: no merge base with up/main")
 	}
 	code, msg, why := hookOn(t, work, "gitpush up feat2")
-	if code != 2 || !strings.Contains(why, "refusal removed") {
-		t.Errorf("renamed remote + disk voucher: exit %d, want the removal refused:\nstdout: %s\nstderr: %s", code, msg, why)
+	// As in v0.21.3: with no origin refs left the removals cannot be read, so the
+	// push is refused (exit 2), vouched or not.
+	if code != 2 || !strings.Contains(why, "origin/main") {
+		t.Errorf("renamed remote + disk voucher: exit %d, want the refusal:\nstdout: %s\nstderr: %s", code, msg, why)
 	}
 }
 

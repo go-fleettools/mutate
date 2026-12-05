@@ -53,12 +53,17 @@ package main
 //     coverage. The commits underneath were pushed, which does NOT mean they were
 //     judged: a push made with plain git or under the gate's waiver was at most
 //     shown. (Partial vouching narrows: g.go,h.go becomes h.go.)
-//   - Whatever a refusal the commits DELETE needs is read (judgeRemoved) against
-//     the WIDE base: the merge base of HEAD with the default branch of the remote
-//     the push goes to (refs/remotes/<that remote>/HEAD, main or master, whatever
-//     the remote is called). No voucher and no ref of the pusher's ever replaces
-//     it; with none the push is refused, as v0.21.3 refused it. A vouching server
-//     narrows only which added lines are judged for COVERAGE.
+//   - Whatever a refusal the commits DELETE needs is read (judgeRemoved) exactly
+//     as v0.21.3 read it: against the merge base of HEAD with origin/HEAD,
+//     origin/main or origin/master, run FIRST, with no remote name, refspec,
+//     pushurl, voucher or deadline able to change it; with none the push is
+//     refused. A vouching server narrows only which added lines are judged for
+//     COVERAGE. Retargeting origin itself, or `remote set-head origin`, moves
+//     that base as it did in v0.21.3: a stated limit, not fixed here.
+//   - At most maxVouchRemotes (20) remotes are asked, at most maxVouchConcurrent
+//     (8) at once, within vouchBudget; children die with the deadline. A remote
+//     with remote.<n>.proxy or .vcs set, or any http.proxy, is not asked. A proxy
+//     set only through the environment is a stated limit (coverage only).
 //   - ANY other remote the pusher configures, a second PUBLIC fork they own
 //     included, can narrow the COVERAGE range once it advertises the commits
 //     (never removals). The hook names that remote and tip, or says "no voucher",
@@ -281,48 +286,6 @@ func pushPositionals(args string) (pos []string, bad string) {
 	return pos, ""
 }
 
-// sendsHead reports whether the push these arguments describe sends what HEAD
-// is: no refspec, or one whose source is HEAD or the current branch. The gate
-// judges HEAD, so any other source (`evil:feature`) is a push it has not read.
-func sendsHead(root, args string) bool {
-	pos, bad := pushPositionals(args)
-	if bad != "" {
-		return false
-	}
-	branch := ""
-	if out, err := gitOut(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
-		branch = strings.TrimSpace(string(out))
-	}
-	for i, spec := range pos {
-		if i == 0 {
-			continue // the remote
-		}
-		src, _, _ := strings.Cut(strings.TrimPrefix(spec, "+"), ":")
-		src = strings.TrimPrefix(src, "refs/heads/")
-		if src != "HEAD" && (branch == "" || src != branch) {
-			return false
-		}
-	}
-	if len(pos) <= 1 && pushConfigured(root, destRemote(root, args)) {
-		return false // no refspec on the line, but the configuration names some
-	}
-	return true
-}
-
-// pushConfigured reports whether the configuration, not the command line, says
-// what a push to remote sends: remote.<name>.push, remote.<name>.mirror or
-// push.default=matching.
-func pushConfigured(root, remote string) bool {
-	if out, err := gitOut(root, "config", "--get-all", "remote."+remote+".push"); err == nil && strings.TrimSpace(string(out)) != "" {
-		return true
-	}
-	if out, err := gitOut(root, "config", "--bool", "--get", "remote."+remote+".mirror"); err == nil && strings.TrimSpace(string(out)) == "true" {
-		return true
-	}
-	out, err := gitOut(root, "config", "--get", "push.default")
-	return err == nil && strings.TrimSpace(string(out)) == "matching"
-}
-
 // destinations names the remote-tracking refs (without refs/remotes/) that a
 // push with these gitpush arguments would overwrite. When it cannot, it returns
 // no refs and the reason: judge then uses the old base and says why.
@@ -426,32 +389,6 @@ func pushRemote(root, branch string) string {
 	return "origin"
 }
 
-// fastForwardBase is the base of a branch whose history shares NO merge base with
-// the remote's default branch (a fork whose branches descend from an upstream
-// tag): the commit the pushed branch's own remote-tracking ref holds, when that
-// ref exists and is an ancestor of HEAD, that is, when the push is a
-// fast-forward and the commits it adds are exactly those after it. "" for a
-// branch that is new on the remote or a push that is not a fast-forward: the
-// refusal for a missing base then stands.
-//
-// ⚠ Since round 10 judge does NOT call it: a branch with no merge base is refused
-// whatever its own ref holds, because no ref of the pusher's may stand in for the
-// wide base. It is kept, with its tests, as the reader of the push line (what
-// counts as a push of HEAD) that a later, safer use can build on.
-func fastForwardBase(root string, dests []string, bad, args string) string {
-	if bad != "" || len(dests) != 1 || !sendsHead(root, args) {
-		return ""
-	}
-	// Only the one destination is looked at; a ref that does not exist gives "",
-	// which is no ancestor of HEAD either.
-	out, _ := gitOut(root, "rev-parse", "--verify", "--quiet", "refs/remotes/"+dests[0]+"^{commit}")
-	tip := strings.TrimSpace(string(out))
-	if _, err := gitOut(root, "merge-base", "--is-ancestor", tip, "HEAD"); err != nil {
-		return ""
-	}
-	return tip
-}
-
 // rangeOf is what pushRange concluded.
 type rangeOf struct {
 	base string // the commit the push is judged against
@@ -488,6 +425,51 @@ func pushRange(root string, dests []string, bad string) rangeOf {
 // maxVouchTips bounds the tips one forkPoint call passes to git.
 var maxVouchTips = 5000
 
+// maxVouchRemotes bounds the remotes asked to vouch; maxVouchConcurrent the
+// ls-remote calls running at once; vouchBudget the time all of them share, so
+// the rest of hookBudget stays free. Variables so a test can lower them.
+var (
+	maxVouchRemotes    = 20
+	maxVouchConcurrent = 8
+	vouchBudget        = 6 * time.Second
+)
+
+// vouchDeadline is the end of the vouching phase of the forkPoint running now;
+// zero outside it.
+var vouchDeadline time.Time
+
+// vouchBlocked reads the configuration once and returns a test that is true for
+// a remote that must not vouch: remote.<n>.proxy or remote.<n>.vcs is set, or a
+// proxy is set for every URL (http.proxy) or for one (http.<url>.proxy). nil
+// when the configuration cannot be read: then every remote is asked (a stated
+// limit: this narrows coverage only, never removals).
+func vouchBlocked(root string) func(string) bool {
+	out, err := gitOut(root, "config", "--list", "-z")
+	if err != nil {
+		return nil
+	}
+	global := false
+	perRemote := map[string]bool{}
+	for _, ent := range strings.Split(string(out), "\x00") {
+		key, val, _ := strings.Cut(ent, "\n")
+		key = strings.ToLower(key)
+		switch {
+		case strings.HasPrefix(key, "remote."):
+			rest := key[len("remote."):]
+			if i := strings.LastIndex(rest, "."); i > 0 {
+				if v := rest[i+1:]; (v == "proxy" || v == "vcs") && val != "" {
+					perRemote[rest[:i]] = true
+				}
+			}
+		case key == "http.proxy" && val != "":
+			global = true
+		case strings.HasPrefix(key, "http.") && strings.HasSuffix(key, ".proxy") && val != "":
+			global = true
+		}
+	}
+	return func(name string) bool { return global || perRemote[strings.ToLower(name)] }
+}
+
 // lsRemoteTimeout bounds the one network call forkPoint makes per remote. It is
 // well inside hookBudget (20 s) so that a remote that does not answer leaves the
 // fallback time to run: it does not vouch, which judges more, never less.
@@ -496,7 +478,11 @@ var lsRemoteTimeout = 8 * time.Second
 // lsRemote lists the commits a remote's SERVER advertises right now, heads and
 // tags only. It is a variable so a test can say what a server advertises.
 var lsRemote = func(root, remote string) ([]string, error) {
-	ctx, cancel := boundCtx(lsRemoteTimeout)
+	limit := lsRemoteTimeout
+	if !vouchDeadline.IsZero() {
+		limit = min(limit, max(time.Until(vouchDeadline), time.Millisecond))
+	}
+	ctx, cancel := boundCtx(limit)
 	defer cancel()
 	// --end-of-options: a remote named --refs or -q is a name, not an option.
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-remote", "--heads", "--tags", "--end-of-options", remote)
@@ -656,7 +642,7 @@ func remoteIdentity(root, name string) (ids map[string]bool, network, ok bool) {
 }
 
 // forkPoint is the range of a branch with no merge base with the default branch,
-// read for its REMOVALS. What vouches is what ANOTHER repository's server
+// read for the coverage of ADDED lines only. What vouches is what ANOTHER repository's server
 // advertises right now (git ls-remote), never a remote-tracking ref (the pusher
 // writes those) and never the repository the push goes to, under any name: a
 // remote whose normalised address, fetch or push, equals one of the destination's
@@ -692,18 +678,40 @@ func forkPoint(root, remote string) rangeOf {
 		}
 	}
 	sort.Strings(names)
-	// One deadline for all of them, and all at once: the hook is killed at 30 s
-	// and a killed hook lets the push through.
+	// Vouching only narrows the coverage of ADDED lines: a remote reached through
+	// a proxy or an external helper is not asked, because what answers there is
+	// not what the address says.
+	if blocked := vouchBlocked(root); blocked != nil {
+		kept := names[:0]
+		for _, n := range names {
+			if !blocked(n) {
+				kept = append(kept, n)
+			}
+		}
+		names = kept
+	}
+	if len(names) > maxVouchRemotes {
+		said = fmt.Sprintf("%d remotes could vouch, only the first %d (by name) are asked", len(names), maxVouchRemotes)
+		names = names[:maxVouchRemotes]
+	}
+	// One sub-deadline for all of them, at most maxVouchConcurrent at once, each a
+	// child killed with its context: none outlives the hook, and a killed hook lets
+	// the push through.
+	vouchDeadline = time.Now().Add(vouchBudget)
+	defer func() { vouchDeadline = time.Time{} }()
 	type listing struct {
 		tips []string
 		err  error
 	}
 	got := make([]listing, len(names))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxVouchConcurrent)
 	for i, name := range names {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			got[i].tips, got[i].err = lsRemote(root, name)
 		}()
 	}

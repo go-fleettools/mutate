@@ -41,10 +41,14 @@ func orphanPushed(t *testing.T) string {
 	return work
 }
 
-// ffOf is what fastForwardBase says of a push line, the way judge would ask it.
+// ffOf is "x" when destinations reads the push line as exactly one clean
+// destination, "" when it does not.
 func ffOf(work, line string) string {
 	dests, bad := destinations(work, line)
-	return fastForwardBase(work, dests, bad, line)
+	if bad != "" || len(dests) != 1 {
+		return ""
+	}
+	return "x"
 }
 
 // ⛔ A branch with no merge base with the default branch of the remote it is
@@ -61,22 +65,18 @@ func TestABranchWithNoMergeBaseIsRefusedWhoeverVouches(t *testing.T) {
 	}
 }
 
-// The wide base is read from the remote the push goes to, whatever it is called.
-func TestTheWideBaseIsTheDefaultBranchOfTheRemoteThePushGoesTo(t *testing.T) {
+// The removals base is v0.21.3's: origin's refs, whatever remote the push names.
+func TestTheRemovalsBaseIsOriginsWhateverTheRemoteNamed(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
+	if _, err := judge(work, "elsewhere", "main"); err != nil {
+		t.Errorf("origin has refs, the line cannot move the base: %v", err)
+	}
 	gitIn(t, work, "remote", "rename", "origin", "fork")
-	if _, err := judge(work, "fork", "main"); err != nil {
-		t.Errorf("a remote called fork has refs/remotes/fork/main: %v", err)
-	}
-	_, err := judge(work, "elsewhere", "main")
-	if err == nil || !strings.Contains(err.Error(), "elsewhere/main") {
-		t.Errorf("a remote with no refs here: err = %v, want the refusal naming it", err)
-	}
-	// a ref the pusher forges under another name is no base for this push
-	gitIn(t, work, "update-ref", "refs/remotes/origin/main", "HEAD")
-	if _, err := judge(work, "elsewhere", "main"); err == nil {
-		t.Error("refs/remotes/origin/main served as the base of a push to elsewhere")
+	for _, remote := range []string{"fork", "elsewhere"} {
+		if _, err := judge(work, remote, "main"); err == nil || !strings.Contains(err.Error(), "origin/main") {
+			t.Errorf("%s with no origin refs: err = %v, want the refusal naming origin/main", remote, err)
+		}
 	}
 }
 
@@ -139,68 +139,28 @@ func TestOnlyTheDestinationsOwnRemoteIsNeverAForkPoint(t *testing.T) {
 	}
 }
 
-func TestAFastForwardBaseNeedsExactlyOneCleanDestination(t *testing.T) {
+func TestADestinationNeedsExactlyOneCleanRefspec(t *testing.T) {
 	work := orphanPushed(t)
-	if got := fastForwardBase(work, []string{"origin/ob"}, "", "origin ob"); got == "" {
-		t.Fatal("one destination, a fast-forward: no base")
-	}
-	// The gate judges HEAD: a push of anything else was never read.
-	for _, args := range []string{"origin evil:ob", "origin --branches", "origin other", "origin +x:ob", "origin --all"} {
-		if got := fastForwardBase(work, []string{"origin/ob"}, "", args); got != "" {
-			t.Errorf("%q: base %q for a push that is not HEAD's", args, got)
+	for _, args := range []string{"origin --branches", "origin --all"} {
+		if got := ffOf(work, args); got != "" {
+			t.Errorf("%q: read as one destination", args)
 		}
 	}
-	for _, args := range []string{"origin", "origin ob", "origin HEAD:ob", "-u origin refs/heads/ob:ob", "origin +ob"} {
-		if got := fastForwardBase(work, []string{"origin/ob"}, "", args); got == "" {
-			t.Errorf("%q: no base for a push of HEAD", args)
-		}
-	}
-	gitIn(t, work, "checkout", "--quiet", "--detach")
-	if sendsHead(work, "origin ob") || !sendsHead(work, "origin HEAD:ob") {
-		t.Error("a detached HEAD is no branch name, HEAD is still HEAD")
-	}
-	for name, tc := range map[string]struct {
-		dests []string
-		bad   string
-	}{
-		"none":      {nil, ""},
-		"two":       {[]string{"origin/ob", "origin/fresh"}, ""},
-		"two, last": {[]string{"origin/fresh", "origin/ob"}, ""},
-		"misread":   {[]string{"origin/ob"}, "a reason"},
-		"no such":   {[]string{"origin/fresh"}, ""},
-		"misread 0": {nil, "a reason"},
-	} {
-		// A refusal that is only a panic after its guard is gone is no refusal: the
-		// panic is turned into the assertion.
-		got, panicked := "", any(nil)
-		func() {
-			defer func() { panicked = recover() }()
-			got = fastForwardBase(work, tc.dests, tc.bad, "origin ob")
-		}()
-		if panicked != nil || got != "" {
-			t.Errorf("%s: base %q (panic %v), want none", name, got, panicked)
+	for _, args := range []string{"origin ob", "origin HEAD:ob", "-u origin refs/heads/ob:ob", "origin +ob"} {
+		if got := ffOf(work, args); got == "" {
+			t.Errorf("%q: not read as one destination", args)
 		}
 	}
 }
 
-func TestAFastForwardBaseIsRefusedWhenThePushIsNotOne(t *testing.T) {
+// Whatever the push line says, a branch with no merge base is refused: the
+// removals base is v0.21.3's and a line cannot change it.
+func TestAPushLineCannotGiveABranchWithNoMergeBaseABase(t *testing.T) {
 	work := orphanPushed(t)
-	if _, err := judge(work, "origin", "fresh"); err == nil || !strings.Contains(err.Error(), "origin/main") {
-		t.Errorf("new branch: err = %v, want the missing-base refusal", err)
-	}
-	for _, args := range [][]string{{"origin", "ob", "fresh"}, {"origin", "--all"}, {"origin", "--branches"}, {"origin", "fresh:ob"}} {
+	for _, args := range [][]string{{"origin", "fresh"}, {"origin", "ob", "fresh"}, {"origin", "--all"}, {"origin", "--branches"}, {"origin", "fresh:ob"}, {"origin", "+ob"}} {
 		if _, err := judge(work, args...); err == nil || !strings.Contains(err.Error(), "origin/main") {
 			t.Errorf("%v: err = %v, want the missing-base refusal", args, err)
 		}
-	}
-	// Not a fast-forward: the branch was rewritten under origin/ob.
-	gitIn(t, work, "reset", "--hard", "--quiet", "HEAD~1")
-	gitIn(t, work, "commit", "--amend", "--allow-empty", "-m", "rewritten the tag commit")
-	if _, err := judge(work, "origin", "ob"); err == nil {
-		t.Errorf("a rewritten branch was judged from origin/ob")
-	}
-	if got := fastForwardBase(work, []string{"origin/ob"}, "", "origin +ob"); got != "" {
-		t.Errorf("origin/ob is no ancestor of the rewritten branch, base %q", got)
 	}
 }
 
@@ -226,31 +186,6 @@ func TestOnlyKnownSpellingsOfAnOptionAreRead(t *testing.T) {
 		if got := ffOf(work, line); got == "" {
 			t.Errorf("%q: no base, a known flag", line)
 		}
-	}
-}
-
-// A push refspec in the configuration decides what `gitpush origin` sends.
-func TestAConfiguredPushRefspecIsNotAPushOfHead(t *testing.T) {
-	for _, set := range [][]string{
-		{"remote.origin.push", "refs/heads/evil:refs/heads/ob"},
-		{"remote.origin.mirror", "true"},
-		{"push.default", "matching"},
-	} {
-		work := orphanPushed(t)
-		gitIn(t, work, "config", set[0], set[1])
-		for _, line := range []string{"origin", ""} {
-			if got := ffOf(work, line); got != "" {
-				t.Errorf("%q with %v: base %q, want none", line, set, got)
-			}
-		}
-		if got := ffOf(work, "origin ob"); got == "" && set[0] != "remote.origin.mirror" {
-			t.Errorf("a refspec on the line wins over %v: no base", set)
-		}
-	}
-	work := orphanPushed(t)
-	gitIn(t, work, "config", "push.default", "simple")
-	if got := ffOf(work, "origin"); got == "" {
-		t.Error("push.default simple sends HEAD: no base")
 	}
 }
 

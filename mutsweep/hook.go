@@ -322,23 +322,20 @@ func judgedFiles(list []byte) []string {
 // branch's own push ref is assumed.
 func judge(dir string, args ...string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	root, err := repoRoot(dir)
+	root, wide, err := baseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
 	}
+	// ⛔ THE REMOVALS FIRST, and exactly as v0.21.3 read them: against the merge
+	// base with origin's default branch. Nothing below (a remote's name or fetch
+	// refspec, a push URL, a vouching server, a deadline spent on the network) can
+	// move this base, because nothing below has run yet. A guard the commits delete
+	// is refused here or it is not a push of this gate.
+	judgeRemoved(&v, wide, false)
+	base := wide
 	remote := destRemote(root, strings.Join(args, " "))
-	// The WIDE base: the merge base of HEAD with the default branch of the remote
-	// the push goes to, whatever that remote is called. It reads the deleted
-	// refusals and nothing else does: no voucher, no ref of the pusher's, no
-	// fast-forward base ever replaces it. With none the push is refused, as v0.21.3
-	// refused it.
-	base, err := baseOfRemote(root, remote)
-	if err != nil {
-		return v, err
-	}
 	dests, bad := destinations(root, strings.Join(args, " "))
-	wide := base
 	rg := pushRange(v.root, dests, bad)
 	// What ANOTHER server vouches for is never judged again, whatever the
 	// destination's default branch says (git-rev-list(1) `HEAD --not <tips>`): a
@@ -377,48 +374,23 @@ func judge(dir string, args ...string) (verdictOf, error) {
 			v.failed = append(v.failed, f+": "+errDeadline.Error())
 		}
 	}
-	judgeRemoved(&v, wide, false)
 	return v, nil
 }
 
-// repoRoot is the top of the repository dir is in.
-func repoRoot(dir string) (string, error) {
-	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(top)), nil
-}
-
-// baseOfRemote is the merge base of HEAD with the default branch of the named
-// remote (its remote-tracking HEAD, else main, else master), whatever the remote
-// is called. It depends on nothing a pusher can vouch for: only on the remote the
-// push goes to.
-func baseOfRemote(root, remote string) (string, error) {
-	if isBranchName(root, remote) {
-		for _, name := range []string{"HEAD", "main", "master"} {
-			if out, err := gitOut(root, "merge-base", "HEAD", "refs/remotes/"+remote+"/"+name); err == nil {
-				return strings.TrimSpace(string(out)), nil
-			}
-		}
-	}
-	return "", fmt.Errorf("no %[1]s/HEAD, %[1]s/main or %[1]s/master in %[2]s to compare HEAD with", remote, root)
-}
-
-// baseOf is the repository's root and the merge base of HEAD with the default
-// branch of the remote a bare push of the current branch goes to.
+// baseOf is the repository's root and the merge base of HEAD with the remote's
+// default branch.
 func baseOf(dir string) (root, base string, err error) {
-	return baseOfArgs(dir, "")
-}
-
-// baseOfArgs is baseOf for the push described by args.
-func baseOfArgs(dir, args string) (root, base string, err error) {
-	root, err = repoRoot(dir)
+	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", "", err
 	}
-	base, err = baseOfRemote(root, destRemote(root, args))
-	return root, base, err
+	root = strings.TrimSpace(string(top))
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if out, err := gitOut(root, "merge-base", "HEAD", ref); err == nil {
+			return root, strings.TrimSpace(string(out)), nil
+		}
+	}
+	return root, "", fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", root)
 }
 
 // judgeRemovals is the removal check alone, for a push that comes after a commit
@@ -426,9 +398,9 @@ func baseOfArgs(dir, args string) (root, base string, err error) {
 // the working tree (what `git commit -a` would take). The trailers are the ones of
 // base..HEAD, so a trailer written by that same command's commit is not seen: the
 // remedy is to commit first and push as a command of its own.
-func judgeRemovals(dir string, args ...string) (verdictOf, error) {
+func judgeRemovals(dir string) (verdictOf, error) {
 	v := verdictOf{}
-	root, base, err := baseOfArgs(dir, strings.Join(args, " "))
+	root, base, err := baseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -779,15 +751,14 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}
-	// ⛔ A push the gate cannot even find a base for (no default branch of the
-	// remote the push goes to under refs/remotes) is judged by nothing: refused like
-	// any git failure.
+	// ⛔ A push the gate cannot even find a base for (no origin/HEAD, origin/main or
+	// origin/master) is judged by nothing: refused like any git failure.
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
 	for _, ps := range pushes {
 		if ps.moved != "" {
-			if v, err := judgeRemovals(ps.dir, ps.args); err != nil {
+			if v, err := judgeRemovals(ps.dir); err != nil {
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
