@@ -82,4 +82,7 @@ func TestAConfiguredPushOrMirrorKeepsADeleteJudged(t *testing.T) {
 	if deletesOnly(bad, "gitpush origin --delete a") {
 		t.Error("an unreadable configuration was read as a delete-only push")
 	}
+	if vouchBlocked(bad) != nil {
+		t.Error("an unreadable configuration must leave every remote asked (nil)")
+	}
 }
