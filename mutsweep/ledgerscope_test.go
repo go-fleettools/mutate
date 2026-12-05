@@ -136,7 +136,7 @@ func TestAGuardTheBaseHoldsAndTheBranchRemovesIsRefusedByTheDiff(t *testing.T) {
 		t.Fatalf("refs %v, %v", fns, err)
 	}
 	r := fns["Total"].refs[0]
-	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, "{ return 0 , nil ; } ;", fakeID, base}}); err != nil {
+	if err := addToLedger(root, "other", []ledgerEntry{{"g.go", "Total", r.cond, r.body, fakeID, base}}); err != nil {
 		t.Fatal(err)
 	}
 	if v := judged(t, work); len(v.removed) != 1 {

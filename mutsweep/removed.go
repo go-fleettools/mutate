@@ -16,8 +16,9 @@ package main
 // names it, and its body, as tokens with the string and character literals
 // blanked, says what it does. `return 0, errors.New("x")` made `return 0, nil` is
 // the refusal turned into a success, which is a removal; a changed MESSAGE is not.
-// An `if` whose condition can never be true (`false && C`, `!true`) is no refusal
-// at all, so neutralising a guard that way is a removal too.
+// An `if` whose condition can never be true (`false && C`, `!true`, `x && !x`,
+// `C && len(p) < 0`) is no refusal at all, so neutralising a guard that way is a
+// removal too.
 //
 // # WHAT IS "GONE", AND WHAT IS NOT
 //
@@ -70,6 +71,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/constant"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -224,30 +226,217 @@ func holds(head, entry string) bool {
 	return true
 }
 
-// zeroReturns are the tokens (see bodyTokens) a bare return of zero values is
-// made of.
-var zeroReturns = []string{"nil", "0", "false", `""`, ","}
+// predeclaredTypes are the type names a conversion `T(x)` may spell.
+var predeclaredTypes = []string{
+	"any", "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+	"int", "int8", "int16", "int32", "int64", "rune", "string",
+	"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+}
 
-// bareZeroReturn says whether a refusal's body (bodyTokens) does nothing but
-// return zero values: a guard whose body became that no longer refuses.
-func bareZeroReturn(body string) bool {
-	var toks []string
-	for _, t := range strings.Fields(body) {
-		if t != "{" && t != "}" && t != ";" {
-			toks = append(toks, t)
-		}
+// isTypeExpr says whether e can only be a type: the callee of a conversion.
+func isTypeExpr(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return isTypeExpr(x.X)
+	case *ast.Ident:
+		return slices.Contains(predeclaredTypes, x.Name)
+	case *ast.StarExpr, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StructType:
+		return true
 	}
-	if len(toks) == 0 || toks[0] != "return" {
+	return false
+}
+
+// zeroExpr says whether e is a zero value, however it is spelled: nil, false, a
+// numeric or string literal of zero, an empty composite literal (`T{}`), or a
+// conversion of one (`error(nil)`, `int(0)`).
+func zeroExpr(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return zeroExpr(x.X)
+	case *ast.Ident:
+		return x.Name == "nil" || x.Name == "false"
+	case *ast.BasicLit:
+		v := constant.MakeFromLiteral(x.Value, x.Kind, 0)
+		switch v.Kind() {
+		case constant.String:
+			return constant.StringVal(v) == ""
+		default: // numbers and characters; Sign reads an unknown value as 1
+			return constant.Sign(v) == 0
+		}
+	case *ast.CompositeLit:
+		return len(x.Elts) == 0
+	case *ast.CallExpr:
+		return len(x.Args) == 1 && isTypeExpr(x.Fun) && zeroExpr(x.Args[0])
+	}
+	return false
+}
+
+// bareZeroReturn says whether a refusal's body (bodyTokens, which parse as a
+// block) does nothing but return zero values, whatever their spelling: a guard
+// whose body became that no longer refuses. A body that does not parse is not one.
+func bareZeroReturn(body string) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\nfunc _() "+body, 0)
+	if err != nil {
 		return false
 	}
-	// min: the loop reads the same slice whether or not the guard above holds, so
-	// a body of no tokens is a wrong answer, never an index that panics.
-	for _, t := range toks[min(1, len(toks)):] {
-		if !slices.Contains(zeroReturns, t) {
-			return false
+	fd := f.Decls[0].(*ast.FuncDecl)
+	return fd.Body != nil && len(fd.Body.List) == 1 && zeroReturn(fd.Body.List[0])
+}
+
+// zeroReturn says whether s is a return of zero values only.
+func zeroReturn(s ast.Stmt) bool {
+	ret, ok := s.(*ast.ReturnStmt)
+	return ok && !slices.ContainsFunc(ret.Results, func(e ast.Expr) bool { return !zeroExpr(e) })
+}
+
+// conjuncts is the operands of the top-level `&&` chain of e.
+func conjuncts(e ast.Expr) []ast.Expr {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return conjuncts(x.X)
+	case *ast.BinaryExpr:
+		if x.Op == token.LAND {
+			return append(conjuncts(x.X), conjuncts(x.Y)...)
 		}
 	}
-	return true
+	return []ast.Expr{e}
+}
+
+// unparen strips the parentheses around e.
+func unparen(e ast.Expr) ast.Expr {
+	for p, ok := e.(*ast.ParenExpr); ok; p, ok = e.(*ast.ParenExpr) {
+		e = p.X
+	}
+	return e
+}
+
+// complement is the comparison operator that is true exactly when op is not.
+var complement = map[token.Token]token.Token{
+	token.EQL: token.NEQ, token.NEQ: token.EQL,
+	token.LSS: token.GEQ, token.GEQ: token.LSS,
+	token.GTR: token.LEQ, token.LEQ: token.GTR,
+}
+
+// neverBoth says whether no input makes a and b both true: one is the negation of
+// the other, or they are the opposite comparisons of the same operands, or the same
+// operand is asked equal to two different literals.
+func neverBoth(a, b ast.Expr) bool {
+	fset := token.NewFileSet()
+	if negates(fset, a, b) || negates(fset, b, a) {
+		return true
+	}
+	ca, aok := unparen(a).(*ast.BinaryExpr)
+	cb, bok := unparen(b).(*ast.BinaryExpr)
+	return aok && bok && norm(fset, ca.X) == norm(fset, cb.X) && contradict(fset, ca, cb)
+}
+
+// contradict says whether two comparisons of the same left operand are never both
+// true: opposite operators over the same right operand, or `==` to two different
+// literals of one kind.
+func contradict(fset *token.FileSet, ca, cb *ast.BinaryExpr) bool {
+	if norm(fset, ca.Y) == norm(fset, cb.Y) {
+		return complement[ca.Op] == cb.Op
+	}
+	la, lok := ca.Y.(*ast.BasicLit)
+	lb, mok := cb.Y.(*ast.BasicLit)
+	return ca.Op == token.EQL && cb.Op == token.EQL && lok && mok && la.Kind == lb.Kind
+}
+
+// negates says whether n is `!x`, x being the expression it is asked against.
+func negates(fset *token.FileSet, n, x ast.Expr) bool {
+	u, ok := unparen(n).(*ast.UnaryExpr)
+	return ok && u.Op == token.NOT && norm(fset, unparen(u.X)) == norm(fset, unparen(x))
+}
+
+// neverTrue says whether no input makes the single comparison e true: `x < x`, or
+// a length or capacity below zero.
+func neverTrue(e ast.Expr) bool {
+	b, ok := unparen(e).(*ast.BinaryExpr)
+	return ok && (selfOrdered(b) || negativeLen(b))
+}
+
+// selfOrdered says whether b is `x < x` or `x > x`.
+func selfOrdered(b *ast.BinaryExpr) bool {
+	return (b.Op == token.LSS || b.Op == token.GTR) && norm(token.NewFileSet(), b.X) == norm(token.NewFileSet(), b.Y)
+}
+
+// negativeLen says whether b is `len(..) < 0` or `cap(..) < 0`.
+func negativeLen(b *ast.BinaryExpr) bool {
+	call, isCall := unparen(b.X).(*ast.CallExpr)
+	lit, isLit := unparen(b.Y).(*ast.BasicLit)
+	return isCall && isLit && b.Op == token.LSS && lit.Value == "0" && lenOrCap(call.Fun)
+}
+
+func lenOrCap(e ast.Expr) bool {
+	fn, isIdent := e.(*ast.Ident)
+	return isIdent && (fn.Name == "len" || fn.Name == "cap")
+}
+
+// deadCond says whether the condition can never be true because of an operand of
+// its `&&` chain: a constant false, a comparison no value passes, or two operands
+// no input satisfies together (`x && !x`). A condition that does not parse is not.
+// It reads syntax only: a `len(p) < 0` over a shadowed `len` is not seen.
+func deadCond(cond string) bool {
+	e, err := parser.ParseExpr(cond)
+	if err != nil {
+		return false
+	}
+	terms := conjuncts(e)
+	for i, t := range terms {
+		if alwaysFalse(t) || neverTrue(t) {
+			return true
+		}
+		for _, u := range terms[:i] {
+			if neverBoth(u, t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// neutered says whether the HEAD guard r is the ledger entry b made to refuse
+// nothing: its body became a bare return of zero values, which the entry's was not.
+// (A condition no input satisfies is no refusal at all, see funcsOf.)
+func neutered(r, b ref) bool {
+	return bareZeroReturn(r.body) && !bareZeroReturn(b.body)
+}
+
+// holdSwept settles which of the ledger entries among rest HEAD's guards still hold:
+// a guard holds an entry when its condition is the entry's, or the entry's with more
+// `&&` operands, and it was not neutered. Each guard answers ONE entry, and the
+// choice is a maximum bipartite matching (augmenting paths), so no entry is refused
+// that another assignment would have kept. It returns, per entry of rest, whether it
+// is held, and the guards no entry used.
+func holdSwept(rest, spare []ref) (held []bool, left []ref) {
+	held = make([]bool, len(rest))
+	owner := make([]int, len(spare)) // the entry using each guard, or -1
+	for j := range owner {
+		owner[j] = -1
+	}
+	var augment func(i int, seen []bool) bool
+	augment = func(i int, seen []bool) bool {
+		for j, s := range spare {
+			if seen[j] || !holds(s.cond, rest[i].cond) || neutered(s, rest[i]) {
+				continue
+			}
+			seen[j] = true
+			if owner[j] < 0 || augment(owner[j], seen) {
+				owner[j] = i
+				return true
+			}
+		}
+		return false
+	}
+	for i, b := range rest {
+		held[i] = b.swept && augment(i, make([]bool, len(spare)))
+	}
+	for j, s := range spare {
+		if owner[j] < 0 {
+			left = append(left, s)
+		}
+	}
+	return held, left
 }
 
 // alwaysFalse reads the conditions that no input makes true: `false`, and the
@@ -355,7 +544,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found.
 		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
-		if alwaysFalse(ifs.Cond) {
+		if deadCond(g.cond) {
 			continue // a guard that cannot fire refuses nothing
 		}
 		fr := out[packageLevel]
@@ -504,14 +693,16 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 				rest = append(rest, b)
 			}
 		}
-		for _, b := range rest {
+		// ⛔ A guard of the ledger that HEAD still holds, with the same condition or
+		// strengthened by an `&&` (a draft edited before its commit), is not removed:
+		// its body is a draft's, and the base never had it. Each HEAD guard answers
+		// ONE entry (a maximum matching, holdSwept); a body made a bare return of
+		// zero values, or a condition made one no input satisfies, which the draft's
+		// was not, is a removal.
+		held, spare := holdSwept(rest, spare)
+		for i, b := range rest {
 			switch {
-			case b.swept && take(&spare, func(r ref) bool { return holds(r.cond, b.cond) && !(bareZeroReturn(r.body) && !bareZeroReturn(b.body)) }):
-				// ⛔ A guard of the ledger that HEAD still holds, with the same
-				// condition or strengthened by an `&&` (a draft edited before its
-				// commit), is not removed: its body is a draft's, and the base never
-				// had it. Each HEAD guard answers ONE entry (take), and a body made a
-				// bare return of a zero value, which the draft's was not, is a removal.
+			case held[i]:
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:

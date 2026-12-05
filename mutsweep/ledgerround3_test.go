@@ -375,44 +375,25 @@ func TestBareZeroReturnReadsTheBodyTokens(t *testing.T) {
 	}
 }
 
-// A draft guard edited between two sweeps (its body rewritten, then its condition
-// strengthened) is ONE guard filed three times, by three commits: the one guard
-// HEAD holds answers for all of them, and deleting it is still one removal.
-func TestAGuardEditedBetweenSweepsIsOneGuard(t *testing.T) {
+// A draft guard edited between two sweeps is TWO entries (round 4: a re-sweep never
+// removes or replaces an entry). A reworded message is the same entry (strings are
+// blanked); a strengthened condition is another one, so the one guard HEAD holds
+// answers one of them and the other is refused, until a trailer says why.
+func TestAGuardStrengthenedBetweenSweepsLeavesTwoEntries(t *testing.T) {
 	work := rdRepo(t)
 	rewritten := "package g\n\nimport \"errors\"\n\nfunc One(with *int) error {\n\tif with == nil {\n\t\treturn errors.New(\"other text\")\n\t}\n\treturn nil\n}\n"
-	for _, src := range []string{rdOne, rewritten, rdOneStrong} {
+	for _, src := range []string{rdOne, rewritten} {
 		putFile(t, work, "n.go", src)
 		sweepFile(t, work, "n.go", src)
 		commitAllFiles(t, work, "edit")
 	}
 	if got := removedOf(judged(t, work)); len(got) != 0 {
-		t.Errorf("one guard edited twice was refused: %q", got)
+		t.Errorf("a reworded message was a second guard: %q", got)
 	}
-	putFile(t, work, "n.go", rdOneNone)
-	commitAllFiles(t, work, "gone")
+	putFile(t, work, "n.go", rdOneStrong)
+	sweepFile(t, work, "n.go", rdOneStrong)
+	commitAllFiles(t, work, "strengthened")
 	if got := removedOf(judged(t, work)); len(got) != 1 {
-		t.Errorf("the deleted guard: removed %q, want one", got)
-	}
-}
-
-func TestSupersessionNeedsAnotherSweepTheSameFunctionAndAHoldingCondition(t *testing.T) {
-	e := func(fn, cond, commit string) ledgerEntry { return ledgerEntry{Fn: fn, Cond: cond, Commit: commit} }
-	for _, c := range []struct {
-		name string
-		in   []ledgerEntry
-		want []bool
-	}{
-		{"same sweep", []ledgerEntry{e("F", "a", "1"), e("F", "a", "1")}, []bool{false, false}},
-		{"later sweep", []ledgerEntry{e("F", "a", "1"), e("F", "a", "2")}, []bool{true, false}},
-		{"strengthened", []ledgerEntry{e("F", "a", "1"), e("F", "a && b", "2")}, []bool{true, false}},
-		{"weakened", []ledgerEntry{e("F", "a", "1"), e("F", "a || b", "2")}, []bool{false, false}},
-		{"another function", []ledgerEntry{e("F", "a", "1"), e("G", "a", "2")}, []bool{false, false}},
-		{"one each", []ledgerEntry{e("F", "a", "1"), e("F", "a", "1"), e("F", "a", "2")}, []bool{false, true, false}},
-		{"chain", []ledgerEntry{e("F", "a", "1"), e("F", "a", "2"), e("F", "a", "3")}, []bool{true, true, false}},
-	} {
-		if got := supersededBy(c.in); !slices.Equal(got, c.want) {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
+		t.Errorf("the strengthened guard is a second entry: removed %q, want one", got)
 	}
 }
