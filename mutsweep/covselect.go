@@ -42,7 +42,16 @@ package main
 // What the coverage cannot see, said rather than implied: a test that kills a
 // mutant without executing the line (it reads the source text, it runs the
 // built binary as a subprocess, it depends on state a test run before it left
-// in the process). -cover-select turns it on; it is off by default.
+// in the process), and a test that skips itself under coverage (that is seen:
+// -json reports the skip, and the collection falls back).
+//
+// ⛔ The selection can also OVER-claim. A test run alone, on a cold process,
+// can execute a refusal that the full suite, in its real order, never takes
+// (a cache or sync.Once an earlier test already filled): the full command lets
+// the deletion SURVIVE, the selected run says "caught". So a sweep run with
+// -cover-select is EXPLORATORY and never gate evidence: it files NO record, and
+// the push gate therefore finds none. Re-run without it to file one.
+// -cover-select turns it on; it is off by default.
 
 import (
 	"context"
@@ -53,6 +62,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -149,7 +159,11 @@ func (g testCmd) argv(withJSON bool, extra ...string) []string {
 
 // selected is the command a mutant runs when only tests are to run.
 func (g testCmd) selected(tests []string) []string {
-	return g.argv(true, "-failfast", "-run", "^("+strings.Join(tests, "|")+")$")
+	quoted := make([]string, len(tests))
+	for i, t := range tests {
+		quoted[i] = regexp.QuoteMeta(t)
+	}
+	return g.argv(true, "-failfast", "-run", "^("+strings.Join(quoted, "|")+")$")
 }
 
 // block is one line of a cover profile.
@@ -189,16 +203,35 @@ func covers(bs []block, line int) bool {
 	return false
 }
 
-// listedTests reads the top-level names `go test -list` prints, which are the
-// lines that are one word beginning like a test, an example or a fuzz target.
+// skippedTest names the first test that `go test -json` reports as skipped, or
+// "". A package-level skip ("no tests to run") has no Test field and is not one.
+// A test that skips itself under coverage (the usual guard of an allocation
+// test) leaves no coverage, so the line it alone holds would read NOT COVERED
+// while the full command catches the mutant: the collection is incomplete.
+func skippedTest(out []byte) string {
+	for _, l := range strings.Split(string(out), "\n") {
+		var ev struct{ Action, Test string }
+		if json.Unmarshal([]byte(l), &ev) == nil && ev.Action == "skip" && ev.Test != "" {
+			return ev.Test
+		}
+	}
+	return ""
+}
+
+// testName is what `go test -list` may print as a name: a Go identifier that
+// begins like a test, an example or a fuzz target. `-list` also prints the test
+// binary's own stdout, so any other line (a pattern, a path) is not a name.
+var testName = regexp.MustCompile(`^(Test|Example|Fuzz)[A-Za-z0-9_]*$`)
+
+// listedTests reads the top-level names `go test -list` prints.
 func listedTests(out []byte) []string {
 	seen := map[string]bool{}
 	var names []string
 	for _, l := range strings.Split(string(out), "\n") {
-		if l == "" || strings.ContainsAny(l, " \t") || seen[l] {
+		if seen[l] {
 			continue
 		}
-		if strings.HasPrefix(l, "Test") || strings.HasPrefix(l, "Example") || strings.HasPrefix(l, "Fuzz") {
+		if testName.MatchString(l) {
 			seen[l] = true
 			names = append(names, l)
 		}
@@ -229,6 +262,45 @@ type selection struct {
 	tc       testCmd
 	tests    map[guardKey][]string
 	profiled map[guardKey]bool
+	// verdicts memoizes, per distinct selection, whether it is GREEN with nothing
+	// mutated (see green).
+	verdicts map[string]bool
+}
+
+// maxRunPattern bounds the -run argument; a longer selection runs the full
+// command (an argument past the OS limit would fail every mutant it joins, and
+// mutate files any non-zero exit as caught).
+//
+// maxCollectOutput bounds what one test's collection run may print, and
+// maxCollection bounds the whole collection; either exceeded makes it incomplete.
+// They are variables so that a test can lower them.
+var (
+	maxRunPattern    = 32 << 10
+	maxCollectOutput = 32 << 20
+	maxCollection    = 2 * time.Hour
+)
+
+// errOutputCap says a command printed more than it was allowed to.
+var errOutputCap = errors.New("printed more than the collection allows")
+
+// green says whether the selected command passes with NOTHING mutated, once per
+// distinct selection. The baseline is of the full command and the collection is
+// of each test alone, so the selection is a third command nobody ran: if it is
+// red unmutated, every mutant it serves would be filed "caught" (mutate calls
+// any non-zero exit caught) with no assertion on the guard at all.
+func (s *selection) green(cfg config, tests []string) bool {
+	k := strings.Join(tests, "|")
+	if ok, seen := s.verdicts[k]; seen {
+		return ok
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
+	defer cancel()
+	_, err := runTool(ctx, cfg.runDir(), s.tc.selected(tests))
+	if s.verdicts == nil {
+		s.verdicts = map[string]bool{}
+	}
+	s.verdicts[k] = err == nil
+	return err == nil
 }
 
 // pick says which tests a guard's mutant runs.
@@ -256,7 +328,7 @@ var (
 		c.Dir = dir
 		c.Env = append(os.Environ(), active+"=1")
 		ownGroup(c)
-		return runBounded(ctx, c)
+		return runBoundedMax(ctx, c, maxCollectOutput)
 	}
 	evalSymlinks = filepath.EvalSymlinks
 	mkScratch    = func() (string, error) { return os.MkdirTemp("", "mutsweep-cover-") }
@@ -351,11 +423,18 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 	pkgs := strings.Join(tc.pkgs, ",")
 	sel := &selection{tc: tc, tests: map[guardKey][]string{}, profiled: map[guardKey]bool{}}
 	for _, t := range tests {
+		if time.Since(start) > maxCollection {
+			return nil, fmt.Sprintf("the collection exceeded %v", maxCollection)
+		}
 		// A profile left by the test before must never be read for this one.
 		_ = removeAll(prof)
-		argv := tc.argv(false, "-count=1", "-run", "^"+t+"$", "-coverpkg="+pkgs, "-coverprofile="+prof)
-		if out, err := run(argv); err != nil {
+		argv := tc.argv(false, "-count=1", "-json", "-run", "^"+t+"$", "-coverpkg="+pkgs, "-coverprofile="+prof)
+		out, err := run(argv)
+		if err != nil {
 			return nil, fmt.Sprintf("%s fails alone under coverage: %v: %s", t, err, lastOf(out))
+		}
+		if s := skippedTest(out); s != "" {
+			return nil, fmt.Sprintf("%s skips under coverage, so its coverage is not what it kills with", s)
 		}
 		raw, err := readFile(prof)
 		if err != nil {
@@ -417,8 +496,19 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 	case pickNone:
 		return result{guard: g, verdict: uncovered, note: notCoveredWhy, triage: notCoveredWhy}
 	case pickTests:
+		note := fmt.Sprintf("%d test(s) selected", len(tests))
+		if len(strings.Join(tests, "|")) > maxRunPattern {
+			r := one(cfg, g, cmd)
+			r.note = joinNote(note+", too long for one argument: full command", r.note)
+			return r
+		}
+		if !sel.green(cfg, tests) {
+			r := one(cfg, g, cmd)
+			r.note = joinNote(note+", red with nothing mutated: full command", r.note)
+			return r
+		}
 		r := one(cfg, g, sel.tc.selected(tests))
-		r.note = joinNote(fmt.Sprintf("%d test(s) selected", len(tests)), r.note)
+		r.note = joinNote(note, r.note)
 		return r
 	}
 	r := one(cfg, g, sel.tc.argv(true, "-failfast"))

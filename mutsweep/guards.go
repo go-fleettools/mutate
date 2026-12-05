@@ -121,8 +121,10 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 	fs.BoolVar(&cfg.coverSelect, "cover-select", false, "when the command is a plain go test, run each test once alone under coverage\n"+
 		"and run a mutant against only the tests that execute its line, with -failfast; a line no\n"+
 		"test executes is reported NOT COVERED without running anything. A collection that cannot be\n"+
-		"complete says so and falls back to the full command. Off by default: a test whose coverage\n"+
-		"is not attributed to it (one that runs a built binary) would make a covered line read NOT COVERED")
+		"complete says so and falls back to the full command. EXPLORATORY: no record is filed, because\n"+
+		"\"caught\" under selection can over-claim when tests depend on order (a test run alone can take a\n"+
+		"refusal the full suite never does). Off by default: a test whose coverage is not attributed to it\n"+
+		"(one that runs a built binary) would make a covered line read NOT COVERED")
 	fs.DurationVar(&cfg.timeout, "timeout", 5*time.Minute, "how long one mutant may run before it is called HUNG")
 	fs.IntVar(&cfg.minFreeMB, "min-free-mb", 1024, "stop, before each mutant, when the file system of the run directory or\n"+
 		"of the temporary directory has fewer than this many MiB free (0 turns it off).\n"+

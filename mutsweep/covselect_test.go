@@ -191,6 +191,8 @@ func TestMutantAnswers(t *testing.T) {
 		tc:       tc,
 		tests:    map[guardKey][]string{keyOf(in): {"TestA", "TestB"}},
 		profiled: map[guardKey]bool{keyOf(in): true, keyOf(none): true},
+		// The selection's own unmutated run is judged elsewhere; here it is green.
+		verdicts: map[string]bool{"TestA|TestB": true},
 	}
 	if r := mutant(cfg, s, none, nil); r.verdict != uncovered || r.note != notCoveredWhy || r.triage != notCoveredWhy {
 		t.Errorf("uncovered: %+v", r)
@@ -395,8 +397,9 @@ func TestCollectCoverage(t *testing.T) {
 			t.Errorf("%q lacks %s", run, want)
 		}
 	}
-	if containsArg(run, "-json") {
-		t.Errorf("%q carries -json", run)
+	// -json, so a test-level skip is seen and the collection is called incomplete.
+	if !containsArg(run, "-json") {
+		t.Errorf("%q lacks -json", run)
 	}
 }
 
@@ -542,7 +545,7 @@ func TestNotCoveredNeedsReadingAndIsCounted(t *testing.T) {
 	if code := report(rs, time.Minute, &out, &errOut); code != 1 {
 		t.Errorf("exit %d, an uncovered line is read like a survivor", code)
 	}
-	if !strings.Contains(out.String(), "1 of them are NOT COVERED") || !strings.Contains(errOut.String(), "NOT COVERED") {
+	if !strings.Contains(out.String(), "1 of the survived are NOT COVERED") || !strings.Contains(errOut.String(), "NOT COVERED") {
 		t.Errorf("stdout %q stderr %q", out.String(), errOut.String())
 	}
 }
@@ -669,7 +672,8 @@ func TestExternal(t *testing.T) {
 		"3 test(s) selected",
 		"NOT COVERED",
 		notCoveredWhy,
-		"1 of them are NOT COVERED",
+		"1 of the survived are NOT COVERED",
+		"1 survived",
 		"sweep wall time",
 	} {
 		if !strings.Contains(o, want) {
@@ -683,14 +687,32 @@ func TestExternal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, ok, err := lookupRecord(contentKey(src))
-	if err != nil || !ok {
-		t.Fatalf("record: %v %v", ok, err)
+	// Exploratory: "caught" under selection can over-claim, so no record exists
+	// for the gate to take as evidence.
+	if _, ok, err := lookupRecord(contentKey(src)); err != nil || ok {
+		t.Errorf("a -cover-select sweep filed a record: %v %v", ok, err)
 	}
-	if len(rec.Needed) != 1 || rec.Needed[0].Line != 11 || rec.Needed[0].Verdict != survived {
-		t.Errorf("needed: %+v", rec.Needed)
+	if !strings.Contains(o, "EXPLORATORY: no record filed") {
+		t.Errorf("stdout does not say the sweep is exploratory:\n%s", o)
 	}
-	if rec.SweepMS <= 0 || len(rec.Mutants) != 2 {
-		t.Errorf("timings: %d %v", rec.SweepMS, rec.Mutants)
+	if es, _ := os.ReadDir(recs); len(es) != 0 {
+		t.Errorf("the records directory holds %d entries", len(es))
+	}
+}
+
+func TestSkippedTestReadsOnlyATestsSkip(t *testing.T) {
+	pkgSkip := `{"Action":"skip","Package":"x","Elapsed":0}`
+	testSkip := `{"Action":"skip","Package":"x","Test":"TestAlloc"}`
+	for name, tt := range map[string]struct{ out, want string }{
+		"empty":          {"", ""},
+		"not json":       {"ok  \tx\t0.1s\n", ""},
+		"package skip":   {pkgSkip + "\n", ""},
+		"a test passes":  {`{"Action":"pass","Package":"x","Test":"TestA"}` + "\n", ""},
+		"a test skips":   {pkgSkip + "\nnoise\n" + testSkip + "\n", "TestAlloc"},
+		"first one wins": {testSkip + "\n" + `{"Action":"skip","Package":"x","Test":"TestB"}` + "\n", "TestAlloc"},
+	} {
+		if got := skippedTest([]byte(tt.out)); got != tt.want {
+			t.Errorf("%s: got %q, want %q", name, got, tt.want)
+		}
 	}
 }
