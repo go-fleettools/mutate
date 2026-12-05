@@ -23,10 +23,15 @@ type config struct {
 	files   []string
 	only    []target
 	timeout time.Duration
-	mutate  string
-	tally   bool   // count per file and stop, running nothing
-	mode    string // what to do to each refusal: modeDelete (the default) or modeBoundary
-	sites   string // which sites to visit: sitesRefusals (the default) or sitesAll
+	// noCoverSelect keeps the old behaviour: every mutant runs the full command
+	// instead of the tests whose coverage holds its line (covselect.go).
+	noCoverSelect bool
+	// wall is the sweep's wall time, set once it is over, for the record.
+	wall   time.Duration
+	mutate string
+	tally  bool   // count per file and stop, running nothing
+	mode   string // what to do to each refusal: modeDelete (the default) or modeBoundary
+	sites  string // which sites to visit: sitesRefusals (the default) or sitesAll
 	// minFreeMB: refuse to start, and stop, when the disk has less free than this.
 	// 0 (the zero value, so a hand-built config) turns the check off.
 	minFreeMB int
@@ -113,6 +118,10 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"been written for them: one run of the command per target, rather than one per\n"+
 		"refusal in the package. A target matching no refusal is an error, because a\n"+
 		"sweep that quietly swept nothing reads as a clean one")
+	fs.BoolVar(&cfg.noCoverSelect, "no-cover-select", false, "run the WHOLE command for every mutant. By default, when the command is a\n"+
+		"plain go test, each test is run once alone under coverage and a mutant runs only the tests that\n"+
+		"execute its line, with -failfast; a line no test executes is reported NOT COVERED without running\n"+
+		"anything. A collection that cannot be complete says so and falls back to the full command.")
 	fs.DurationVar(&cfg.timeout, "timeout", 5*time.Minute, "how long one mutant may run before it is called HUNG")
 	fs.IntVar(&cfg.minFreeMB, "min-free-mb", 1024, "stop, before each mutant, when the file system of the run directory or\n"+
 		"of the temporary directory has fewer than this many MiB free (0 turns it off).\n"+

@@ -1,0 +1,427 @@
+package main
+
+// # SELECTING EACH MUTANT'S TESTS FROM PER-TEST COVERAGE
+//
+// A sweep ran the WHOLE command for every mutant. On go-filesystems/apfs that
+// was 3m33 a mutant against 13 s for the tests that mattered (mutate#59), and
+// a sweep of 55 refusals took hours. Naming the tests by hand is a trap: a
+// `Salvage` filter let salvage.go:908 survive, because the test that kills it
+// is TestKeepLargestDropsWithoutAllocating.
+//
+// So the tests are chosen by what they EXECUTE. Once per sweep, with nothing
+// mutated, every top-level test is run alone under `-coverprofile` (the
+// profile format is golang.org/x/tools/cover's: `name:sl.sc,el.ec n count`),
+// and a refusal is mapped to the set of tests whose profile holds a block with
+// a non-zero count over its line. A mutant then runs
+//
+//	go test <the command's flags> -failfast -run '^(TestA|TestB)$' <packages>
+//
+// `-run` matches top-level names, and a name selects its subtests too, so a
+// test is never cut in half. The coverage is taken with -coverpkg set to the
+// command's own packages, so a test of ANOTHER package (an external _test
+// package, a sibling package of `./...`) that executes the line is found.
+//
+// Three answers, never conflated:
+//
+//	selected    some tests cover the line: they alone run.
+//	uncovered   the file is in the profile and NO test executes the line: the
+//	            verdict is NOT COVERED, which is read like SURVIVED. It is never
+//	            "caught", and the command is never run against an empty
+//	            selection (an empty -run runs EVERYTHING, and `-run ^()$` runs
+//	            nothing and passes).
+//	unknown     the file is not in any profile (a package outside the command, a
+//	            build tag): nothing was measured, so that mutant runs the full
+//	            command.
+//
+// ⛔ Anything that stops the collection from being complete -- a command that
+// is not a plain `go test`, a flag this does not understand, a test that fails
+// or times out alone, a profile that cannot be read -- falls back to the full
+// command for EVERY mutant, and says so on stderr. A partial coverage is never
+// used: it would turn a test it did not see into a refusal nothing holds.
+//
+// What the coverage cannot see, said rather than implied: a test that kills a
+// mutant without executing the line (it reads the source text, it runs the
+// built binary as a subprocess, it depends on state a test run before it left
+// in the process). -no-cover-select keeps the old behaviour.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// uncovered is the verdict of a refusal no test executes.
+const uncovered verdict = "NOT COVERED"
+
+// notCoveredWhy is what the record and the report say about one.
+const notCoveredWhy = "no test covers this line (coverage selection)"
+
+// boolFlags and valueFlags are the go test flags the command may carry and
+// still be run per test. Anything else (-run, -bench, -fuzz, -cover*, -exec,
+// -args, -c, -overlay ...) is a reason to fall back, because each of them
+// changes what "the tests of this mutant" means.
+var (
+	boolFlags = map[string]bool{
+		"v": true, "race": true, "short": true, "json": true, "failfast": true,
+		"msan": true, "asan": true, "trimpath": true, "work": true, "x": true,
+		"n": true, "a": true, "fullpath": true,
+	}
+	valueFlags = map[string]bool{
+		"count": true, "tags": true, "timeout": true, "parallel": true,
+		"cpu": true, "p": true, "shuffle": true, "vet": true, "mod": true,
+		"ldflags": true, "gcflags": true, "asmflags": true,
+	}
+)
+
+// testCmd is a `go test` command line taken apart.
+type testCmd struct {
+	bin   string
+	flags []string // each flag with its value, as given
+	pkgs  []string
+}
+
+// parseGoTest reads a command as a go test. The second result is why it
+// cannot be used, empty when it can.
+func parseGoTest(cmd []string) (testCmd, string) {
+	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
+		return testCmd{}, "the command is not `go test`"
+	}
+	g := testCmd{bin: cmd[0]}
+	args := cmd[2:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			g.pkgs = append(g.pkgs, a)
+			continue
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		switch {
+		case boolFlags[name]:
+			g.flags = append(g.flags, a)
+		case valueFlags[name]:
+			g.flags = append(g.flags, a)
+			if !hasValue {
+				if i+1 >= len(args) {
+					return testCmd{}, "the flag " + a + " has no value"
+				}
+				i++
+				g.flags = append(g.flags, args[i])
+			}
+		case name == "run":
+			return testCmd{}, "the command already selects tests with " + a
+		default:
+			return testCmd{}, "the flag " + a + " is not one coverage selection understands"
+		}
+	}
+	if len(g.pkgs) == 0 {
+		g.pkgs = []string{"."}
+	}
+	return g, ""
+}
+
+// argv is the command with extra flags after its own (the last flag wins), and
+// without -json, whose output is not what the collection reads.
+func (g testCmd) argv(withJSON bool, extra ...string) []string {
+	out := []string{g.bin, "test"}
+	for _, f := range g.flags {
+		name, _, _ := strings.Cut(strings.TrimLeft(f, "-"), "=")
+		if !withJSON && name == "json" {
+			continue
+		}
+		out = append(out, f)
+	}
+	out = append(out, extra...)
+	return append(out, g.pkgs...)
+}
+
+// selected is the command a mutant runs when only tests are to run.
+func (g testCmd) selected(tests []string) []string {
+	return g.argv(true, "-failfast", "-run", "^("+strings.Join(tests, "|")+")$")
+}
+
+// block is one line of a cover profile.
+type block struct{ start, end, count int }
+
+// parseProfile reads a cover profile into its blocks per file name.
+func parseProfile(b []byte) (map[string][]block, error) {
+	lines := strings.Split(string(b), "\n")
+	if !strings.HasPrefix(lines[0], "mode: ") {
+		return nil, errors.New("the profile has no `mode:` line")
+	}
+	out := map[string][]block{}
+	for _, l := range lines[1:] {
+		if l == "" {
+			continue
+		}
+		at := strings.LastIndexByte(l, ':')
+		if at <= 0 {
+			return nil, fmt.Errorf("profile line %q has no file name", l)
+		}
+		var sl, sc, el, ec, stmts, count int
+		if n, err := fmt.Sscanf(l[at+1:], "%d.%d,%d.%d %d %d", &sl, &sc, &el, &ec, &stmts, &count); err != nil || n != 6 {
+			return nil, fmt.Errorf("profile line %q is not a block", l)
+		}
+		out[l[:at]] = append(out[l[:at]], block{sl, el, count})
+	}
+	return out, nil
+}
+
+// covers reports whether some block with a non-zero count holds the line.
+func covers(bs []block, line int) bool {
+	for _, b := range bs {
+		if b.count > 0 && b.start <= line && line <= b.end {
+			return true
+		}
+	}
+	return false
+}
+
+// listedTests reads the top-level names `go test -list` prints, which are the
+// lines that are one word beginning like a test, an example or a fuzz target.
+func listedTests(out []byte) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l == "" || strings.ContainsAny(l, " \t") || seen[l] {
+			continue
+		}
+		if strings.HasPrefix(l, "Test") || strings.HasPrefix(l, "Example") || strings.HasPrefix(l, "Fuzz") {
+			seen[l] = true
+			names = append(names, l)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// guardKey names a line: two sites on one line are covered alike.
+type guardKey struct {
+	dir, file string
+	line      int
+}
+
+func keyOf(g guard) guardKey { return guardKey{g.dir, g.file, g.line} }
+
+// pick is what a guard's selection answers.
+type pick int
+
+const (
+	pickAll   pick = iota // nothing was measured for this file: the full command
+	pickTests             // these tests
+	pickNone              // the file is profiled and no test executes the line
+)
+
+// selection is the tests that cover each guard.
+type selection struct {
+	tc       testCmd
+	tests    map[guardKey][]string
+	profiled map[guardKey]bool
+}
+
+// pick says which tests a guard's mutant runs.
+func (s *selection) pick(g guard) (pick, []string) {
+	k := keyOf(g)
+	switch {
+	case !s.profiled[k]:
+		return pickAll, nil
+	case len(s.tests[k]) == 0:
+		return pickNone, nil
+	}
+	return pickTests, s.tests[k]
+}
+
+// module is one entry of `go list -m -json`.
+type module struct{ Path, Dir string }
+
+// The seams below are variables so a test can make the go tool, the file
+// system and the scratch directory fail in ways no real one does.
+var (
+	// runTool runs a command in dir, bounded by ctx, with the marker every
+	// command of a sweep carries so that it cannot start a sweep of its own.
+	runTool = func(ctx context.Context, dir string, argv []string) ([]byte, error) {
+		c := exec.Command(argv[0], argv[1:]...)
+		c.Dir = dir
+		c.Env = append(os.Environ(), active+"=1")
+		ownGroup(c)
+		return runBounded(ctx, c)
+	}
+	evalSymlinks = filepath.EvalSymlinks
+	mkScratch    = func() (string, error) { return os.MkdirTemp("", "mutsweep-cover-") }
+	removeAll    = os.RemoveAll
+	readFile     = os.ReadFile
+)
+
+// profileNames maps each guard to the file name its profile lines carry:
+// module path, then the file's path from the module directory. "" when the
+// file is under no module the go tool listed.
+func profileNames(mods []module, runIn string, guards []guard) []string {
+	names := make([]string, len(guards))
+	for i, g := range guards {
+		abs, err := absPath(filepath.Join(runIn, g.pathFrom(runIn)))
+		if err != nil {
+			continue
+		}
+		if real, err := evalSymlinks(abs); err == nil {
+			abs = real
+		}
+		best := -1
+		for j, m := range mods {
+			dir, err := evalSymlinks(m.Dir)
+			if err != nil {
+				dir = m.Dir
+			}
+			rel, err := filepath.Rel(dir, abs)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			if best < 0 || len(m.Dir) > len(mods[best].Dir) {
+				best = j
+				names[i] = m.Path + "/" + filepath.ToSlash(rel)
+			}
+		}
+	}
+	return names
+}
+
+// collectCoverage runs every top-level test alone, once, and maps each guard to
+// the tests that execute it. A nil selection comes with the reason it could not
+// be built, which the caller says on stderr.
+func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer) (*selection, string) {
+	tc, why := parseGoTest(cmd)
+	if why != "" {
+		return nil, why
+	}
+	runIn := cfg.runDir()
+	start := time.Now()
+	run := func(argv []string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
+		defer cancel()
+		out, err := runTool(ctx, runIn, argv)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return out, fmt.Errorf("timed out after %v", cfg.timeout)
+		}
+		return out, err
+	}
+
+	out, err := run([]string{tc.bin, "list", "-m", "-json"})
+	if err != nil {
+		return nil, fmt.Sprintf("`go list -m` failed: %v: %s", err, lastOf(out))
+	}
+	var mods []module
+	dec := json.NewDecoder(strings.NewReader(string(out)))
+	for dec.More() {
+		var m module
+		if err := dec.Decode(&m); err != nil {
+			return nil, "`go list -m` printed what is not JSON: " + err.Error()
+		}
+		mods = append(mods, m)
+	}
+	names := profileNames(mods, runIn, guards)
+
+	out, err = run(tc.argv(false, "-list", ".*"))
+	if err != nil {
+		return nil, fmt.Sprintf("listing the tests failed: %v: %s", err, lastOf(out))
+	}
+	tests := listedTests(out)
+	if len(tests) == 0 {
+		return nil, "the command lists no test"
+	}
+
+	scratch, err := mkScratch()
+	if err != nil {
+		return nil, "no scratch directory for the profiles: " + err.Error()
+	}
+	defer removeAll(scratch)
+	prof := filepath.Join(scratch, "cover.out")
+	pkgs := strings.Join(tc.pkgs, ",")
+	sel := &selection{tc: tc, tests: map[guardKey][]string{}, profiled: map[guardKey]bool{}}
+	for _, t := range tests {
+		// A profile left by the test before must never be read for this one.
+		_ = removeAll(prof)
+		argv := tc.argv(false, "-count=1", "-run", "^"+t+"$", "-coverpkg="+pkgs, "-coverprofile="+prof)
+		if out, err := run(argv); err != nil {
+			return nil, fmt.Sprintf("%s fails alone under coverage: %v: %s", t, err, lastOf(out))
+		}
+		raw, err := readFile(prof)
+		if err != nil {
+			return nil, fmt.Sprintf("%s left no profile: %v", t, err)
+		}
+		blocks, err := parseProfile(raw)
+		if err != nil {
+			return nil, fmt.Sprintf("%s: %v", t, err)
+		}
+		done := map[guardKey]bool{}
+		for i, g := range guards {
+			if names[i] == "" || done[keyOf(g)] {
+				continue
+			}
+			bs, in := blocks[names[i]]
+			if !in {
+				continue
+			}
+			done[keyOf(g)] = true // two sites on one line are one key
+			sel.profiled[keyOf(g)] = true
+			if covers(bs, g.line) {
+				sel.tests[keyOf(g)] = append(sel.tests[keyOf(g)], t)
+			}
+		}
+	}
+	var withTests, noTest, unprofiled int
+	seen := map[guardKey]bool{}
+	for _, g := range guards {
+		k := keyOf(g)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		switch p, _ := sel.pick(g); p {
+		case pickTests:
+			withTests++
+		case pickNone:
+			noTest++
+		default:
+			unprofiled++
+		}
+	}
+	fmt.Fprintf(stdout, "mutsweep: coverage selection: %d tests run alone in %v; %d lines select tests, %d no test covers, %d outside the profile (full command)\n",
+		len(tests), time.Since(start).Round(time.Millisecond), withTests, noTest, unprofiled)
+	return sel, ""
+}
+
+// mutant runs one refusal's mutant with the tests the selection names.
+//
+// A nil selection is the old behaviour: the whole command. A refusal no test
+// executes is answered without running anything -- never "caught", and never
+// against an empty selection.
+func mutant(cfg config, sel *selection, g guard, cmd []string) result {
+	if sel == nil {
+		return one(cfg, g, cmd)
+	}
+	p, tests := sel.pick(g)
+	switch p {
+	case pickNone:
+		return result{guard: g, verdict: uncovered, note: notCoveredWhy, triage: notCoveredWhy}
+	case pickTests:
+		r := one(cfg, g, sel.tc.selected(tests))
+		r.note = joinNote(fmt.Sprintf("%d test(s) selected", len(tests)), r.note)
+		return r
+	}
+	r := one(cfg, g, sel.tc.argv(true, "-failfast"))
+	r.note = joinNote("outside the coverage profile: full command", r.note)
+	return r
+}
+
+func joinNote(a, b string) string {
+	if b == "" {
+		return a
+	}
+	return a + "; " + b
+}

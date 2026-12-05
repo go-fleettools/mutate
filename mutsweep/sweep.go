@@ -69,6 +69,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
+	began := time.Now()
 	base, code := baseline(cfg, cmd, stderr)
 	if code != 0 {
 		return code
@@ -87,6 +88,18 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	}
 	snap := takeSnapshot(cfg, guards)
 
+	// Which tests each refusal runs against. Nothing is mutated while it is
+	// collected, and a collection that cannot be complete is said, never hidden.
+	var sel *selection
+	if cfg.noCoverSelect {
+		fmt.Fprintln(stdout, "mutsweep: coverage selection is OFF (-no-cover-select): every mutant runs the full command")
+	} else {
+		var why string
+		if sel, why = collectCoverage(cfg, cmd, guards, stdout); sel == nil {
+			fmt.Fprintf(stderr, "mutsweep: coverage selection UNAVAILABLE (%s): every mutant runs the full command\n", why)
+		}
+	}
+
 	results := make([]result, 0, len(guards))
 	tri := newTriager(cfg)
 	defer tri.close()
@@ -96,7 +109,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		if err := checkFreeSpace(cfg); err != nil {
 			r = result{guard: g, verdict: envFail, note: err.Error()}
 		} else {
-			r = one(cfg, g, cmd)
+			r = mutant(cfg, sel, g, cmd)
 		}
 		fmt.Fprintf(stdout, "[%d/%d] %-12s %s:%d  %s  %s\n",
 			i+1, len(guards), r.verdict, g.file, g.line, trim(g.cond, 60), r.note)
@@ -110,6 +123,8 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		}
 		results = append(results, r)
 	}
+	cfg.wall = time.Since(began)
+	fmt.Fprintf(stdout, "mutsweep: sweep wall time %v\n", cfg.wall.Round(time.Millisecond))
 	code = report(results, cfg.timeout, stdout, stderr)
 	// Only a DELETE-mode sweep is filed: the push gate asks whether each refusal
 	// was deleted with the suite watching, and a boundary sweep answers a
@@ -391,6 +406,9 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung\n",
 		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung])
+	if n := counts[uncovered]; n > 0 {
+		fmt.Fprintf(stdout, "%d of them are NOT COVERED: no test executes the line, which reads like a survivor\n", n)
+	}
 	if n := counts[unrun]; n > 0 {
 		fmt.Fprintf(stderr, "::error::%d of them never ran: the mutate command could not be started\n", n)
 	}
@@ -399,7 +417,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	// of several hundred is a line nobody sees.
 	var needed []result
 	for _, r := range rs {
-		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
+		if needsReading(r.verdict) {
 			needed = append(needed, r)
 		}
 	}
