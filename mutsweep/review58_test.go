@@ -161,8 +161,6 @@ func TestReviewedCommandsStayAllowedInSilence(t *testing.T) {
 		"git commit -F - <<'EOF'\nfix: hook\n\nWrapped gitpush is now judged.\nEOF",
 		"ls ~/.local/bin",
 		"go version -m ~/.local/bin/gitpush",
-		"GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/gitpush@latest",
-		"gotest -run TestRemoteFrom ./cmd/gitpush",
 		"gofmt -l cmd/gitpush",
 		"sed -n 1,40p cmd/gitpush/main.go",
 		"ghget repos/go-gitsafe/gitsafe/contents/cmd/gitpush/main.go --field content",

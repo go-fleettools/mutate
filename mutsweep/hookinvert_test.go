@@ -186,12 +186,8 @@ func TestReadersMayCarryTheName(t *testing.T) {
 		"[[ $x == gitpush ]] && echo y",
 		`ghissue o/r 1 --body "see gitpush -C"`,
 		"python3 -c 'print(1)' # gitpush",
-		"export PATH=$HOME/go/bin:$PATH; go test ./cmd/gitpush",
 		"source ~/.zshrc; ls cmd/gitpush",
 		"set -euxo pipefail; grep gitpush f",
-		"go -C sub test ./cmd/gitpush",
-		"env -S; grep gitpush f",
-		"env --unset; grep gitpush f",
 		"env --unset=FOO --null --debug grep gitpush f",
 		"env --argv0 x --block-signal=INT grep gitpush f",
 		"env -a x -P /bin grep gitpush f",
@@ -235,6 +231,15 @@ func TestUnlistedCommandsCarryingTheNameAreRefused(t *testing.T) {
 		"find . -name '*.go' | xargs grep -l gitpush",
 		"awk '/gitpush/' f",
 		`"$GO" test ./cmd/gitpush`,
+		// the go command runs what its variables and flags name, and a wrapper
+		// option it cannot read hides the command: beside the name, refused (round 6)
+		"export PATH=$HOME/go/bin:$PATH; go test ./cmd/gitpush",
+		"go -C sub test ./cmd/gitpush",
+		"env -S; grep gitpush f",
+		"env --unset; grep gitpush f",
+		"env; echo gitpush",
+		"GOBIN=~/.local/bin go install github.com/go-gitsafe/gitsafe/cmd/gitpush@latest",
+		"gotest -run TestRemoteFrom ./cmd/gitpush",
 		"sudo ls /usr/local/bin/gitpush",
 		"ssh host ls ~/.local/bin/gitpush",
 		"watch -n 5 ls cmd/gitpush",
@@ -271,7 +276,7 @@ func TestGuardsAgainstEmptyValuesAnswerRatherThanCrash(t *testing.T) {
 	// A wrapper that leaves no command: nothing to judge, so nothing refused;
 	// a command word must not be read from an empty argv.
 	noPanic(t, "a wrapper with no command", func() {
-		for _, c := range []string{"env; echo gitpush", "nohup", "time", "env X=1", "nice -n 5"} {
+		for _, c := range []string{"env", "nohup", "time", "env X=1", "nice -n 5"} {
 			if code, _, errb, _ := review58Run(c, cwd); code != 0 {
 				t.Errorf("%q: exit %d, want 0\n%s", c, code, errb)
 			}

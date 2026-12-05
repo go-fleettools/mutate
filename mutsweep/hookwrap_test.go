@@ -90,14 +90,6 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		`echo "$(gitpush origin x 2>&1)"`,
 	} {
 		got, unread := scanCommand(cmd, "/a")
-		// the line that writes a file beside a substitution is also judged (round 5)
-		var real []push
-		for _, p := range got {
-			if p.synth == "" {
-				real = append(real, p)
-			}
-		}
-		got = real
 		if len(got) != 1 || got[0].dir != "/a" {
 			t.Errorf("%q: pushes %+v, want one in /a", cmd, got)
 		}

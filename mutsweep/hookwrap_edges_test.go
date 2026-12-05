@@ -125,9 +125,12 @@ func TestWalkerCornersAreDecided(t *testing.T) {
 	}
 
 	// env -C with no directory, and the --chdir= spelling.
-	// (a wrapper option it cannot read: the line is judged, nothing is unread)
-	if p, u := scanCommand("env -C", "/a"); len(p) != 1 || p[0].synth == "" || len(u) != 0 {
+	// (a wrapper option it cannot read: refused when the line names gitpush)
+	if p, u := scanCommand("env -C", "/a"); len(p) != 0 || len(u) != 0 {
 		t.Errorf("env -C alone: %+v %q", p, u)
+	}
+	if p, u := scanCommand("env -C; echo gitpush", "/a"); len(p) != 0 || len(u) != 1 {
+		t.Errorf("env -C beside a mention: %+v %q", p, u)
 	}
 	p, u = scanCommand("env --chdir=/b gitpush origin x", "/a")
 	if len(u) != 0 || len(p) != 1 || p[0].dir != filepath.Clean("/b") {

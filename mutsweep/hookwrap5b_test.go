@@ -3,21 +3,24 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// lineJudged reports whether scanning the command line yields a synthetic push.
+// lineRefusedAlone reports whether scanning the command line, as it is, refuses it.
+func lineRefusedAlone(cmd string) bool {
+	_, unread := scanCommand(cmd, "/")
+	return len(unread) > 0
+}
+
+// lineJudged reports whether the command line is refused once it names gitpush
+// (as the argument of echo, which runs nothing): the reasons the reader cannot
+// follow what it runs refuse a line only then.
 func lineJudged(cmd string) bool {
-	pushes, _ := scanCommand(cmd, "/")
-	for _, p := range pushes {
-		if p.synth != "" {
-			return true
-		}
-	}
-	return false
+	return lineRefusedAlone(cmd + "\necho gitpush")
 }
 
 func checkJudged(t *testing.T, want bool, cmds ...string) {
@@ -50,6 +53,16 @@ func TestFileWritesBesideARunningStatementAreJudged(t *testing.T) {
 
 // A write into a startup file or a git hook is judged even alone.
 func TestProtectedWritesAreJudgedAlone(t *testing.T) {
+	for _, c := range []string{
+		"echo x >> ~/.zshenv", "echo x > ~/.zshrc", "cp a .git/hooks/pre-push", "echo x > .git/config",
+	} {
+		if !lineRefusedAlone(c) {
+			t.Errorf("%q: a write into a startup file or a git hook is refused with no name in the line", c)
+		}
+	}
+	if lineRefusedAlone("echo x > notes.txt") || lineRefusedAlone("cp a b") {
+		t.Error("an ordinary write is allowed when nothing names gitpush")
+	}
 	checkJudged(t, true,
 		"echo x >> ~/.zshenv", "echo x > ~/.zshrc", "echo x >> ~/.bashrc",
 		"echo x > ~/.profile", "echo x > ~/.bash_profile", "echo x > .envrc",
@@ -200,22 +213,35 @@ func TestAutoCDMarksTheDirectoryUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	for cmd, unknown := range map[string]bool{
-		"~ && gitpush origin x":            true,
-		"clone && gitpush origin x":        true,
-		"./clone && gitpush origin x":      true,
-		dir + "/clone && gitpush origin x": true,
-		"~/clone && gitpush origin x":      true,
-		"./missing && gitpush origin x":    true,
-		"prog && gitpush origin x":         false,
-		"./prog && gitpush origin x":       false,
-		"ls && gitpush origin x":           false,
-		"missing && gitpush origin x":      false,
-		"(clone); gitpush origin x":        false,
+		"~ && gitpush origin x":                 true,
+		"clone && gitpush origin x":             true,
+		"./clone && gitpush origin x":           true,
+		dir + "/clone && gitpush origin x":      true,
+		"~/clone-not-there && gitpush origin x": false,
+		"./missing && gitpush origin x":         false,
+		"./bin/new-tool && gitpush origin x":    false,
+		"prog && gitpush origin x":              false,
+		"./prog && gitpush origin x":            false,
+		"ls && gitpush origin x":                false,
+		"missing && gitpush origin x":           false,
+		"(clone); gitpush origin x":             false,
 	} {
 		pushes, unread := scanCommand(cmd, dir)
 		if got := len(unread) > 0; got != unknown {
 			t.Errorf("%q: unread=%v (%v), want %v; pushes %v", cmd, got, unread, unknown, pushes)
 		}
+	}
+}
+
+// With no home directory, `~` names nothing: it is no directory.
+func TestAutoCDWithoutAHomeIsNoDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", "")
+	} else {
+		t.Setenv("HOME", "")
+	}
+	if autoCD(t.TempDir(), "~") || autoCD(t.TempDir(), "~/x") {
+		t.Error("~ with no home directory is AUTO_CD")
 	}
 }
 

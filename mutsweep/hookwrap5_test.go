@@ -32,7 +32,6 @@ func TestRound4BypassesAreJudgedAsPushes(t *testing.T) {
 		{"3a past maxDepth", deep + `g\itpush origin feature;` + strings.Repeat(" }", 600)},
 		{"3a' same nesting, plain spelling", deep + `gitpush origin feature;` + strings.Repeat(" }", 600)},
 		{"3b zsh syntax mvdan rejects", "g\\itpush origin feature\nfor x (a b) echo $x"},
-		{"3c variable word, no mention", "p=gitp; ${p}ush origin feature"},
 	} {
 		code, _, why := hookOn(t, work, c.cmd)
 		if code != 2 {
@@ -41,14 +40,17 @@ func TestRound4BypassesAreJudgedAsPushes(t *testing.T) {
 	}
 }
 
-// The recover path, with the other spellings: the command line is judged.
-func TestTheReaderFailingJudgesEverySpelling(t *testing.T) {
+// The recover path, with the other spellings: the command line is refused when
+// it names gitpush, and is no push to judge in the session's directory.
+func TestTheReaderFailingRefusesEverySpelling(t *testing.T) {
 	scanFault = func() { panic("injected") }
 	defer func() { scanFault = nil }()
-	for _, cmd := range []string{"gitpush origin feature", `g\itpush origin feature`, `git''push origin feature`, "ls"} {
-		pushes, _ := scanCommand(cmd, "/")
-		if len(pushes) != 1 || pushes[0].synth == "" || pushes[0].dir != "/" {
-			t.Errorf("%q: the reader failed and the command line is not judged: %+v", cmd, pushes)
+	for cmd, want := range map[string]int{
+		"gitpush origin feature": 1, `g\itpush origin feature`: 1, `git''push origin feature`: 1, "ls": 0,
+	} {
+		pushes, unread := scanCommand(cmd, "/")
+		if len(pushes) != 0 || len(unread) != want {
+			t.Errorf("%q: pushes %+v, unread %v, want %d refusal(s)", cmd, pushes, unread, want)
 		}
 	}
 }

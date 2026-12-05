@@ -41,15 +41,13 @@ package main
 // nothing (agentsync, grep, echo, git log, a heredoc into cat…) is data and stays
 // allowed, and so does a comment, which the parser drops.
 //
-// # WHAT IT JUDGES (round 5: the default is judgement, not allow)
+// # WHAT IT REFUSES BECAUSE THE LINE NAMES gitpush (round 6)
 //
-// Looking for the NAME in the text is a filter that a spelling defeats
-// (`g\itpush`, `${p}ush`, a script written to a file), so the places where the
-// hook cannot tell what runs do not look for it: the command line is JUDGED AS A
-// PUSH, which is the removal judgment a visible `gitpush` gets, run on the
-// directory the command starts in (a repository with nothing unjudged passes it;
-// a directory that is no work tree, or a repository with no origin to compare
-// with, has nothing to judge and passes). Judged are:
+// A reason the reader cannot follow is NEVER turned into a verdict about the
+// directory the session stands in (round 5 did, and a hidden push into another
+// repository passed while every `go test` in an unswept one was refused). The
+// reasons are recorded, and the command line is REFUSED when it names gitpush
+// anywhere (mentions: quotes and backslashes left in or taken out) and holds one:
 //
 //   - every fail-closed path: a text too long or too deep, one that does not
 //     parse, the deadline, a failure of the reader, a command word, a wrapper
@@ -57,17 +55,21 @@ package main
 //   - a command line that WRITES a file (a redirect to anything but /dev/null or
 //     a descriptor, tee, dd, cp, mv, install, ln, an inert reader's --output) AND
 //     holds a statement that is not inert: what was written may be what the next
-//     statement runs. A write into a shell startup file, .git/hooks, .git/config
-//     or a git config is judged even on its own;
+//     statement runs;
 //   - `go`, `gotest` and the go toolchain wrappers, except `go version`, `go env`
 //     (no -w, -u), `go list` (no -toolexec, -exec, -overlay, -export, -compiled…)
 //     and `go doc`, and only when no environment assignment, GOFLAGS or GOENV is
 //     present: the go command runs the programs its flags and variables name
 //     (CC, -toolexec, -ldflags=-extld=…, a GOENV file).
 //
-// ⚠ STATED LIMIT: a script written by ONE tool call and run by a LATER one cannot
-// be seen by a hook that reads one command line: nothing here connects the two.
-// The enforcing point for it is a pre-push mode of the gate (a separate change).
+// Refused whether or not the line names gitpush, because they need no directory:
+// a write into a shell startup file, .git/hooks, .git/config or a git config.
+//
+// ⚠ STATED LIMIT: a script written by ONE tool call and run by a LATER one, and
+// one written and run in the SAME call without the name anywhere in the text
+// (`p=gitp; ${p}ush`), cannot be seen by a hook that reads one command line.
+// The enforcing point for them is a pre-push mode of the gate (a separate
+// change).
 //
 // ⚠ A TOKEN is `gitpush` not glued to a name character ([A-Za-z0-9_.-]), compared
 // without regard to case (a case-insensitive file system runs `GITPUSH`), so
@@ -112,7 +114,7 @@ func refuseUnreadPush(stderr io.Writer, segs []string) {
 		fmt.Fprintln(stderr, "  a push the hook cannot read  "+s)
 	}
 	fmt.Fprintln(stderr)
-	fmt.Fprintln(stderr, "Write the push as a command of its own: `gitpush <args>`, optionally behind")
+	fmt.Fprintln(stderr, "Run `gitpush <args>` as the first word of a command, on its own (optionally behind")
 	fmt.Fprintln(stderr, "brief/env/timeout/nice/nohup/command/exec/time/stdbuf, after a plain `cd <dir> &&`,")
 	fmt.Fprintln(stderr, "not inside xargs, find -exec, a variable, or a directory change it cannot follow.")
 }
@@ -257,10 +259,22 @@ type scanResult struct {
 	nonInert bool // a statement runs something that is not an inert reader
 }
 
-// judge makes the command line a push to be judged, for a reason.
+// judge records a reason the reader cannot follow what the command line runs.
+// It is a refusal only when the line names gitpush (see scanCommand): a reason
+// is never turned into a verdict about the directory the session happens to be
+// in, which is unrelated to where a hidden push would run.
 func (r *scanResult) judge(why string) {
 	if r.why == "" {
 		r.why = why
+	}
+}
+
+// protect records a write into a shell startup file, a git hook or a git
+// config: refused whether or not the line names gitpush, because it needs no
+// directory to be wrong.
+func (r *scanResult) protect(s *cmdReader, n syntax.Node) {
+	if len(r.unread) < maxUnread {
+		r.unread = append(r.unread, "a write into a startup file, a git hook or a git config: "+clip(s.text(n)))
 	}
 }
 
@@ -281,7 +295,7 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	defer func() {
 		if r := recover(); r != nil {
 			why := fmt.Sprintf("the reader failed (%v)", r)
-			pushes, unread = []push{{dir: cwd, synth: why}}, nil
+			pushes, unread = nil, nil
 			if mentions(command) {
 				unread = []string{why + " on a command that names gitpush: " + clip(command)}
 			}
@@ -295,8 +309,8 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	if res.wrote && res.nonInert {
 		res.judge("a command line that writes a file and runs something that is not an inert reader")
 	}
-	if res.why != "" {
-		res.pushes = append(res.pushes, push{dir: cwd, synth: res.why})
+	if res.why != "" && len(res.unread) == 0 && mentions(command) {
+		res.unread = append(res.unread, res.why+" in a command line that names gitpush: "+clip(command))
 	}
 	return res.pushes, res.unread
 }
@@ -370,13 +384,15 @@ func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) 
 	s.stmts(f.Stmts, c)
 }
 
-// fail records a text the reader could not read: the command line is judged as
-// a push, and refused outright when the text names gitpush.
+// fail records a text the reader could not read: refused outright when the text
+// names gitpush, and otherwise a reason that refuses the command line only if
+// the line as a whole names it.
 func (r *scanResult) fail(mention bool, why string) {
-	r.judge(why)
 	if mention {
 		r.unread = append(r.unread, why)
+		return
 	}
+	r.judge(why)
 }
 
 // clip keeps the start of a text for a message.
@@ -696,10 +712,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 	if u.bad {
 		s.res.judge("a wrapper option it cannot read")
-		if s.mentionNode(st) {
-			s.unread(st, "a wrapper option it cannot read")
-			return
-		}
+		// refused at the end of the scan when the line names gitpush anywhere
 	}
 	if len(u.argv) == 0 {
 		if u.wrapped && len(u.lines) == 0 {
@@ -780,10 +793,10 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 }
 
-// autoCD reports a command word that zsh (AUTO_CD) may run as `cd`: an existing
-// directory, or a path it cannot resolve to a program (a "~" word, a path that
-// does not exist from here). A bare name that is no directory is a program,
-// a builtin or a function, and stays what it was.
+// autoCD reports a command word that zsh (AUTO_CD) runs as `cd`: a word that is
+// an EXISTING directory at scan time (`~` and `~/x` included). A word that is
+// no directory is a program, a builtin or a function, a path not yet built
+// included, and stays what it was.
 func (r *scanResult) autoCD(dir, word string) bool {
 	key := [2]string{dir, word}
 	if v, ok := r.cd[key]; ok {
@@ -798,18 +811,19 @@ func (r *scanResult) autoCD(dir, word string) bool {
 }
 
 func autoCD(dir, word string) bool {
-	if strings.HasPrefix(word, "~") {
-		return true
-	}
 	path := word
+	if word == "~" || strings.HasPrefix(word, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		path = filepath.Join(home, word[1:])
+	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
 	}
 	fi, err := os.Stat(path)
-	if err != nil {
-		return strings.Contains(word, "/")
-	}
-	return fi.IsDir()
+	return err == nil && fi.IsDir()
 }
 
 // effects notes what a command does to the world beyond its own text: it runs
@@ -821,14 +835,14 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state)
 		if !goQuiet(base, u, c) {
 			s.res.judge("the go command, which runs the programs its flags and variables name: " + clip(s.text(st)))
 		}
-	case quietBuiltins[base]:
+	case quietBuiltins[base], base == "gitpush": // a gitpush is read and judged itself
 	case !inert(base, u.argv):
 		s.res.nonInert = true
 	}
 	if writerCmds[base] || outputOption(base, u.argv) {
 		s.res.wrote = true
 		if protectedWrite(s.text(st)) {
-			s.res.judge("a write into a startup file, a git hook or a git config")
+			s.res.protect(s, st)
 		}
 	}
 }
@@ -847,7 +861,7 @@ func (s *cmdReader) redirect(r *syntax.Redirect) {
 	}
 	s.res.wrote = true
 	if protectedWrite(s.text(r.Word)) {
-		s.res.judge("a write into a startup file, a git hook or a git config")
+		s.res.protect(s, r)
 	}
 }
 
