@@ -349,6 +349,50 @@ hand:
   `FuzzReadersKeepAVerdictAboutATest`; measured in `panic_test.go`, where the
   whole suite was green on the old code for both inputs.
 
+#### A test that calls `recover()` is refused
+
+`recover()` in the swept package's tests turns the panic of a deleted guard back
+into an ordinary failure: the test reports it with `t.Errorf`, the run prints
+`--- FAIL`, and the mutant reads as **caught by assertion** when the guard is in
+truth held only by the panic. Measured on `weft-ha-postgresql` v0.7.0, which had
+`recover()` in four test helpers: 12 of 12 mutants "caught"; with the `recover()`
+removed (v0.7.1) the same 12 were `PANIC`. mutsweep cannot tell, from the output
+of a run, a failure the test meant from one it caught on the way down, so it does
+not print a verdict it cannot vouch for: it **refuses the sweep**.
+
+- It reads, with `go/ast`, four kinds of site: a call of the builtin `recover()`;
+  testify's `Panics`, `PanicsWithValue`, `PanicsWithError`, `NotPanics` (and `f`
+  variants) in a file that imports testify, and gomega's `Panic`/`PanicWith`; and
+  `Fatal`, `Fatalf`, `FailNow`, `Skip*`, `Goexit` inside a **deferred** call
+  (`runtime.Goexit` ends a panicking goroutine with no `recover()`). The testify
+  and `Fatal` kinds match by name, not by type, so they over-report.
+- Where: every `*_test.go` of the swept files' directory (internal and external
+  `_test` packages alike, built or not, because a tag that is on in CI makes it
+  live); the **unexported** functions of that directory's non-test files that no
+  other non-test code mentions (a helper only tests call); and every non-test file
+  of a package **of the same module** that the tests import and production does
+  not. A `recover()` in production code stays allowed.
+- A package-level `recover` shadows the builtin only when its file holds in every
+  build configuration (no `//go:build`, no GOOS/GOARCH suffix); a local or a
+  parameter named `recover` shadows it, a method `x.recover()` is not a call.
+- Refusal is exit 2, `file:line` for every site on stderr, **no** baseline, no
+  mutant run, no verdict, no record filed. `-hook` runs the same scan on the
+  commit it judges (`HEAD`, not the working tree) for every pushed file whose
+  guards the push changed, and refuses; a push that changes only tests is not
+  judged. `-overlay` in the command or `GOFLAGS` is refused (it swaps files after
+  the scan). The scan refuses a `.go` name that is not a regular file and reads at
+  most 20000 files of 8 MiB per directory.
+- The waiver is a comment **on the same line as the site** (physical line,
+  `//line` directives are ignored): `// mutsweep:recover-ok <reason>`. The reason
+  is required (a bare `mutsweep:recover-ok` waives nothing), `/* */` is not read,
+  and a waiver on a line of a test or helper package with no site is itself
+  refused, so a waiver cannot outlive the call it excused. There is no environment
+  variable and no flag that skips the check.
+- **Not seen**: a helper outside the module, a helper package production also
+  imports, an exported helper function in the swept directory, a recovery through
+  a function value, another test library, or a site added to the tests after a
+  sweep: a record is keyed by the guarded file's bytes alone (see `-hook`).
+
 #### Known false alarms (safe direction)
 
 Each of these reads `caught by PANIC` when a real assertion exists. They are kept,

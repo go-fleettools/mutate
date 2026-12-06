@@ -43,7 +43,11 @@ package main
 // ⚠ It judges what HEAD is, so `gitpush origin other-branch` from a checkout of
 // a different branch is judged by the wrong commit. ⚠ It does not see `ghmerge`,
 // which merges by number with no tree here to hash; a branch merged that way
-// was pushed, and the push is where it was judged. ⚠ A record is keyed by the
+// was pushed, and the push is where it was judged. ⚠ For each file it judges it
+// also runs the recover() scan (recover.go) on the commit's tree and refuses a
+// tree whose tests stop a panic, whatever the record says; a push that changes
+// only tests, with no refusal changed in a non-test file, is not judged at all.
+// ⚠ A record is keyed by the
 // guarded file only (record.go says why): deleting the test that held a guard
 // does not invalidate the record.
 //
@@ -398,6 +402,13 @@ func judgeFile(v *verdictOf, base, f string) {
 	}
 	if len(mine) == 0 {
 		return // the push changed no refusal here: nothing of its own to cover
+	}
+	// The recover() scan, on the commit the push sends: a record made while the
+	// tests were clean must not vouch for tests that now stop a panic. A scan that
+	// cannot read refuses, like the sweep.
+	if err := refuseRecoverFrom(gitSource(v.root), []guard{{dir: d, file: name}}); err != nil {
+		v.refused[f] = append(v.refused[f], err.Error())
+		return
 	}
 	rec, ok, err := lookupRecord(contentKey(src))
 	if err != nil {
