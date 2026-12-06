@@ -277,7 +277,10 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
   reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
   Any other wrapper (a shell script that exits 1 on any error, `make`)
-  is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
+  is not read and is trusted by `mutate`. `mutsweep` does not sweep with one: its
+  command must be `go test` or `offload test` (see the recover() scan below),
+  because a wrapper can set build flags the scan never sees. Behind `go run`, a
+  child's `exit status 1` needs
   the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
   a wrapper that fails silently is UNREAD.
 - The evidence is TEXT a test can print: a test that prints `panic: x` at the
@@ -295,7 +298,9 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   test, a panic or a `fatal error:` that survived counts.
 - A test binary run directly exits **2** on a panic. That is UNREAD unless you
   pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
-  126 and above (a runner's or a shell's statuses, never a test's).
+  126 and above (a runner's or a shell's statuses, never a test's). Since
+  mutsweep refuses a command that is not `go test` or `offload test`, a runner
+  with statuses of its own reaches a sweep only through `offload test`.
 - On Windows, statuses above 255 (NTSTATUS codes) cannot be listed and are
   UNREAD, and a killed process may exit 1.
 - `mutate`'s own statuses are read first: status 5 is UNREAD whatever the
@@ -769,7 +774,11 @@ package with its own `TestMain` is reported as "triage not run".
 
 The triage builds the package's tests with the sweep command's build tags: the
 `-tags` of a `go test` command, or `-tags a,b` of mutsweep itself when the
-command is a wrapper (`go run ./internal/testboth`) that passes a tag. A test
+command has no `-tags` flag of its own (the last one in the command is read,
+in either spelling). A
+wrapper that passes a tag itself (`go run ./internal/testboth`) is refused
+before the sweep starts, like every command that is not `go test` or
+`offload test`. A test
 behind a tag is invisible to a build without it; with no test under the tags
 tried, the line says "triage not run: ... has no test under <the tags tried>".
 
