@@ -96,7 +96,13 @@ func TestShowsFailure(t *testing.T) {
 		// ⛔ R4: go test's own SIGQUIT of a binary that outlives -timeout.
 		{"SIGQUIT", "SIGQUIT: quit\nPC=0x1 m=0\n\nexit status 2\nFAIL\tx\t1.0s\n", false},
 		{"test killed", "*** Test killed with quit: ran too long (1s).\nFAIL\tx\t1.0s\n", false},
-		{"json SIGQUIT", `{"Action":"output","Package":"x","Output":"SIGQUIT: quit\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t1.0s\n"}` + "\n", false},
+		{"json SIGQUIT", `{"Action":"output","Package":"x","Output":"SIGQUIT: quit\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"PC=0x1 m=0\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t1.0s\n"}` + "\n", false},
+		// ⛔ D3: a pty writes \r\n; a killed run is still a kill.
+		{"CRLF killed", "signal: killed\r\nFAIL\tx\t0.2s\r\n", false},
+		{"CRLF SIGQUIT", "SIGQUIT: quit\r\nPC=0x1 m=0\r\n\r\nexit status 2\r\nFAIL\tx\t1.0s\r\n", false},
+		{"CRLF failed test", "--- FAIL: TestA (0.00s)\r\nFAIL\tx\t1.0s\r\n", true},
+		// ⛔ L1: a printed `SIGHUP: received` then log.Fatal is a failure, not a kill.
+		{"SIG word then log.Fatal", "SIGHUP: received\nexit status 1\nFAIL\tx\t0.2s\n", true},
 		// ⛔ D2: `signal: ` inside a message is not the binary's end.
 		{"signal word then log.Fatal", "handler got signal: hangup\nexit status 1\nFAIL\tx\t0.2s\n", true},
 		{"json signal word then log.Fatal", `{"Action":"output","Package":"x","Output":"got signal: hangup\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"exit status 1\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t0.2s\n"}` + "\n", true},
@@ -187,6 +193,108 @@ func TestACappedTimeoutDumpIsNoEvidence(t *testing.T) {
 	}
 	if EndedBySignal([]byte("--- FAIL: TestF\nsignal: killed\n")) || EndedBySignal([]byte("ok\n")) {
 		t.Error("EndedBySignal fired on a failed test or on nothing")
+	}
+}
+
+// ⛔ D3: the end-of-output kill line through a pty ends in \r\n.
+func TestACRLFKillAtTheEndIsASignal(t *testing.T) {
+	for _, s := range []string{"signal: killed\r\n", "signal: killed\r"} {
+		if !EndedBySignal([]byte(s)) {
+			t.Errorf("EndedBySignal(%q) = false", s)
+		}
+		c := &Capped{Head: 8, Tail: 8}
+		c.Write([]byte("x\n" + s))
+		if !c.EndedBySignal() || c.ShowsFailure() {
+			t.Errorf("capped %q: ended %v, failure %v", s, c.EndedBySignal(), c.ShowsFailure())
+		}
+	}
+}
+
+// A wrapper word between the go command and a later `run` does not hide it.
+func TestSubFindsRunBehindAWrapperWord(t *testing.T) {
+	if got := Sub([]string{"go", "wrapper", "run"}); got != "run" {
+		t.Errorf("%q, want run", got)
+	}
+}
+
+// The carry stays bounded and keeps the incomplete last line when the complete line
+// before it is longer than the bound.
+func TestACarryAfterALongLineKeepsTheIncompleteLine(t *testing.T) {
+	long := strings.Repeat("x", maxCarry+10)
+	c := &Capped{Head: 8, Tail: 8}
+	c.Write([]byte("a\n" + long + "\n--- FA"))
+	if len(c.carry) > maxCarry+1 || !strings.HasSuffix(string(c.carry), "\n--- FA") {
+		t.Fatalf("carry %d bytes, want the bounded tail ending in the incomplete line", len(c.carry))
+	}
+	c.Write([]byte("IL: TestX (0.00s)\n"))
+	if !c.ShowsFailure() {
+		t.Error("a failure line split after a long line was lost")
+	}
+}
+
+// Under the bound the carry is exactly the incomplete line and the line before it.
+func TestACarryUnderTheBoundIsTwoLines(t *testing.T) {
+	c := &Capped{Head: 8, Tail: 8}
+	c.Write([]byte("a\nb\nc"))
+	if string(c.carry) != "b\nc" {
+		t.Errorf("carry %q, want %q", c.carry, "b\nc")
+	}
+	c.Write([]byte("d"))
+	if string(c.carry) != "b\ncd" {
+		t.Errorf("carry %q, want %q", c.carry, "b\ncd")
+	}
+}
+
+// A single line longer than the bound keeps a bounded tail, behind a NUL.
+func TestACarryOfAnOverlongLineIsBounded(t *testing.T) {
+	c := &Capped{Head: 8, Tail: 8}
+	for range 3 {
+		c.Write([]byte(strings.Repeat("x", maxCarry+10)))
+		if len(c.carry) != maxCarry+1 || c.carry[0] != 0 {
+			t.Errorf("carry %d bytes, first byte %d, want %d bytes behind a NUL", len(c.carry), c.carry[0], maxCarry+1)
+		}
+	}
+}
+
+// ⛔ F1: a kill line that ends a line longer than maxCarry, written in the chunks an
+// io.Copy delivers, must read as the kill whatever the chunk boundaries are: the
+// streamed verdict is never "failed" where the whole stream's is not.
+func TestAStreamedKillAfterALongLineIsNotCaught(t *testing.T) {
+	ends := []string{
+		"signal: killed\nFAIL\tx\t0.012s\nFAIL\n",
+		"panic: test timed out after 5s\n\trunning tests:\n\t\tTestA (5s)\n\ngoroutine 1 [running]:\nmain.main()\n\nFAIL\tx\t5.012s\nFAIL\n",
+		"SIGQUIT: quit\nPC=0x1 m=0 sigcode=0\n\ngoroutine 1 [running]:\nFAIL\tx\t1.012s\nFAIL\n",
+	}
+	lens := []int{100, 65521, 65522, 65536, 65559, 98289}
+	for _, end := range ends {
+		for _, chunk := range []int{32768, 20000} {
+			for _, l := range lens {
+				whole := strings.Repeat(".", l) + end
+				want := ShowsFailure([]byte(whole))
+				for cut := len(end); cut >= 0; cut -= 7 {
+					c := &Capped{Head: 1 << 20, Tail: 1 << 20}
+					body := whole[:len(whole)-cut]
+					for len(body) > 0 {
+						k := min(chunk, len(body))
+						c.Write([]byte(body[:k]))
+						body = body[k:]
+					}
+					c.Write([]byte(whole[len(whole)-cut:]))
+					if got := c.ShowsFailure(); got && !want {
+						t.Fatalf("%.15q: line %d, chunk %d, cut %d: streamed reads as failed, whole stream does not", end, l, chunk, cut)
+					}
+				}
+			}
+		}
+	}
+}
+
+// ⛔ F2: another goroutine's line between the runtime's `panic: ` and its value
+// must not turn a -timeout into a panic.
+func TestAnInterleavedTimeoutIsNoPanic(t *testing.T) {
+	out := "line\npanic: line\ntest timed out after 5s\n\trunning tests:\n\t\tTestA (5s)\n\nFAIL\tx\t5.012s\nFAIL\n"
+	if ShowsFailure([]byte(out)) {
+		t.Error("an interleaved timeout read as a failed test")
 	}
 }
 

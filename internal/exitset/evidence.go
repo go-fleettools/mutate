@@ -136,8 +136,9 @@ type Capped struct {
 	carry []byte
 }
 
-// maxCarry bounds carry: a line longer than this loses its context, which can
-// only withdraw evidence.
+// maxCarry bounds carry: a line longer than this keeps its last maxCarry bytes
+// (and a NUL in front), so the end of the line is always read; only a match that
+// STARTS more than maxCarry bytes before a write boundary is lost.
 const maxCarry = 64 << 10
 
 // seen is what the output has shown so far.
@@ -200,13 +201,15 @@ func (c *Capped) scan(p []byte) {
 	if last > 0 {
 		prev = bytes.LastIndexByte(buf[:last-1], '\n') + 1
 	}
-	switch {
-	case len(buf)-prev <= maxCarry:
+	if len(buf)-prev <= maxCarry {
 		c.carry = append(c.carry[:0], buf[prev:]...)
-	case len(buf)-last <= maxCarry && last > 0:
-		c.carry = append(c.carry[:0], buf[last:]...)
-	default:
-		c.carry = append(c.carry[:0], 0)
+	} else {
+		// ⛔ A line longer than the bound: keep its LAST maxCarry bytes, never less.
+		// The kill line (`signal: killed\n`) can be the end of that very line, and
+		// its `FAIL pkg` line arrives in the next write; dropping the context
+		// there made the streamed verdict "caught" where the whole stream's was
+		// not. The NUL in front keeps the fragment from reading as column 0.
+		c.carry = append(append(c.carry[:0], 0), buf[max(0, len(buf)-maxCarry):]...)
 	}
 	// prev == 0 and the first byte is not a line start only when buf began with a
 	// NUL sentinel, which stays in front.
@@ -267,15 +270,21 @@ var (
 	// In -json the FAIL line is the next event. SIGQUIT is go test's own kill of a
 	// binary that outlives its -timeout, and a CI cancel; it prints `SIGQUIT: quit`
 	// and goes on to `FAIL pkg`, with no `signal:` line.
+	//
+	// ⛔ A pty (`script`, `docker run -t`) writes \r\n: both patterns take \r?\n. The
+	// runtime's `SIGxxx: text` line is followed by its `PC=` line; a program that
+	// merely printed `SIGHUP: received` and then called log.Fatal is not a kill.
 	signalLine = regexp.MustCompile(`(?m)signal: [a-z][a-z ]*(?: \(core dumped\))?` +
-		`(?:\n[ \t]*FAIL\t|\\n"\}\n[^\n]*"Output":"FAIL\\t)` +
-		`|(?:^|[^ ]|[^l] )SIG[A-Z0-9]+: [a-z]|\*\*\* Test killed`)
+		`(?:\r?\n[ \t]*FAIL\t|\\n"\}\n[^\n]*"Output":"FAIL\\t)` +
+		`|(?:^|[^ ]|[^l] )SIG[A-Z0-9]+: [a-z][^\n]*?(?:\r?\n|\\n"\}\n[^\n]*"Output":")PC=|\*\*\* Test killed`)
 	// The same line when it is the last of the output. Kept apart from signalLine:
 	// a streamed chunk ends anywhere, and `got signal: hangup` at the end of one is
 	// not the end of the output.
-	signalAtEnd = regexp.MustCompile(`signal: [a-z][a-z ]*(?: \(core dumped\))?(?:\n?|\\n"\}\n?)\z`)
+	signalAtEnd = regexp.MustCompile(`signal: [a-z][a-z ]*(?: \(core dumped\))?(?:\r?\n?|\\n"\}\n?)\z`)
 	// ⛔ Unanchored, for the same reason, in text and in -json.
-	timedOut = regexp.MustCompile(`panic: test timed out after `)
+	// The runtime writes `panic: ` and its value separately, so another goroutine's
+	// line can land between them: the value alone, at a line start, counts too.
+	timedOut = regexp.MustCompile(`panic: test timed out after |(?m:^|"Output":")test timed out after [0-9]`)
 	// go run's report of its child.
 	childStatus = regexp.MustCompile(`(?m)^exit status (\d+)\s*$`)
 )
