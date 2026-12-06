@@ -449,37 +449,40 @@ func (s *recScan) load(dir string) (*pkgDir, error) {
 	if pd := s.dirs[key]; pd != nil {
 		return pd, nil
 	}
+	// The directory is returned with the error, holding what was read before
+	// it: a caller that lost the error check would otherwise fail on a nil
+	// directory, and a panic is a red no test asserts. It is not kept in s.dirs.
+	pd := &pkgDir{dir: dir}
 	entries, err := s.src.list(dir)
 	if err != nil {
-		return nil, err
+		return pd, err
 	}
 	if len(entries) > maxGoFiles {
-		return nil, fmt.Errorf("%s: %d .go files, more than the %d the recover() scan reads", dir, len(entries), maxGoFiles)
+		return pd, fmt.Errorf("%s: %d .go files, more than the %d the recover() scan reads", dir, len(entries), maxGoFiles)
 	}
-	pd := &pkgDir{dir: dir}
 	for _, e := range entries {
 		if e.dir {
 			continue
 		}
 		p := filepath.Join(dir, e.name)
 		if !e.regular {
-			return nil, fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
+			return pd, fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
 		}
 		if e.size > maxGoFileSize {
-			return nil, fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, e.size, maxGoFileSize)
+			return pd, fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, e.size, maxGoFileSize)
 		}
 		body, err := s.src.read(p)
 		if err != nil {
-			return nil, err
+			return pd, err
 		}
 		s.files++
 		s.bytes += int64(len(body))
 		if s.files > maxScanFiles || s.bytes > maxScanBytes {
-			return nil, tooMuch(p)
+			return pd, tooMuch(p)
 		}
 		f, err := parser.ParseFile(s.fset, p, body, parser.ParseComments)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the recover() scan cannot read this file, so it does not answer", err)
+			return pd, fmt.Errorf("%w: the recover() scan cannot read this file, so it does not answer", err)
 		}
 		rf := rawFile{path: p, isTest: strings.HasSuffix(e.name, "_test.go"), f: f, uncond: unconditional(e.name, f)}
 		for _, im := range f.Imports {
