@@ -353,10 +353,7 @@ func guardsOf(f string, src []byte) state {
 	if isGenerated(src) {
 		return out
 	}
-	fns, err := funcsOf(path.Dir(f), path.Base(f), src)
-	if err != nil {
-		return out
-	}
+	fns, _ := funcsOf(path.Dir(f), path.Base(f), src)         // no function when the bytes do not parse
 	all, _ := guardsIn(path.Dir(f), path.Base(f), src, false) // the bytes funcsOf just parsed
 	key := contentKey(src)
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {

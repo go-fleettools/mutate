@@ -302,6 +302,73 @@ func TestEitherOfTwoChecksOfOneConditionIsCounted(t *testing.T) {
 	}
 }
 
+// The osvm shape (go-fleettools/fleettools volume-image, cmd/osvm/volimage.go
+// waitStatus, 2026-12-06): a file the push creates, whose function holds two
+// `if err != nil`. An earlier commit of the push was swept; a later one rewrote the
+// body of the first and kept the second, and the head was swept clean.
+const (
+	ciWait = "package g\n\nimport \"fmt\"\n\nfunc Wait(get func() (string, error), sleep func() error) error {\n\tfor {\n\t\tst, err := get()\n\t\tif err != nil {\n\t\t\treturn fmt.Errorf(\"get: %w\", err)\n\t\t}\n\t\tif st == \"ok\" {\n\t\t\treturn nil\n\t\t}\n\t\tif err := sleep(); err != nil {\n\t\t\treturn fmt.Errorf(\"still %s: %w\", st, err)\n\t\t}\n\t}\n}\n"
+	// The first body tolerates two failures in a row; the second guard is as it was.
+	ciWaitNow = "package g\n\nimport \"fmt\"\n\nfunc Wait(get func() (string, error), sleep func() error) error {\n\tfails := 0\n\tfor {\n\t\tst, err := get()\n\t\tif err != nil {\n\t\t\tif fails++; fails >= 3 {\n\t\t\t\treturn fmt.Errorf(\"get: %w\", err)\n\t\t\t}\n\t\t} else {\n\t\t\tfails = 0\n\t\t\tif st == \"ok\" {\n\t\t\t\treturn nil\n\t\t\t}\n\t\t}\n\t\tif err := sleep(); err != nil {\n\t\t\treturn fmt.Errorf(\"still %s: %w\", st, err)\n\t\t}\n\t}\n}\n"
+	// The same head with its second guard deleted: a real loss.
+	ciWaitLost = "package g\n\nimport \"fmt\"\n\nfunc Wait(get func() (string, error), sleep func() error) error {\n\tfails := 0\n\tfor {\n\t\tst, err := get()\n\t\tif err != nil {\n\t\t\tif fails++; fails >= 3 {\n\t\t\t\treturn fmt.Errorf(\"get: %w\", err)\n\t\t\t}\n\t\t} else {\n\t\t\tfails = 0\n\t\t\tif st == \"ok\" {\n\t\t\t\treturn nil\n\t\t\t}\n\t\t}\n\t\t_ = sleep()\n\t}\n}\n"
+
+	// Three guards of one text, condition and body alike.
+	ciSame      = "package g\n\nfunc Run(f, g, h func() error) error {\n\terr := f()\n\tif err != nil {\n\t\treturn err\n\t}\n\terr = g()\n\tif err != nil {\n\t\treturn err\n\t}\n\terr = h()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	ciSameMoved = "package g\n\nfunc Run(f, g, h func() error) error {\n\terr := h()\n\tif err != nil {\n\t\treturn err\n\t}\n\tn := 0\n\t_ = n\n\terr = f()\n\tif err != nil {\n\t\treturn err\n\t}\n\n\terr = g()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	ciSameLost  = "package g\n\nfunc Run(f, g, h func() error) error {\n\terr := f()\n\tif err != nil {\n\t\treturn err\n\t}\n\t_ = g()\n\terr = h()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+)
+
+func TestOneOfTwoGuardsOfOneConditionRewrittenInANewFileRemovesNothing(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciWait)
+	ciSweep(t, work, "n.go", ciWait)
+	ciCommit(t, work, "n.go", ciWaitNow)
+	ciSweep(t, work, "n.go", ciWaitNow)
+	ciClean(t, "n.go", ciWaitNow)
+	ciWant(t, judged(t, work))
+	if code, _, why := hookOn(t, work, "gitpush"); code != 0 {
+		t.Fatalf("a push that removed nothing is refused (exit %d):\n%s", code, why)
+	}
+
+	// The control: the kept guard deleted is one loss, and it is refused.
+	ciCommit(t, work, "n.go", ciWaitLost)
+	ciSweep(t, work, "n.go", ciWaitLost)
+	ciClean(t, "n.go", ciWaitLost)
+	ciWant(t, judged(t, work), "n.go:Wait  if err != nil")
+}
+
+// Copies of one text are COUNTED (invariant 3 and 4): a function whose copies are
+// all still there, in another order and on other lines, lost none; one copy fewer
+// is one removal, whatever the sweeps of what is left say.
+func TestCopiesOfOneGuardTextAreCountedNotPlaced(t *testing.T) {
+	t.Run("all still there", func(t *testing.T) {
+		work := ciRepo(t)
+		ciCommit(t, work, "n.go", ciSame)
+		ciSweep(t, work, "n.go", ciSame)
+		ciCommit(t, work, "n.go", ciSameMoved)
+		ciSweep(t, work, "n.go", ciSameMoved)
+		ciWant(t, judged(t, work))
+	})
+	t.Run("one fewer", func(t *testing.T) {
+		work := ciRepo(t)
+		ciCommit(t, work, "n.go", ciSame)
+		ciSweep(t, work, "n.go", ciSame)
+		ciCommit(t, work, "n.go", ciSameLost)
+		ciSweep(t, work, "n.go", ciSameLost)
+		ciClean(t, "n.go", ciSameLost)
+		ciWant(t, judged(t, work), "n.go:Run  if err != nil")
+	})
+	t.Run("fewer swept first", func(t *testing.T) {
+		// An earlier head held two copies, the pushed one three: nothing is lost.
+		work := ciRepo(t)
+		ciCommit(t, work, "n.go", ciSameLost)
+		ciSweep(t, work, "n.go", ciSameLost)
+		ciCommit(t, work, "n.go", ciSame)
+		ciWant(t, judged(t, work))
+	})
+}
+
 // Rounds 2 to 5: a body that no longer refuses is another guard, whatever it is
 // spelled as. Nothing here reads the shape of the new body.
 func TestASweptGuardWhoseBodyWasRewrittenIsRefusedWhateverTheBody(t *testing.T) {
