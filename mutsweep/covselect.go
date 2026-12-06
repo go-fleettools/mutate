@@ -288,15 +288,16 @@ type selection struct {
 	verdicts map[string]bool
 }
 
-// maxRunPattern bounds the -run argument; a longer selection runs the full
-// command (an argument past the OS limit would fail every mutant it joins, and
-// mutate files any non-zero exit as caught).
+// maxRunPattern bounds the whole command line of a selected run (every argument
+// and its separating space); a longer one runs the full command. Windows allows
+// 32767 characters, executable path included, and a run that cannot start would
+// fail every mutant it joins (mutate files any non-zero exit as caught).
 //
 // maxCollectOutput bounds what one test's collection run may print, and
 // maxCollection bounds the whole collection; either exceeded makes it incomplete.
 // They are variables so that a test can lower them.
 var (
-	maxRunPattern    = 32 << 10
+	maxRunPattern    = 30000
 	maxCollectOutput = 32 << 20
 	maxCollection    = 2 * time.Hour
 )
@@ -592,7 +593,7 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 		return r
 	case pickTests:
 		note := fmt.Sprintf("%d test(s) selected", len(tests))
-		if len(strings.Join(tests, "|")) > maxRunPattern {
+		if commandLineLen(sel.tc.selected(tests)) > maxRunPattern {
 			r := one(cfg, g, cmd)
 			r.note = joinNote(note+", too long for one argument: full command", r.note)
 			return r
@@ -603,12 +604,29 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 			return r
 		}
 		r := one(cfg, g, sel.tc.selected(tests))
+		if r.verdict == survived || r.verdict == hung {
+			// The same blind spots as pickNone: another test can run the line
+			// without asserting on it while the test that holds it is invisible
+			// to coverage. Only the full command may say SURVIVED or HUNG.
+			r = one(cfg, g, cmd)
+			r.note = joinNote(note+", not caught by them: full command", r.note)
+			return r
+		}
 		r.note = joinNote(note, r.note)
 		return r
 	}
 	r := one(cfg, g, sel.tc.argv(true, "-failfast"))
 	r.note = joinNote("outside the coverage profile: full command", r.note)
 	return r
+}
+
+// commandLineLen is the length of argv as one command line.
+func commandLineLen(argv []string) int {
+	n := 0
+	for _, a := range argv {
+		n += len(a) + 1
+	}
+	return n
 }
 
 func joinNote(a, b string) string {

@@ -92,6 +92,19 @@ func TestRev61r2AnEarlyReturnUnderCoverageIsConfirmed(t *testing.T) {
 	sameAsFullCommand(t, dir)
 }
 
+// Another test runs the line without asserting on it, so the selection holds only
+// that test: a SURVIVED answer from it is confirmed by the full command.
+func TestRev61r3ASurvivorAmongSelectedTestsIsConfirmed(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "go.mod", r2Mod)
+	write(t, dir, "x.go", "package x\n\nfunc Clamp(n int) int {\n\tif n > 10 {\n\t\treturn 10\n\t}\n\treturn n\n}\n")
+	write(t, dir, "x_test.go", "package x\n\nimport \"testing\"\n\nfunc TestClamp(t *testing.T) {\n\tif testing.CoverMode() != \"\" {\n\t\treturn\n\t}\n\tif Clamp(50) != 10 {\n\t\tt.Fatal(\"Clamp\")\n\t}\n}\n\nfunc TestTouch(t *testing.T) { _ = Clamp(50) }\n")
+	logOn := sameAsFullCommand(t, dir)
+	if !strings.Contains(logOn, "not caught by them: full command") {
+		t.Errorf("the confirmation is not said\n%s", logOn)
+	}
+}
+
 // Code that runs in TestMain after m.Run is not in the profile.
 func TestRev61r2CodeAfterMRunIsConfirmed(t *testing.T) {
 	dir := t.TempDir()

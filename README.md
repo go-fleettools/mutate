@@ -99,7 +99,10 @@ among the lines to read, because nothing holds it. Coverage cannot see a test
 that returns early under coverage (`if testing.CoverMode() != "" { return }`),
 code that runs in `TestMain` after `m.Run` (the profile is written inside it), or
 a test that runs the built binary as a subprocess; the confirmation keeps those
-from being reported as `NOT COVERED` when the full command catches them. A line
+from being reported as `NOT COVERED` when the full command catches them. The same
+holds when other tests run the line without asserting on it: a mutant the selected
+tests let `SURVIVE` or `HUNG` is run once more with the full command, whose verdict
+stands, so only a mutant the whole suite lets through is reported. A line
 that no profile block spans (a `//line` directive moved its blocks to another
 name) runs the full command. Any
 step that cannot be completed — the command is not a `go test`, it already has

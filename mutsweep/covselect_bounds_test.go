@@ -66,6 +66,24 @@ func TestALongSelectionRunsTheFullCommand(t *testing.T) {
 	}
 }
 
+// The bound is on the whole command line, and under the Windows limit of 32767.
+func TestTheCommandLineBoundFitsWindows(t *testing.T) {
+	if maxRunPattern >= 32767 {
+		t.Fatalf("maxRunPattern %d leaves no room under 32767", maxRunPattern)
+	}
+	if n := commandLineLen([]string{"go", "test", "./..."}); n != 3+5+6 {
+		t.Errorf("commandLineLen = %d", n)
+	}
+	// One test name that alone fills the bound makes the whole line exceed it.
+	long := strings.Repeat("a", maxRunPattern-10)
+	if commandLineLen([]string{"go", "test", "-run", long}) <= maxRunPattern {
+		t.Errorf("a pattern of %d with the other arguments fits in %d", len(long), maxRunPattern)
+	}
+	if commandLineLen([]string{"go", "test", "-run", strings.Repeat("a", maxRunPattern-14)}) > maxRunPattern {
+		t.Errorf("a line at the bound is refused")
+	}
+}
+
 func TestACollectionPastItsBoundsIsIncomplete(t *testing.T) {
 	oldT, oldO := maxCollection, maxCollectOutput
 	defer func() { maxCollection, maxCollectOutput = oldT, oldO }()
