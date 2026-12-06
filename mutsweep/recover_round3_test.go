@@ -12,6 +12,24 @@ import (
 	"time"
 )
 
+// A value flag with nothing after it is judged, not indexed: the guard against
+// reading past the words is asserted here, so losing it is an assertion and not
+// a panic that some other test happens to hit.
+func TestR3OffloadTrailingFlagIsNotIndexed(t *testing.T) {
+	for _, words := range [][]string{{"--cores"}, {"-v", "--env"}, {"--pass"}} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("offloadRefusal(%q) panicked: %v", words, r)
+				}
+			}()
+			if got := offloadRefusal(words); got != "" {
+				t.Errorf("offloadRefusal(%q) = %q, want no refusal", words, got)
+			}
+		}()
+	}
+}
+
 const r3Lib = "package x\n\nfunc At(s []int, i int) int { return s[i] }\n"
 
 func r3Scan(t *testing.T, files map[string]string) []site {
