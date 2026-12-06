@@ -382,18 +382,20 @@ func TestTheNameIsComparedAfterUnicodeFolding(t *testing.T) {
 	}
 }
 
-// A command word with a character outside ASCII is refused, whatever it
-// names; an argument is not a command word.
+// A command word with a character outside ASCII is refused in a script that
+// names gitpush, whatever the word names; an argument is not a command word,
+// and a line that never names gitpush keeps its accented programs (round 2 of
+// the review of #58: `./résumé.sh` was refused on every line).
 func TestACommandWordOutsideASCIIIsRefused(t *testing.T) {
 	const why = "a command word with a character outside ASCII"
 	for _, cmd := range []string{
 		"gitpuſh origin main",
 		"~/.local/bin/gitpuſh origin main",
 		"env X=1 gitpuſh origin main",
-		"café --version",
-		"./outil-été",
-		"'café' x",
-		`$'café' x`,
+		"echo gitpush; café --version",
+		"echo gitpush; ./outil-été",
+		"echo gitpush; 'café' x",
+		`echo gitpush; $'café' x`,
 	} {
 		u := unreadPushes(cmd)
 		if len(u) != 1 || !strings.HasPrefix(u[0], why) {
@@ -407,6 +409,11 @@ func TestACommandWordOutsideASCIIIsRefused(t *testing.T) {
 		"cat notes-été.md > copie-été.md",
 		"X=é go version",
 		"grep -n ſ file.txt",
+		"café --version",
+		"./résumé.sh",
+		"naïve --help",
+		"'café' x",
+		`$'café' x`,
 	} {
 		if p, u := scanCommand(cmd, "/a"); len(p) != 0 || len(u) != 0 {
 			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)

@@ -35,7 +35,21 @@ package main
 //   - an expansion that assigns (`${p:=…}`), `printf -v`, and a redirection
 //     with no command (zsh hands it to $NULLCMD) are refused;
 //   - a text that holds `GIT_` together with a run of git is refused: git runs
-//     what GIT_EDITOR, GIT_PAGER, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF name.
+//     what GIT_EDITOR, GIT_PAGER, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF name;
+//   - an expansion that is KEPT is refused, whatever command follows: in a
+//     variable (assigned, declared, set in front of a command), in the word
+//     list of a loop, in a here-document or here-string. The value reaches a
+//     program through the environment, not as an argument (`export
+//     GIT_CONFIG_VALUE_0=$_; make`, `CC=$_ make`), and the programs that run
+//     what a variable holds cannot be listed (round 2 of the review of #58).
+//     `$?`, `$#`, `$$`, `$!`, `${#v}` and `$((…))` are numbers and stay;
+//   - a variable known to make a program run (GIT_*, PAGER, EDITOR, LD_*, …)
+//     that is assigned or declared is refused, the GIT_* variables in front of
+//     the gitpush word excepted: the push is judged with them.
+//
+// A command word with a character outside ASCII is refused in such a command
+// line only: a case-insensitive volume folds `gitpuſh` into the name, and a
+// line that never names the push program keeps its accented programs.
 //
 // The raw-text test (mentions) may only WIDEN what is judged: it is OR-ed with
 // the decoded test (names), never used to dismiss a reason.
@@ -460,8 +474,62 @@ func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) 
 	}
 	if s.mention {
 		s.assigning(f)
+		s.keeping(f)
 	}
 	s.stmts(f.Stmts, c)
+}
+
+// keeping refuses an expansion whose value is KEPT, in a script that names
+// gitpush: in a variable (assigned, declared, or set in front of a command), in
+// the word list of a loop, in the text fed to a command's input. The expansion
+// rule of `call` covers a value handed to a command as an ARGUMENT; a kept
+// value reaches a program another way, through the environment (`export
+// CC=$_; make`, `PAGER=$_; man ls`), and no list of the names programs run is
+// complete. Whatever command follows is not looked at.
+func (s *cmdReader) keeping(f *syntax.File) {
+	const why = ", in a script that names gitpush (the value may be the name, and a program may run it)"
+	syntax.Walk(f, func(x syntax.Node) bool {
+		switch v := x.(type) {
+		case *syntax.Assign:
+			if carries(v) {
+				s.unread(v, "an expansion kept in a variable"+why)
+			}
+		case *syntax.WordIter:
+			if slices.ContainsFunc(v.Items, func(w *syntax.Word) bool { return carries(w) }) {
+				s.unread(v, "an expansion kept in the word list of a loop"+why)
+			}
+		case *syntax.Redirect:
+			switch v.Op {
+			case syntax.WordHdoc, syntax.Hdoc, syntax.DashHdoc:
+				if (v.Word != nil && carries(v.Word)) || (v.Hdoc != nil && carries(v.Hdoc)) {
+					s.unread(v, "an expansion fed to the input of a command"+why)
+				}
+			}
+		}
+		return true
+	})
+}
+
+// carries reports an expansion that may yield text: a parameter, a command or a
+// process substitution. `$?`, `$#`, `$$`, `$!`, `${#v}` and an arithmetic
+// expansion yield a number, which cannot be a name.
+func carries(n syntax.Node) bool {
+	found := false
+	syntax.Walk(n, func(x syntax.Node) bool {
+		switch v := x.(type) {
+		case *syntax.ArithmExp:
+			return false
+		case *syntax.ParamExp:
+			if v.Length || (v.Param != nil && strings.Contains("?#$!", v.Param.Value) && v.Param.Value != "") {
+				return false
+			}
+			found = true
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // assigning refuses an expansion that assigns (`${p:=text}`): it stores a value
@@ -643,6 +711,9 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 			s.unread(st, "a variable declared with a value naming gitpush")
 		}
 		for _, a := range x.Args {
+			if name, _, _ := strings.Cut(declText(a), "="); s.mention && runsProgram(name) {
+				s.unread(st, "a variable that makes a program run, declared in a script that names gitpush")
+			}
 			s.substs(a, c)
 			c.export(declText(a))
 			if a.Name == nil && a.Value != nil {
@@ -799,7 +870,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	for _, w := range x.Args {
 		s.substs(w, c)
 	}
-	if s.mentionNode(st) && s.runsProgramEnv(x) {
+	if s.mention && s.runsProgramEnv(x) { // anywhere in the script: the name may arrive by `$_`
 		s.unread(st, "a variable that makes a program run, in a script that names gitpush")
 		return
 	}
@@ -851,7 +922,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		}
 		return
 	}
-	if strings.ContainsFunc(name.text, func(r rune) bool { return r >= utf8.RuneSelf }) {
+	if s.mention && strings.ContainsFunc(name.text, func(r rune) bool { return r >= utf8.RuneSelf }) {
 		// A case-insensitive volume folds more than ASCII case into one name
 		// (`gitpuſh` runs gitpush), and the reader does not carry its tables.
 		s.unread(st, "a command word with a character outside ASCII, which the disk may fold into another name")
@@ -896,6 +967,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		}
 		for _, w := range u.argv[1:] {
 			t, _ := wordText(w)
+			if name, _, _ := strings.Cut(t, "="); s.mention && (runsProgram(name) || carries(w)) {
+				s.unread(st, "a variable that makes a program run, or an expansion kept in a variable, declared in a script that names gitpush")
+			}
 			c.export(t)
 			c.exportWord(w)
 			if setsHooksPathEnv(t) {

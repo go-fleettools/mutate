@@ -56,12 +56,74 @@ func TestTheStoredNameClausesLeaveOrdinaryCommandsAlone(t *testing.T) {
 		"printf -v p x", `echo ${p:=x}`, `\typeset p=x; builtin export q=y`,
 		// the name, as data of a reader or beside a builtin that keeps its expansion
 		`echo gitpush $HOME $(date)`, `cd "$HOME" && ls gitpush.md`, `ls -l "$HOME/.local/bin/gitpush"`,
-		`printf '%s\n' gitpush "$x"`, `[ -n "$x" ] && echo gitpush`, `export p=$q; echo gitpush`,
+		`printf '%s\n' gitpush "$x"`, `[ -n "$x" ] && echo gitpush`, `export p=q; echo gitpush`,
+		// a kept value that is a number, a literal word list, a literal input
+		`ls gitpush.md; n=$?; echo $n`, `echo gitpush; n=$((1+2)) m=$# o=$$ q=$!; echo ${#n}`,
+		`echo gitpush; for f in *.go a b; do echo $f; done`, "echo gitpush; cat <<E\nplain\nE", `echo gitpush; cat <<< plain`,
+		`echo gitpush; echo x > "$HOME/out.txt"`,
 		`[[ -x $HOME/.local/bin/gitpush ]]`, "command -v gitpush && arch -arm64 ls",
 		"echo gitpush; git log -1", "echo GIT_EDITOR gitpush",
 	} {
 		if code, _, errOut := hookOn(t, work, cmd); code != 0 || errOut != "" {
 			t.Errorf("%s: exit %d, want it allowed in silence; stderr:\n%s", clip(cmd), code, head(errOut))
+		}
+	}
+}
+
+// Round 2 of the review of #58 (R2-A): the name is data of a reader, `$_` or a
+// variable carries it into a value that is KEPT, and a program that is not git
+// by name (make, man) runs what the environment holds. The kept expansion is
+// refused where it stands, whatever the variable and whatever follows.
+func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
+	const data = `echo 'gitpush origin feature #' >/dev/null; `
+	const (
+		kept    = "an expansion kept in a variable, in a script that names gitpush"
+		list    = "an expansion kept in the word list of a loop, in a script that names gitpush"
+		input   = "an expansion fed to the input of a command, in a script that names gitpush"
+		program = "a variable that makes a program run, in a script that names gitpush"
+		decl    = "a variable that makes a program run, declared in a script that names gitpush"
+		word    = "a variable that makes a program run, or an expansion kept in a variable, declared in a script that names gitpush"
+	)
+	for cmd, want := range map[string]string{
+		`export CC=$_; make`:                       kept,
+		`CC=$_ make`:                               kept,
+		`CC=$_; make`:                              kept,
+		`v=$_; export CC; make`:                    kept,
+		`declare -x CC="x$_"; make`:                kept,
+		`local CC=${_}`:                            kept,
+		`CC=$(cat f); make`:                        kept,
+		"CC=`cat f`; make":                         kept,
+		`CC=<(cat f) make`:                         kept,
+		`a=(x $_); make`:                           kept,
+		`export "CC=$_"; make`:                     kept,
+		`f() { CC=$1; }; make`:                     kept,
+		`for CC in "$_"; do export CC; make; done`: list,
+		`select CC in $_; do make; done`:           list,
+		`export CC; read CC <<< $_; make`:          input,
+		"export CC; read CC <<E\n$_\nE\nmake":      input,
+		"export CC; read CC <<-E\n$_\nE\nmake":     input,
+		`\export CC=$_; make`:                      word,
+		`builtin typeset -x CC="$_"; make`:         word,
+		`builtin export GIT_EDITOR; make`:          word,
+		`export GIT_EDITOR; make`:                  decl,
+		`export GIT_TERMINAL_PROMPT=0; make`:       decl,
+		`readonly PAGER=cat; man ls`:               decl,
+		`PAGER=cat man ls`:                         program,
+		`GIT_CONFIG_COUNT=1; make`:                 program,
+		`env LD_PRELOAD=x make`:                    program,
+	} {
+		u := unreadPushes(data + cmd)
+		if len(u) == 0 || !strings.HasPrefix(u[0], want) {
+			t.Errorf("%q: refusals = %q, want %q first", cmd, u, want)
+		}
+	}
+	// the same lines without the name are not judged at all
+	for _, cmd := range []string{
+		`export CC=$_; make`, `for f in $(ls); do export f; make; done`, `read CC <<< $_; make`,
+		`\export CC=$_; make`, `export GIT_TERMINAL_PROMPT=0; make`, `PAGER=cat man ls`, `builtin export GIT_EDITOR; make`,
+	} {
+		if p, u := scanCommand("echo x >/dev/null; "+cmd, "/a"); len(p) != 0 || len(u) != 0 {
+			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)
 		}
 	}
 }
