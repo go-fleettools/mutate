@@ -241,6 +241,8 @@ func TestRecoverFindsHelperPackages(t *testing.T) {
 	files["q/q.go"] = "package q\n"
 	files["q/bad_test.go"] = "package q\n\nfunc (\n"
 	files["p/p.go"] = "package p\n\nimport _ \"example.com/m/q\"\n\nfunc F() {}\n"
+	// (The external test would reach it through the helper closure, so it goes.)
+	delete(files, "p/ext_test.go")
 	if _, _, err := scanTree(t, files, "p"); err == nil {
 		t.Error("a production import that does not load was read as clean")
 	}
@@ -295,6 +297,13 @@ func TestRecoverScanRefusesWhatItCannotReadSafely(t *testing.T) {
 	}
 	if err := os.Remove(filepath.Join(dir, "dangling_test.go")); err != nil {
 		t.Fatal(err)
+	}
+	// A name that is not a .go file is never looked at, whatever it is.
+	if err := os.Symlink(filepath.Join(dir, "absent"), filepath.Join(dir, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := recoversIn(dir); err != nil {
+		t.Errorf("a non-.go name broke the scan: %v", err)
 	}
 	// A directory named like a source file is not one.
 	if err := os.Mkdir(filepath.Join(dir, "d_test.go"), 0o755); err != nil {
@@ -423,5 +432,35 @@ func TestGitSource(t *testing.T) {
 	}
 	if _, err := gitSource(filepath.Join(t.TempDir(), "notarepo")).read("x"); err == nil || errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a git failure was read as an absent file: %v", err)
+	}
+}
+
+// A package reached twice (a diamond) is listed and read once.
+func TestRecoverClosureReadsEachPackageOnce(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"p", "a", "b", "c"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, root, "go.mod", modFile)
+	write(t, root, "p/p.go", "package p\n")
+	write(t, root, "p/p_test.go", "package p\n\nimport (\n\t_ \"example.com/m/a\"\n\t_ \"example.com/m/b\"\n)\n")
+	write(t, root, "a/a.go", "package a\n\nimport _ \"example.com/m/c\"\n")
+	write(t, root, "b/b.go", "package b\n\nimport _ \"example.com/m/c\"\n")
+	write(t, root, "c/c.go", "package c\n")
+	listed := map[string]int{}
+	src := scanSource{
+		list: func(d string) ([]goEntry, error) {
+			listed[filepath.Base(d)]++
+			return diskSource.list(d)
+		},
+		read: diskSource.read,
+	}
+	if _, _, err := recoversFrom(src, filepath.Join(root, "p")); err != nil {
+		t.Fatal(err)
+	}
+	if listed["c"] != 1 || listed["a"] != 1 || listed["b"] != 1 {
+		t.Errorf("directories listed %v, want a, b and c once each", listed)
 	}
 }

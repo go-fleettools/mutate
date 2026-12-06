@@ -171,7 +171,7 @@ func refuseRecoverFrom(src scanSource, guards []guard) error {
 	var dirs []string
 	for _, g := range guards {
 		d := filepath.Dir(filepath.Join(g.dir, g.file))
-		if false && (!seen[d]) {
+		if !seen[d] {
 			seen[d] = true
 			dirs = append(dirs, d)
 		}
@@ -435,24 +435,22 @@ func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]st
 					return true
 				})
 			}
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			fun := call.Fun
-			for p, isParen := fun.(*ast.ParenExpr); isParen; p, isParen = fun.(*ast.ParenExpr) {
-				fun = p.X
-			}
-			switch x := fun.(type) {
-			case *ast.Ident:
-				if unresolved[x] && ((x.Name == "recover" && !shadowed) ||
-					(dotTestify && testifyPanics[x.Name]) || (dotGomega && gomegaPanics[x.Name])) {
-					mark(x.Pos())
+			if call, ok := n.(*ast.CallExpr); ok {
+				fun := call.Fun
+				for p, isParen := fun.(*ast.ParenExpr); isParen; p, isParen = fun.(*ast.ParenExpr) {
+					fun = p.X
 				}
-			case *ast.SelectorExpr:
-				pkg, _ := x.X.(*ast.Ident)
-				if (testify && testifyPanics[x.Sel.Name]) || (pkg != nil && pkg.Name == gomega && gomegaPanics[x.Sel.Name]) {
-					mark(x.Sel.Pos())
+				switch x := fun.(type) {
+				case *ast.Ident:
+					if unresolved[x] && ((x.Name == "recover" && !shadowed) ||
+						(dotTestify && testifyPanics[x.Name]) || (dotGomega && gomegaPanics[x.Name])) {
+						mark(x.Pos())
+					}
+				case *ast.SelectorExpr:
+					pkg, _ := x.X.(*ast.Ident)
+					if (testify && testifyPanics[x.Sel.Name]) || (pkg != nil && pkg.Name == gomega && gomegaPanics[x.Sel.Name]) {
+						mark(x.Sel.Pos())
+					}
 				}
 			}
 			return true
@@ -581,12 +579,11 @@ func gitSource(root string) scanSource {
 			var es []goEntry
 			for _, rec := range strings.Split(string(out), "\x00") {
 				meta, name, _ := strings.Cut(rec, "\t")
-				f := strings.Fields(meta)
-				if len(f) < 4 || !strings.HasSuffix(name, ".go") {
-					continue
+				f := append(strings.Fields(meta), "", "", "", "")
+				if strings.HasSuffix(name, ".go") && f[3] != "" {
+					size, _ := strconv.ParseInt(f[3], 10, 64)
+					es = append(es, goEntry{path.Base(name), f[0] == "100644" || f[0] == "100755", f[1] == "tree", size})
 				}
-				size, _ := strconv.ParseInt(f[3], 10, 64)
-				es = append(es, goEntry{path.Base(name), f[0] == "100644" || f[0] == "100755", f[1] == "tree", size})
 			}
 			return es, nil
 		},
