@@ -117,7 +117,7 @@ func TestRecoverFindsAGoexitInADeferredCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSites(t, "deferred goexit", calls, []string{"x_test.go:10", "x_test.go:16", "x_test.go:17"})
+	wantSites(t, "deferred goexit", calls, []string{"x_test.go:9", "x_test.go:16", "x_test.go:17"})
 }
 
 // sec62 F2 and rev62 F2: a shadow of recover in a file the build may leave out
@@ -131,8 +131,8 @@ func TestRecoverShadowCountsOnlyWhereTheBuildKeepsIt(t *testing.T) {
 		{"//go:build !sweep", "//go:build !sweep\n\npackage x\n\nfunc recover() any { return nil }\n", []string{"x_test.go:3"}},
 		{"// +build !sweep", "// +build !sweep\n\npackage x\n\nfunc recover() any { return nil }\n", []string{"x_test.go:3"}},
 		{"_windows suffix", "package x\n\nfunc recover() any { return nil }\n", nil}, // file renamed below
-		{"unconstrained", "package x\n\nfunc recover() any { return nil }\n", nil},
-		{"a comment after the package clause is no constraint", "package x\n\n//go:build !sweep\n\nfunc recover() any { return nil }\n", nil},
+		{"unconstrained", "package x\n\nfunc recover() any { return nil }\n", []string{"x_test.go:3"}},
+		{"a comment after the package clause is no constraint", "package x\n\n//go:build !sweep\n\nfunc recover() any { return nil }\n", []string{"x_test.go:3"}},
 	} {
 		name := "shadow_test.go"
 		if strings.HasPrefix(tt.name, "_windows") {

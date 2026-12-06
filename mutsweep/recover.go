@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/build"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -16,6 +16,24 @@ import (
 	"strings"
 )
 
+// # THE INVARIANT (rounds 1-3 of the review of #62 each closed the shape that was
+// named and the next found its neighbour, so the rules are stated as roots)
+//
+//  1. NOTHING EXEMPTS A SITE BY A FACT THIS PROCESS CANNOT SEE THE BUILD AGREE WITH.
+//     A package-level `recover` never turns a call into a user function (the
+//     waiver carries the rare legitimate case), and a helper is exempt only when
+//     production code OUTSIDE its own declaration uses it and no test file does.
+//  2. A DEFERRED CALL IS CLEAN ONLY IF ITS BODY, RESOLVED THROUGH THE FUNCTIONS OF
+//     THE DIRECTORY, HOLDS NO FAIL-NOW OR EXIT CALL; a fail-now method value in a
+//     test file is a site wherever it stands.
+//  3. A COMMAND THIS TOOL CANNOT READ IS REFUSED: it must be `[env K=V...] go test`,
+//     and the build flags are what `go env GOFLAGS` says under that environment.
+//  4. EVERY READ OF THE SOURCE IS BOUNDED (regular file, size), go.mod included.
+//
+// What stays outside is a lint's limit, said in WHAT IS NOT SEEN below: a verdict
+// that no test could have erased needs the mutant to leave a marker, which this
+// tool does not instrument.
+//
 // # RECOVER() IN THE PACKAGE'S TESTS
 //
 // ⛔ A TEST THAT STOPS A PANIC TURNS A PANIC KILL INTO AN ASSERTION KILL, and the
@@ -44,11 +62,9 @@ import (
 // Four things stop a panic, and each is one "site", read from the syntax:
 //
 //   - a call of the builtin recover(): an identifier `recover` that the parser
-//     leaves unresolved, and that no package-level `recover` shadows. A shadow
-//     counts only when its file has no build constraint and no GOOS/GOARCH file
-//     name suffix, because only then does it hold in every configuration, and the
-//     command may run under any tag. A shadow that holds in some configurations
-//     only is ignored, which over-reports and so refuses.
+//     leaves unresolved. A package-level `recover` never exempts it: whether the
+//     shadow holds depends on the build (tags, cgo, file names), which this scan
+//     cannot read, so the waiver carries the rare legitimate case.
 //   - testify's recovering assertions, by name (Panics, PanicsWithValue,
 //     PanicsWithError, NotPanics and their f variants) as a call of any selector
 //     or a bare call after a dot import, in a file that imports
@@ -56,29 +72,30 @@ import (
 //     <import name>.Panic or after a dot import. A name match is not a type
 //     check: a method of your own called NotPanics in a file that imports testify
 //     is refused too.
-//   - a call of Fatal, Fatalf, FailNow, Skip, Skipf, SkipNow or Goexit inside a
-//     deferred call: runtime.Goexit stops a panicking goroutine's unwinding with
-//     no recover() at all, so `defer func() { if !done { t.Fatal("did not
-//     return") } }()` reports an assertion for a panic. A deferred cleanup that
-//     calls t.Fatal is refused too; waive it.
+//   - a deferred call whose body, followed through the directory's functions by
+//     name, calls Fatal, Fatalf, Fatalln, FailNow, Skip, Skipf, SkipNow, Goexit or
+//     os.Exit: runtime.Goexit stops a panicking goroutine's unwinding with no
+//     recover() at all. The site is the defer line. A fail-now method value
+//     (f := t.Fatal) in a test file is a site wherever it stands. A deferred
+//     cleanup that fails now is refused too; waive it.
 //
 // WHERE. (1) Every *_test.go of the swept file's directory, whether or not the
 // build includes it, because the command may run it under a tag. (2) Non-test
-// files of that directory, for UNEXPORTED functions that no other identifier of
-// the non-test files mentions: a helper only the tests call. A production
-// recover() stays allowed (a server that recovers a handler's panic), and so does
-// an exported function, which the tests of another package may call. (3) Packages
+// files of that directory, for functions that no test file mentions and that
+// non-test code mentions outside the function's own declaration (or that are
+// exported): a production recover() stays allowed (a server that recovers a
+// handler's panic); a helper any test mentions is a site. (3) Packages
 // OF THE SAME MODULE that the directory's tests import and its non-test files do
 // not (the transitive closure of the imports, minus the production closure and
 // the package itself), read in every non-test file: a test-helper package.
 //
 // WHAT IS NOT SEEN, said plainly. A helper outside the module, a helper
-// package that production also imports, an exported helper function in the swept
-// directory, a recovery reached through a function value or an interface, a
+// package that production also imports, a recovery reached through a function value or an interface, a
 // testing library other than testify and gomega, a recover() in generated or
 // cgo code, and a change made after the scan (the sweep runs `go test` later; the
 // -overlay flag, which swaps files at that moment, is refused, in the command and
-// in GOFLAGS). The scan reads the directory, at most maxGoFiles files of at most
+// in `go env GOFLAGS`; a command that is not `[env K=V...] go test` is refused
+// because a wrapper may set flags this tool cannot read). The scan reads the directory, at most maxGoFiles files of at most
 // maxGoFileSize bytes each, and refuses a .go name that is not a regular file. The
 // push gate judges only the files whose guards the push changed, so a push that
 // changes only tests is not judged; and a record is keyed by the guarded file only
@@ -113,7 +130,7 @@ var gomegaPanics = map[string]bool{"Panic": true, "PanicWith": true}
 
 // goexiters stop the goroutine that calls them, and so the unwinding of a panic.
 var goexiters = map[string]bool{
-	"Fatal": true, "Fatalf": true, "FailNow": true, "Skip": true, "Skipf": true, "SkipNow": true, "Goexit": true,
+	"Exit": true, "Fatalln": true, "Fatal": true, "Fatalf": true, "FailNow": true, "Skip": true, "Skipf": true, "SkipNow": true, "Goexit": true,
 }
 
 // site is a file:line.
@@ -159,7 +176,23 @@ var diskSource = scanSource{
 		}
 		return out, nil
 	},
-	read: func(p string) ([]byte, error) { return readSource(p) },
+	read: boundedRead,
+}
+
+// boundedRead opens only a regular file of at most maxGoFileSize bytes: a FIFO
+// named go.mod would otherwise block the scan for ever.
+func boundedRead(p string) ([]byte, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
+	}
+	if st.Size() > maxGoFileSize {
+		return nil, fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, st.Size(), maxGoFileSize)
+	}
+	return readSource(p)
 }
 
 // refuseRecover reads the swept files' directories on disk and refuses when a site
@@ -213,42 +246,11 @@ func joinSites(s []site) string {
 	return strings.Join(parts, "\n  ")
 }
 
-// srcFile is one parsed .go file. free: it holds in every build configuration.
+// srcFile is one parsed .go file.
 type srcFile struct {
 	path   string
 	f      *ast.File
 	isTest bool
-	free   bool
-}
-
-var (
-	scanGOOS   = []string{"linux", "darwin", "windows", "plan9", "js"}
-	scanGOARCH = []string{"amd64", "arm64", "386", "wasm"}
-)
-
-// isFree reports a file with no build constraint comment before its package
-// clause and that the build includes under every GOOS/GOARCH pair of the grid.
-func isFree(dir, name string, f *ast.File) bool {
-	for _, cg := range f.Comments {
-		if cg.Pos() > f.Package {
-			break
-		}
-		for _, c := range cg.List {
-			if strings.HasPrefix(c.Text, "//go:build") || strings.HasPrefix(c.Text, "// +build") {
-				return false
-			}
-		}
-	}
-	for _, goos := range scanGOOS {
-		for _, goarch := range scanGOARCH {
-			ctx := build.Default
-			ctx.GOOS, ctx.GOARCH = goos, goarch
-			if ok, _ := ctx.MatchFile(dir, name); !ok {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // loadDir parses the .go files of a directory. A name that is not a regular
@@ -288,7 +290,7 @@ func loadDir(fset *token.FileSet, src scanSource, dir string) ([]srcFile, error)
 			}
 			continue
 		}
-		out = append(out, srcFile{p, f, isTest, isFree(dir, e.name, f)})
+		out = append(out, srcFile{p, f, isTest})
 	}
 	return out, nil
 }
@@ -327,25 +329,26 @@ func recoversFrom(src scanSource, dir string) (calls, stray []site, err error) {
 // functions production does not mention; otherwise a helper package, whose
 // non-test files are read whole and whose tests are not.
 func scanFiles(fset *token.FileSet, files []srcFile, swept bool) (calls, stray []site) {
-	declared := map[string]bool{} // "package.name" of every package-level name, of the files that hold everywhere
+	// mentioned: a name some non-test code uses OUTSIDE the declaration that
+	// carries it (a helper that names itself is not used); testMentioned: a name a
+	// test file uses. funcs: every function body of the directory by name, so a
+	// deferred call can be followed.
 	mentioned := map[string]bool{}
-	declNames := map[*ast.Ident]bool{}
+	testMentioned := map[string]bool{}
+	funcs := map[string][]*ast.FuncDecl{}
 	for _, s := range files {
 		for _, d := range s.f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok {
-				declNames[fd.Name] = true
+			fd, isFunc := d.(*ast.FuncDecl)
+			if isFunc {
+				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fd)
 			}
-		}
-	}
-	for _, s := range files {
-		if s.free {
-			for name := range s.f.Scope.Objects {
-				declared[s.f.Name.Name+"."+name] = true
-			}
-		}
-		if !s.isTest {
-			ast.Inspect(s.f, func(n ast.Node) bool {
-				if id, ok := n.(*ast.Ident); ok && !declNames[id] {
+			ast.Inspect(d, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				switch {
+				case !ok:
+				case s.isTest:
+					testMentioned[id.Name] = true
+				case !isFunc || id.Name != fd.Name.Name:
 					mentioned[id.Name] = true
 				}
 				return true
@@ -357,11 +360,11 @@ func scanFiles(fset *token.FileSet, files []srcFile, swept bool) (calls, stray [
 			continue // a helper package's own tests are not run by the sweep's tests
 		}
 		prodOfSwept := swept && !s.isTest
-		sites := recoveringLines(fset, s.f, declared[s.f.Name.Name+".recover"])
+		sites := recoveringLines(fset, s.f, s.isTest, funcs)
 		onLine := map[int]bool{}
 		for line, owner := range sites {
 			onLine[line] = true
-			if prodOfSwept && (token.IsExported(owner) || mentioned[owner]) {
+			if prodOfSwept && !testMentioned[owner] && (token.IsExported(owner) || mentioned[owner]) {
 				delete(sites, line)
 			}
 		}
@@ -392,7 +395,7 @@ func scanFiles(fset *token.FileSet, files []srcFile, swept bool) (calls, stray [
 
 // recoveringLines maps the physical line of every site of the file to the name of
 // the top-level function that holds it ("" outside a function).
-func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]string {
+func recoveringLines(fset *token.FileSet, f *ast.File, isTest bool, funcs map[string][]*ast.FuncDecl) map[int]string {
 	unresolved := map[*ast.Ident]bool{}
 	for _, id := range f.Unresolved {
 		unresolved[id] = true
@@ -424,16 +427,23 @@ func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]st
 			owner = fd.Name.Name
 		}
 		mark := func(pos token.Pos) { out[fset.PositionFor(pos, false).Line] = owner }
+		calls := map[*ast.SelectorExpr]bool{}
 		ast.Inspect(d, func(n ast.Node) bool {
-			if ds, ok := n.(*ast.DeferStmt); ok {
-				ast.Inspect(ds.Call, func(m ast.Node) bool {
-					if c, ok := m.(*ast.CallExpr); ok {
-						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && goexiters[sel.Sel.Name] {
-							mark(sel.Sel.Pos())
-						}
-					}
-					return true
-				})
+			if c, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+					calls[sel] = true
+				}
+			}
+			return true
+		})
+		ast.Inspect(d, func(n ast.Node) bool {
+			if ds, ok := n.(*ast.DeferStmt); ok && endsGoroutine(ds.Call, funcs, map[*ast.FuncDecl]bool{}) {
+				mark(ds.Pos())
+			}
+			// A fail-now method bound to a value (`fail := t.Fatalf`) is called
+			// later through a name no selector shows.
+			if sel, ok := n.(*ast.SelectorExpr); ok && isTest && !calls[sel] && goexiters[sel.Sel.Name] && sel.Sel.Name != "Exit" {
+				mark(sel.Sel.Pos())
 			}
 			if call, ok := n.(*ast.CallExpr); ok {
 				fun := call.Fun
@@ -442,7 +452,7 @@ func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]st
 				}
 				switch x := fun.(type) {
 				case *ast.Ident:
-					if unresolved[x] && ((x.Name == "recover" && !shadowed) ||
+					if unresolved[x] && (x.Name == "recover" ||
 						(dotTestify && testifyPanics[x.Name]) || (dotGomega && gomegaPanics[x.Name])) {
 						mark(x.Pos())
 					}
@@ -457,6 +467,40 @@ func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]st
 		})
 	}
 	return out
+}
+
+// endsGoroutine reports whether a deferred call, or the body of any function of
+// the directory it names (followed through calls, once each), calls a fail-now
+// or exit function.
+func endsGoroutine(root ast.Node, funcs map[string][]*ast.FuncDecl, seen map[*ast.FuncDecl]bool) bool {
+	found := false
+	ast.Inspect(root, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok || found {
+			return !found
+		}
+		name := ""
+		switch f := c.Fun.(type) {
+		case *ast.Ident:
+			name = f.Name
+		case *ast.SelectorExpr:
+			name = f.Sel.Name
+			if goexiters[name] {
+				found = true
+				return false
+			}
+		}
+		for _, fd := range funcs[name] {
+			if !seen[fd] {
+				seen[fd] = true
+				if endsGoroutine(fd.Body, funcs, seen) {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // moduleOf finds the go.mod at or above dir: its directory and module path. No
@@ -599,6 +643,36 @@ func gitSource(root string) scanSource {
 			return gitOut(root, "show", "HEAD:"+r)
 		},
 	}
+}
+
+// buildRefusal reads what build the command will run, and returns the reason it
+// cannot vouch for it, or "". The command must be `[env K=V...] go test ...`: a
+// shell, a wrapper or a Makefile can set flags this tool never sees. The flags are
+// asked of the toolchain (`go env GOFLAGS`) under the environment the command
+// will have, so GOFLAGS of the environment, of `env`, and of `go env -w` all count.
+func buildRefusal(cmd []string, runIn string) string {
+	env := os.Environ()
+	i := 0
+	if len(cmd) > 0 && cmd[0] == "env" {
+		for i = 1; i < len(cmd) && strings.Contains(cmd[i], "=") && !strings.HasPrefix(cmd[i], "-"); i++ {
+			env = append(env, cmd[i])
+		}
+		cmd = cmd[i:]
+	}
+	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
+		return "the command is not `[env K=V...] go test ...`: a wrapper, a shell or a Makefile can set build flags " +
+			"(-overlay swaps files after the scan) that this tool cannot read, so it cannot vouch for what runs"
+	}
+	c := exec.Command(cmd[0], "env", "GOFLAGS")
+	c.Dir, c.Env = runIn, env
+	out, err := c.Output()
+	if err != nil {
+		return "`go env GOFLAGS` failed (" + err.Error() + "): the build flags cannot be read"
+	}
+	if overlayFlag(cmd, string(out)) {
+		return "-overlay in the command or in GOFLAGS is refused: it swaps files after the recover() scan has read them"
+	}
+	return ""
 }
 
 // overlayFlag reports a -overlay (or --overlay) among the words of the command

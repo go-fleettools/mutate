@@ -61,12 +61,12 @@ func TestRecoverInATestIsFound(t *testing.T) {
 			"x_test.go": "package x\n\nfunc g() {\n\trecover := func() any { return nil }\n\t_ = recover()\n}\n"}, nil, nil},
 		{"shadowed by a parameter", map[string]string{"x.go": lib,
 			"x_test.go": "package x\n\nfunc g(recover func() any) { _ = recover() }\n"}, nil, nil},
-		{"shadowed by a package-level func of a non-test file", map[string]string{
+		{"a package-level func of a non-test file never exempts", map[string]string{
 			"x.go":      "package x\n\nfunc recover() any { return nil }\n",
-			"x_test.go": "package x\n\nfunc g() { _ = recover() }\n"}, nil, nil},
-		{"shadowed by a package-level var of another test file", map[string]string{"x.go": lib,
+			"x_test.go": "package x\n\nfunc g() { _ = recover() }\n"}, []string{"x_test.go:3"}, nil},
+		{"a package-level var of another test file never exempts", map[string]string{"x.go": lib,
 			"a_test.go": "package x\n\nvar recover = func() any { return nil }\n",
-			"b_test.go": "package x\n\nfunc g() { _ = recover() }\n"}, nil, nil},
+			"b_test.go": "package x\n\nfunc g() { _ = recover() }\n"}, []string{"b_test.go:3"}, nil},
 		{"a shadow in the OTHER package does not shadow", map[string]string{
 			"x.go":      "package x\n\nfunc F() {}\n",
 			"x_test.go": "package x\n\nfunc g() { _ = recover() }\n",

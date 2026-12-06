@@ -226,9 +226,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		}
 		return code
 	}
-	if overlayFlag(cmd, os.Getenv("GOFLAGS")) {
-		fmt.Fprintln(stderr, "mutsweep: -overlay in the command (or GOFLAGS) is refused: it swaps files "+
-			"after the recover() scan has read them, so the scan could not vouch for what runs")
+	if why := buildRefusal(cmd, cfg.runIn); why != "" {
+		fmt.Fprintln(stderr, "mutsweep:", why)
 		return 2
 	}
 	if err := refuseRecover(guards); err != nil {
