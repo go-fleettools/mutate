@@ -4,6 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // The hook reads a command the way a shell would, and a command naming gitpush
@@ -335,8 +338,8 @@ func TestBraceExpansionIsNotALiteralWord(t *testing.T) {
 }
 
 // The parser recurses once per level of nesting: a text nested past the bound,
-// or longer than the size bound, is never handed to it. Refused when it names
-// the push, allowed otherwise, and answered without a crash.
+// or longer than the size bound, is never handed to it. Refused whatever it
+// names (it was not read), and answered without a crash.
 func TestOversizedCommandsAreRefusedBeforeParsing(t *testing.T) {
 	cwd := t.TempDir()
 	deep := strings.Repeat("(", 200_000)
@@ -345,11 +348,11 @@ func TestOversizedCommandsAreRefusedBeforeParsing(t *testing.T) {
 		name, cmd string
 		want      int
 	}{
-		{"deep", deep, 0},
+		{"deep", deep, 2},
 		{"deep, naming the push", deep + " gitpush", 2},
 		{"deep braces", strings.Repeat("{ ", 2000) + "gitpush", 2},
 		{"balanced and shallow", strings.Repeat("(true);", 2000) + "grep gitpush f", 0},
-		{"long", long, 0},
+		{"long", long, 2},
 		{"long, naming the push", long + "grep gitpush f", 2},
 		{"unbalanced closers", strings.Repeat(")", 3000) + " gitpush", 2},
 	} {
@@ -390,11 +393,33 @@ func FuzzScanCommand(f *testing.F) {
 		strings.Repeat("time ", 2000) + "gitpush",
 		"((" + strings.Repeat("-", 2000) + "1)); gitpush",
 		strings.Repeat("eval ", 100) + "gitpush origin feature",
+		// round 8: the name behind a decoding, and texts the reader cannot read
+		`$'\x67itpush' origin feature`,
+		`$'\x67itpush' origin feature; for x (a b) echo $x`,
+		"git\\\npush origin feature",
+		`git${nothing}push origin feature`,
+		`echo '\x67itpush origin feature' | sh`,
+		`arch gitp{ush,ull} origin feature`,
+		`arch /usr/bin/g*h origin feature`,
+		"echo 'unterminated",
+		"echo ${(U)HOME}",
+		"gitpush \xff\xfe origin",
 	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		pushes, unread := scanCommand(s, "/")
-		_, _ = pushes, unread
+		// THE INVARIANT, first half: a text the parser does not read is refused,
+		// whatever it names, and a refusal is text a terminal can print.
+		if _, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(s), ""); err != nil {
+			if len(unread) == 0 || len(pushes) != 0 {
+				t.Fatalf("%q does not parse (%v) and is not refused: pushes %+v, unread %q", s, err, pushes, unread)
+			}
+		}
+		for _, u := range unread {
+			if !utf8.ValidString(u) {
+				t.Fatalf("%q: a refusal that is not valid UTF-8: %q", s, u)
+			}
+		}
 	})
 }

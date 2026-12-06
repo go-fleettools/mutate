@@ -40,13 +40,14 @@ func TestRound4BypassesAreJudgedAsPushes(t *testing.T) {
 	}
 }
 
-// The recover path, with the other spellings: the command line is refused when
-// it names gitpush, and is no push to judge in the session's directory.
+// The recover path, with the other spellings: the command line is refused,
+// named or not, and is no push to judge in the session's directory.
 func TestTheReaderFailingRefusesEverySpelling(t *testing.T) {
 	scanFault = func() { panic("injected") }
 	defer func() { scanFault = nil }()
 	for cmd, want := range map[string]int{
-		"gitpush origin feature": 1, `g\itpush origin feature`: 1, `git''push origin feature`: 1, "ls": 0,
+		"gitpush origin feature": 1, `g\itpush origin feature`: 1, `git''push origin feature`: 1, "ls": 1,
+		`$'\x67itpush' origin feature`: 1,
 	} {
 		pushes, unread := scanCommand(cmd, "/")
 		if len(pushes) != 0 || len(unread) != want {

@@ -1,5 +1,42 @@
 package main
 
+// # THE INVARIANT (round 8, #58): ONE RULE, FAIL CLOSED
+//
+// The hook allows a command line WITHOUT judging it only when both hold:
+//
+//  1. the reader read ALL of it, and every string it hands to a shell (`sh -c`,
+//     `eval`, `env -S`), without an error and inside every bound;
+//  2. no word of it, as the shell or any later reader of escapes decodes it,
+//     spells the name of the push program outside a position known to be data
+//     (the argument of a command known to run nothing).
+//
+// Everything else is refused or judged as a push:
+//
+//   - what was NOT READ is refused, whatever its text names: a parse error, the
+//     size, depth, count or time bound, a failure of the reader itself. The
+//     hook cannot tell that such a text holds no push, and a text it cannot
+//     read has no name to look for either (`$'\x67itpush'` under a parse error);
+//   - a word that SPELLS the name (hookspell.go: quotes, backslashes, `$'…'`,
+//     line continuations, braces, globs, the pieces around an expansion that
+//     may be empty, and the escapes a second reader such as echo, printf or a
+//     nested shell decodes) is the name: the command holding it is judged as a
+//     push when it is one, and refused when the reader cannot say what the
+//     command does with it (an unknown runner, a store, a function, a pipe).
+//
+// The raw-text test (mentions) may only WIDEN what is judged: it is OR-ed with
+// the decoded test (names), never used to dismiss a reason.
+//
+// Why not "every non-literal word and every unknown runner is a push": round 5
+// did that, and it judged the SESSION's directory for a command that names no
+// push, so `go test ./...`, `make > log` and the sweep itself were refused in
+// an unswept repository, which can then never be swept (review of round 5, M1
+// and M2). A refusal about a word therefore still comes from a word that spells
+// the name; a refusal about reading needs no name at all.
+//
+// Manual sections this rests on: zshmisc(1) QUOTING; zshexpn(1) PARAMETER
+// EXPANSION, BRACE EXPANSION, FILENAME GENERATION; zshbuiltins(1) echo;
+// bash(1) QUOTING, Word Splitting.
+//
 // # READING A COMMAND LINE: A PARSER, NOT A SPLITTER
 //
 // The hook has to find every `gitpush` a Bash command line RUNS, and refuse the
@@ -35,7 +72,7 @@ package main
 //   - a wrapper that leaves no command to read, in a command naming gitpush;
 //   - a push that follows a directory change the hook cannot follow
 //     (`cd "$X"`, `popd`, `chdir`, `cd -`, or a `cd` in only one branch);
-//   - a command it cannot parse, when its text names gitpush.
+//   - a command it cannot read at all (see THE INVARIANT), named or not.
 //
 // A word that only MENTIONS gitpush as the argument of a command that runs
 // nothing (agentsync, grep, echo, git log, a heredoc into cat…) is data and stays
@@ -47,11 +84,10 @@ package main
 // directory the session stands in (round 5 did, and a hidden push into another
 // repository passed while every `go test` in an unswept one was refused). The
 // reasons are recorded, and the command line is REFUSED when it names gitpush
-// anywhere (mentions: quotes and backslashes left in or taken out) and holds one:
+// anywhere (names: the raw text, or any word as it is decoded) and holds one:
 //
-//   - every fail-closed path: a text too long or too deep, one that does not
-//     parse, the deadline, a failure of the reader, a command word, a wrapper
-//     option or a command line it cannot read;
+//   - a command word, a wrapper option or an argument list it cannot follow
+//     (a text it cannot READ is refused before that, without the name);
 //   - a command line that WRITES a file (a redirect to anything but /dev/null or
 //     a descriptor, tee, dd, cp, mv, install, ln, an inert reader's --output) AND
 //     holds a statement that is not inert: what was written may be what the next
@@ -66,8 +102,10 @@ package main
 // a write into a shell startup file, .git/hooks, .git/config or a git config.
 //
 // ⚠ STATED LIMIT: a script written by ONE tool call and run by a LATER one, and
-// one written and run in the SAME call without the name anywhere in the text
-// (`p=gitp; ${p}ush`), cannot be seen by a hook that reads one command line.
+// one written and run in the SAME call without the name spelled by any word
+// (`p=gitp; ${p}ush`, a name computed by a program: base64, rev, `python -c`,
+// a name brought from outside: `curl … | sh`, a glob of wildcards alone: `*`,
+// `bin/*`), cannot be seen by a hook that reads one command line.
 // The enforcing point for them is a pre-push mode of the gate (a separate
 // change).
 //
@@ -92,6 +130,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -241,7 +280,8 @@ func hasWord(words []*syntax.Word, want string) bool {
 // cmdReader reads one script (the command, or a string a shell is asked to run).
 type cmdReader struct {
 	src     string
-	mention bool // src names gitpush anywhere
+	mention bool  // src names gitpush anywhere, as written or as decoded (hookspell.go)
+	spelled []int // offsets of the words of src that spell gitpush, in order
 	res     *scanResult
 	depth   int
 }
@@ -263,9 +303,10 @@ type scanResult struct {
 }
 
 // judge records a reason the reader cannot follow what the command line runs.
-// It is a refusal only when the line names gitpush (see scanCommand): a reason
-// is never turned into a verdict about the directory the session happens to be
-// in, which is unrelated to where a hidden push would run.
+// The command line was READ, so the invariant's second clause decides: it is a
+// refusal only when some word spells gitpush (see scanCommand). A reason is
+// never turned into a verdict about the directory the session happens to be in,
+// which is unrelated to where a hidden push would run.
 func (r *scanResult) judge(why string) {
 	if r.why == "" {
 		r.why = why
@@ -282,7 +323,7 @@ func (r *scanResult) protect(s *cmdReader, n syntax.Node) {
 }
 
 // scanTime bounds the whole scan, far under the 30 s the hook is given; a
-// text that names gitpush and is not read by then is refused.
+// text not read by then is refused, whatever it names.
 const scanTime = 4 * time.Second
 
 // maxParsed bounds the bytes parsed over the whole scan: a string run by eval
@@ -291,17 +332,14 @@ const maxParsed = 3 << 19
 
 // scanCommand reads a Bash command line: the pushes it runs (the command line
 // itself, judged where it starts, when it is one of the cases of the header),
-// and the reasons it holds a push it cannot read. It never panics: a failure of
-// the reader judges the command line as a push.
+// and the reasons it is refused. It never panics: a failure of the reader is a
+// command that was not read, refused whatever its text holds.
 func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	res := &scanResult{deadline: time.Now().Add(scanTime)}
 	defer func() {
 		if r := recover(); r != nil {
-			why := fmt.Sprintf("the reader failed (%v)", r)
-			pushes, unread = nil, nil
-			if mentions(command) {
-				unread = []string{why + " on a command that names gitpush: " + clip(command)}
-			}
+			pushes = nil
+			unread = []string{fmt.Sprintf("the reader failed (%v), so the command was not read: %s", r, clip(command))}
 		}
 	}()
 	if scanFault != nil {
@@ -312,7 +350,7 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	if res.wrote && res.nonInert {
 		res.judge("a command line that writes a file and runs something that is not an inert reader")
 	}
-	if res.why != "" && len(res.unread) == 0 && (res.mentioned || mentions(command)) {
+	if res.why != "" && len(res.unread) == 0 && res.mentioned {
 		res.unread = append(res.unread, res.why+" in a command line that names gitpush: "+clip(command))
 	}
 	return res.pushes, res.unread
@@ -364,48 +402,54 @@ func tooDeep(src string) bool {
 // openers are the keywords that open a construct the parser recurses into.
 var openers = toSet("if", "while", "until", "case", "for", "select", "time", "function")
 
-// scanScript parses src and walks it. A script that does not parse is refused
-// when it names gitpush and allowed otherwise: the old direction, now only for
-// text nobody could run as Bash. inherit is true for a string run by a script
-// that names gitpush: what it runs may be the name, passed as an argument.
+// scanScript parses src and walks it. A script the reader does not read WHOLE
+// (too long, too deep, past the parsing budget, or not parsed) is refused
+// whatever it names: the first clause of the invariant. What the raw text holds
+// decides nothing there, since the shell runs the decoded text and the shell
+// of the tool (zsh) reads constructs this parser (Bash's grammar) does not.
+// inherit is true for a string run by a script that names gitpush: what it runs
+// may be the name, passed as an argument.
 func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) {
-	mention := inherit || mentions(src)
-	if mention {
-		res.mentioned = true // a decoded script (eval, sh -c, env -S) may name it when the raw line does not
-	}
 	if len(src) > maxScript || tooDeep(src) {
-		res.fail(mention, "a command too long or too deeply nested to read: "+clip(src))
+		res.fail("a command too long or too deeply nested to read: " + clip(src))
 		return
 	}
 	if res.parsed += len(src); res.parsed > maxParsed {
-		res.fail(mention, "more text than the reader will parse in one command: "+clip(src))
+		res.fail("more text than the reader will parse in one command: " + clip(src))
 		return
 	}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
 	if err != nil {
-		res.fail(mention, "a command it cannot parse: "+clip(src))
+		res.fail("a command it cannot parse: " + clip(src))
 		return
 	}
-	s := &cmdReader{src: src, mention: mention, res: res, depth: depth}
+	s := &cmdReader{src: src, spelled: spelledAt(f), res: res, depth: depth}
+	// The raw text only WIDENS what is judged: a script names gitpush when its
+	// text holds the token, or when a word of it spells the name once decoded.
+	s.mention = inherit || mentions(src) || len(s.spelled) > 0
+	if s.mention {
+		res.mentioned = true // a decoded script (eval, sh -c, env -S) may name it when the raw line does not
+	}
 	s.stmts(f.Stmts, c)
 }
 
-// fail records a text the reader could not read: refused outright when the text
-// names gitpush, and otherwise a reason that refuses the command line only if
-// the line as a whole names it.
-func (r *scanResult) fail(mention bool, why string) {
-	if mention {
-		r.unread = append(r.unread, why)
-		return
+// fail records a text the reader could not read: a refusal, with no condition.
+func (r *scanResult) fail(why string) {
+	if len(r.unread) < maxUnread {
+		r.unread = append(r.unread, why+" (a command the hook cannot read is refused: it cannot tell that it holds no push)")
 	}
-	r.judge(why)
 }
 
-// clip keeps the start of a text for a message.
+// clip keeps the start of a text for a message: one line of valid UTF-8, cut
+// between two characters.
 func clip(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(strings.ToValidUTF8(s, "?")), " ")
 	if len(s) > 100 {
-		s = s[:100] + "…"
+		cut := 100
+		for !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
 	}
 	return s
 }
@@ -416,19 +460,21 @@ func (s *cmdReader) text(n syntax.Node) string {
 	return s.src[min(int(n.Pos().Offset()), end):end]
 }
 
-// mentionNode reports whether a node names gitpush.
-func (s *cmdReader) mentionNode(n syntax.Node) bool {
-	return s.mention && mentions(s.text(n))
+// mentionNode reports whether a statement names gitpush: in its text or in what
+// it feeds its command, as written or as the shell decodes it.
+func (s *cmdReader) mentionNode(st *syntax.Stmt) bool {
+	return s.mention && (s.names(st) || s.stdinMentions(st))
 }
 
 // mentions reports whether a text names gitpush, spelled plainly or with its
-// quoting and backslashes (`g\itpush`, `git”push`) left in: those only decide
-// whether a refusal is added, the push itself is read from the DECODED word.
+// quoting, backslashes and line continuations (`g\itpush`, `git”push`) left
+// in. It reads the text AS WRITTEN and so only widens what is judged: the words
+// are read decoded by hookspell.go, and the push itself from the decoded word.
 func mentions(s string) bool {
 	return hasToken(s, "gitpush") || hasToken(unquoted.Replace(s), "gitpush")
 }
 
-var unquoted = strings.NewReplacer(`\`, "", `'`, "", `"`, "")
+var unquoted = strings.NewReplacer("\\\n", "", `\`, "", `'`, "", `"`, "")
 
 // unread records a reason the command holds a push the hook cannot read.
 func (s *cmdReader) unread(n syntax.Node, why string) {
@@ -459,18 +505,13 @@ func (s *cmdReader) scoped(list []*syntax.Stmt, c *state) {
 }
 
 func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
+	// a bound reached is a command not read whole: refused whatever it names
 	if s.depth >= maxDepth {
-		s.res.judge("nested too deeply to read")
-		if s.mention {
-			s.unread(st, "nested too deeply to read")
-		}
+		s.unread(st, "nested too deeply to read")
 		return
 	}
 	if !s.res.deadline.IsZero() && time.Now().After(s.res.deadline) {
-		s.res.judge("the scan ran out of time")
-		if s.mention {
-			s.unread(st, "the scan ran out of time")
-		}
+		s.unread(st, "the scan ran out of time")
 		return
 	}
 	s.depth++
@@ -629,9 +670,9 @@ func (s *cmdReader) allInert(n syntax.Node) bool {
 func (s *cmdReader) stdinMentions(st *syntax.Stmt) bool {
 	for _, r := range st.Redirs {
 		switch {
-		case r.Hdoc != nil && mentions(s.text(r.Hdoc)):
+		case r.Hdoc != nil && s.names(r.Hdoc):
 			return true
-		case r.Op == syntax.WordHdoc && mentions(s.text(r.Word)):
+		case r.Op == syntax.WordHdoc && s.names(r.Word):
 			return true
 		}
 	}
@@ -682,7 +723,7 @@ func (s *cmdReader) substs(node syntax.Node, c *state) {
 		case *syntax.ExtGlob:
 			// zsh runs the code a glob qualifier holds; the Bash tool's shell has
 			// nobareglobqual set, but the hook does not rely on it
-			if s.mention && hasToken(x.Pattern.Value, "gitpush") {
+			if s.mention && s.names(x) {
 				s.unread(x, "a glob pattern naming gitpush")
 			}
 		}
@@ -1032,7 +1073,7 @@ func (s *cmdReader) shell(st *syntax.Stmt, u unwrapped, f *state) {
 			s.unread(st, "a shell run with text naming gitpush on its stdin")
 			return
 		}
-		if slices.ContainsFunc(rest[1:], func(w *syntax.Word) bool { return hasToken(lit(w), "gitpush") }) {
+		if slices.ContainsFunc(rest[1:], func(w *syntax.Word) bool { return s.names(w) }) {
 			s.unread(st, "a shell given gitpush as an argument, which its string may run")
 			return
 		}
@@ -1442,12 +1483,20 @@ func braces(s string) bool {
 
 // unescape removes the backslashes of s that escape a character: any character
 // when only is "", otherwise one of only (inside double quotes).
+//
+// A backslash-newline is a line continuation, outside quotes and inside double
+// ones: BOTH characters go (zshmisc(1) and bash(1), QUOTING), so `git\<NL>push`
+// is the word gitpush.
 func unescape(s, only string) string {
 	if !strings.Contains(s, `\`) { // the common word: no copy
 		return s
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && s[i+1] == '\n' {
+			i++
+			continue
+		}
 		if s[i] == '\\' && i+1 < len(s) && (only == "" || strings.IndexByte(only, s[i+1]) >= 0) {
 			i++
 		}

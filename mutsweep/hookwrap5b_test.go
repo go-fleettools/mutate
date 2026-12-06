@@ -175,13 +175,14 @@ func TestWhatTheReaderCannotReadIsJudged(t *testing.T) {
 
 func TestScanFailHelper(t *testing.T) {
 	var r scanResult
-	r.fail(false, "first")
-	r.fail(true, "second")
-	if r.why != "first" {
-		t.Errorf("why = %q, want the first reason kept", r.why)
+	for range maxUnread + 3 {
+		r.fail("not read")
 	}
-	if len(r.unread) != 1 {
-		t.Errorf("unread = %v, want the mention recorded once", r.unread)
+	if r.why != "" {
+		t.Errorf("why = %q: a text not read is a refusal, not a reason kept for later", r.why)
+	}
+	if len(r.unread) != maxUnread || !strings.HasPrefix(r.unread[0], "not read (a command the hook cannot read is refused") {
+		t.Errorf("unread = %d entries, first %q; want %d refusals with no condition", len(r.unread), r.unread[0], maxUnread)
 	}
 }
 

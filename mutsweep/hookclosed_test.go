@@ -197,18 +197,19 @@ func TestScanRefusesAPanicAndATimeout(t *testing.T) {
 	}
 }
 
-// A failure of the reader refuses a command that names gitpush, and says
-// nothing of one that does not.
-func TestReaderFailureRefusesOnlyWhenTheNameIsThere(t *testing.T) {
+// A failure of the reader refuses the command, whatever its text names: a
+// reader that failed cannot tell that the command holds no push (the invariant
+// of hookwrap.go; it asked for the name until the security review of #58).
+func TestReaderFailureRefusesWhateverTheTextNames(t *testing.T) {
 	scanFault = func() { panic("boom") }
 	defer func() { scanFault = nil }()
 	_, unread := scanCommand("gitpush origin feature", "/")
 	if len(unread) != 1 || !strings.Contains(unread[0], "the reader failed") {
 		t.Errorf("want a refusal: %v", unread)
 	}
-	// without the name nothing is unread and nothing is judged in the session's directory
-	if p, u := scanCommand("ls", "/"); len(p) != 0 || len(u) != 0 {
-		t.Errorf("a command without the name is allowed: %v %v", p, u)
+	// without the name too, and nothing is judged in the session's directory
+	if p, u := scanCommand("ls", "/"); len(p) != 0 || len(u) != 1 || !strings.Contains(u[0], "the reader failed (boom)") {
+		t.Errorf("a command the reader failed on is refused without the name: %v %v", p, u)
 	}
 }
 

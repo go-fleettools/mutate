@@ -89,15 +89,15 @@ func TestAnEmptyDirectoryIsNoWorkTree(t *testing.T) {
 	}
 }
 
-// Nesting past the bound is refused by what the script names, at any depth.
+// Nesting past the bound is refused at any depth, whatever the script names.
 func TestNestingPastTheBoundNamesTheScript(t *testing.T) {
 	deep := "sh -c '" + strings.Repeat("( ", maxDepth+2) + "gitpush x" + strings.Repeat(" )", maxDepth+2) + "'"
 	if u := unreadPushes(deep); len(u) == 0 {
 		t.Error("a push nested in sh -c past the bound was allowed")
 	}
 	quiet := "sh -c '" + strings.Repeat("( ", maxDepth+2) + "echo x" + strings.Repeat(" )", maxDepth+2) + "'"
-	if u := unreadPushes(quiet); len(u) != 0 {
-		t.Errorf("a deep script that never names gitpush was refused: %q", u)
+	if u := unreadPushes(quiet); len(u) != 1 || !strings.Contains(u[0], "too deeply nested") {
+		t.Errorf("a script too deep to read is refused without the name: %q", u)
 	}
 }
 

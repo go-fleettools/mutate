@@ -306,7 +306,12 @@ func (s *cmdReader) stores(n syntax.Node) bool {
 				cmdWords[v.Args[0]] = true
 			}
 		case *syntax.Word:
-			return !cmdWords[v]
+			if cmdWords[v] {
+				return false
+			}
+			// the word as the shell decodes it: `p=$'\x67itpush'`, `p=git''push`
+			_, spelled := slices.BinarySearch(s.spelled, int(v.Pos().Offset()))
+			found = found || spelled
 		case *syntax.Lit:
 			found = found || hasToken(v.Value, "gitpush")
 		case *syntax.SglQuoted:

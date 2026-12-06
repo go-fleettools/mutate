@@ -223,8 +223,8 @@ func TestUnreadablePushesAreReported(t *testing.T) {
 	}
 }
 
-// Nesting past the bound is refused when the text names gitpush, and allowed
-// otherwise.
+// Nesting past the bound is refused, whether the text names gitpush or not:
+// what was not read cannot be said to hold no push.
 func TestDeepNestingIsBoundedAndFailsClosed(t *testing.T) {
 	open, shut := strings.Repeat("( ", maxDepth+2), strings.Repeat(" )", maxDepth+2)
 	deep := open + "gitpush" + shut
@@ -232,8 +232,8 @@ func TestDeepNestingIsBoundedAndFailsClosed(t *testing.T) {
 		t.Errorf("a push nested %d deep was allowed", maxDepth+2)
 	}
 	plain := open + "true" + shut
-	if u := unreadPushes(plain); len(u) != 0 {
-		t.Errorf("a deep command with no gitpush was refused: %q", u)
+	if u := unreadPushes(plain); len(u) != 1 || !strings.Contains(u[0], "too deeply nested") {
+		t.Errorf("a command too deep to read is refused without the name: %q", u)
 	}
 	// A string handed to sh -c at the very edge: the statement passes the bound,
 	// the string it hands over does not.
@@ -243,8 +243,8 @@ func TestDeepNestingIsBoundedAndFailsClosed(t *testing.T) {
 		t.Errorf("a push in sh -c at the edge was allowed")
 	}
 	edge = open + "sh -c 'true'" + shut
-	if u := unreadPushes(edge); len(u) != 0 {
-		t.Errorf("sh -c at the edge with no gitpush was refused: %q", u)
+	if u := unreadPushes(edge); len(u) != 1 || !strings.Contains(u[0], "nested too deeply to read") {
+		t.Errorf("sh -c past the edge is refused without the name: %q", u)
 	}
 }
 
