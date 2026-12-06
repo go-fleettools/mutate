@@ -275,12 +275,12 @@ var (
 	// runtime's `SIGxxx: text` line is followed by its `PC=` line; a program that
 	// merely printed `SIGHUP: received` and then called log.Fatal is not a kill.
 	signalLine = regexp.MustCompile(`(?m)signal: [a-z][a-z ]*(?: \(core dumped\))?` +
-		`(?:\r?\n[ \t]*FAIL\t|\\n"\}\n[^\n]*"Output":"FAIL\\t)` +
-		`|(?:^|[^ ]|[^l] )SIG[A-Z0-9]+: [a-z][^\n]*?(?:\r?\n|\\n"\}\n[^\n]*"Output":")PC=|\*\*\* Test killed`)
+		`(?:\r?\n[ \t]*FAIL\t|\\n"\}\r?\n[^\n]*"Output":"FAIL\\t)` +
+		`|(?:^|[^ ]|[^l] )SIG[A-Z0-9]+: [a-z][^\n]*?(?:\r?\n|\\n"\}\r?\n[^\n]*"Output":")PC=|\*\*\* Test killed`)
 	// The same line when it is the last of the output. Kept apart from signalLine:
 	// a streamed chunk ends anywhere, and `got signal: hangup` at the end of one is
 	// not the end of the output.
-	signalAtEnd = regexp.MustCompile(`signal: [a-z][a-z ]*(?: \(core dumped\))?(?:\r?\n?|\\n"\}\n?)\z`)
+	signalAtEnd = regexp.MustCompile(`signal: [a-z][a-z ]*(?: \(core dumped\))?(?:\r?\n?|\\n"\}\r?\n?)\z`)
 	// ⛔ Unanchored, for the same reason, in text and in -json.
 	// The runtime writes `panic: ` and its value separately, so another goroutine's
 	// line can land between them: the value alone, at a line start, counts too.

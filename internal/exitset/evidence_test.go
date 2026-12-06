@@ -101,6 +101,10 @@ func TestShowsFailure(t *testing.T) {
 		{"CRLF killed", "signal: killed\r\nFAIL\tx\t0.2s\r\n", false},
 		{"CRLF SIGQUIT", "SIGQUIT: quit\r\nPC=0x1 m=0\r\n\r\nexit status 2\r\nFAIL\tx\t1.0s\r\n", false},
 		{"CRLF failed test", "--- FAIL: TestA (0.00s)\r\nFAIL\tx\t1.0s\r\n", true},
+		// ⛔ R6-1: a pty writes \r\n after each -json event, too.
+		{"json CRLF killed", `{"Action":"output","Package":"x","Output":"signal: killed\n"}` + "\r\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t0.2s\n"}` + "\r\n", false},
+		{"json CRLF SIGQUIT", `{"Action":"output","Package":"x","Output":"SIGQUIT: quit\n"}` + "\r\n" + `{"Action":"output","Package":"x","Output":"PC=0x1 m=0\n"}` + "\r\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t1.0s\n"}` + "\r\n", false},
+		{"json CRLF killed at the end", `{"Action":"output","Package":"x","Output":"signal: killed\n"}` + "\r\n", false},
 		// ⛔ L1: a printed `SIGHUP: received` then log.Fatal is a failure, not a kill.
 		{"SIG word then log.Fatal", "SIGHUP: received\nexit status 1\nFAIL\tx\t0.2s\n", true},
 		// ⛔ D2: `signal: ` inside a message is not the binary's end.
@@ -198,7 +202,7 @@ func TestACappedTimeoutDumpIsNoEvidence(t *testing.T) {
 
 // ⛔ D3: the end-of-output kill line through a pty ends in \r\n.
 func TestACRLFKillAtTheEndIsASignal(t *testing.T) {
-	for _, s := range []string{"signal: killed\r\n", "signal: killed\r"} {
+	for _, s := range []string{"signal: killed\r\n", "signal: killed\r", `{"Action":"output","Package":"x","Output":"signal: killed\n"}` + "\r\n"} {
 		if !EndedBySignal([]byte(s)) {
 			t.Errorf("EndedBySignal(%q) = false", s)
 		}
