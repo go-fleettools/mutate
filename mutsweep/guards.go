@@ -102,10 +102,11 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 	fs := flag.NewFlagSet("mutsweep", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var cfg config
-	fs.StringVar(&cfg.dir, "dir", ".", "the directory holding the files to sweep. Its *_test.go files must not call the\n"+
-		"builtin recover() (it turns a panic kill into an assertion kill, so \"caught\"\n"+
-		"could not be trusted): the sweep is refused, naming file:line, unless the line\n"+
-		"carries the comment // mutsweep:recover-ok <reason>")
+	fs.StringVar(&cfg.dir, "dir", ".", "the directory holding the files to sweep. Its *_test.go files (and the test-helper\n"+
+		"packages of the module they import) must not stop a panic: recover(), testify or\n"+
+		"gomega Panics/NotPanics/Panic, Fatal/Skip/Goexit in a deferred call. It turns a panic\n"+
+		"kill into an assertion kill, so \"caught\" could not be trusted: the sweep is refused,\n"+
+		"naming file:line, unless the line carries the comment // mutsweep:recover-ok <reason>")
 	fs.StringVar(&cfg.runIn, "run-in", "", "where to run the command; default is -dir.\n"+
 		"Give the MODULE ROOT when sweeping a subpackage: `go test ./...` run inside the\n"+
 		"subpackage cannot see a test that lives above it, and a guard those tests hold\n"+

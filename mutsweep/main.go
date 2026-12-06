@@ -54,16 +54,23 @@
 // `go test -json` command is read from its events; any other from its text, and
 // the report says which.
 //
-// # A TEST THAT CALLS recover() IS REFUSED
+// # A TEST THAT STOPS A PANIC IS REFUSED
 //
 // A test that recovers a panic and reports it with t.Errorf turns a PANIC kill
 // into an assertion kill, so "caught" would be printed for a mutant that died by
-// luck. When a *_test.go beside a swept file (either test package) calls the
-// builtin recover(), the sweep exits 2 before running anything, naming every
-// file:line, and files no record, so the push gate refuses the push as unswept.
-// A test that deliberately asserts a production panic waives its own line with
-// `// mutsweep:recover-ok <reason>` on the line of the call; a waiver on a line
-// with no recover() is refused too. There is no switch. See recover.go.
+// luck. The sweep exits 2 before running anything, naming every file:line, and
+// files no record, when it reads in the swept directory's *_test.go files (either
+// test package), in the production helper functions only the tests use, or in a
+// helper package of the same module that the tests import and production does
+// not: a call of the builtin recover(); testify's or gomega's panic assertions
+// (Panics, NotPanics, Panic...); or Fatal, Skip or Goexit inside a deferred call.
+// It does NOT see a helper outside the module, an exported helper function in the
+// swept directory, or a recovery through a function value. The -overlay flag of
+// go, in the command or GOFLAGS, is refused. The push gate runs the same scan on
+// the commit it judges. A test that deliberately asserts a production panic
+// waives its own line with `// mutsweep:recover-ok <reason>` on the line of the
+// call; a waiver on a line with none is refused too. There is no switch. See
+// recover.go for the exact rules and limits.
 //
 // # BOUNDARY MUTATIONS
 //
@@ -218,6 +225,11 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			}
 		}
 		return code
+	}
+	if overlayFlag(cmd, os.Getenv("GOFLAGS")) {
+		fmt.Fprintln(stderr, "mutsweep: -overlay in the command (or GOFLAGS) is refused: it swaps files "+
+			"after the recover() scan has read them, so the scan could not vouch for what runs")
+		return 2
 	}
 	if err := refuseRecover(guards); err != nil {
 		fmt.Fprintln(stderr, "mutsweep:", err)
