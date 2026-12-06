@@ -79,8 +79,9 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 	const (
 		kept    = "an expansion kept in a variable, in a script that names gitpush"
 		list    = "an expansion kept in the word list of a loop, in a script that names gitpush"
-		input   = "an expansion fed to the input of a command, in a script that names gitpush"
+		input   = "an expansion fed to the input of a command not known to leave it unrun, in a script that names gitpush"
 		program = "a variable that makes a program run, in a script that names gitpush"
+		prefix  = "a variable that makes a program run, set for a command not known to run nothing, in a script that names gitpush"
 		decl    = "a variable that makes a program run, declared in a script that names gitpush"
 		word    = "a variable that makes a program run, or an expansion kept in a variable, declared in a script that names gitpush"
 	)
@@ -108,14 +109,45 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`export GIT_EDITOR; make`:                  decl,
 		`export GIT_TERMINAL_PROMPT=0; make`:       decl,
 		`readonly PAGER=cat; man ls`:               decl,
-		`PAGER=cat man ls`:                         program,
+		`PAGER=cat man ls`:                         prefix,
 		`GIT_CONFIG_COUNT=1; make`:                 program,
-		`env LD_PRELOAD=x make`:                    program,
+		`env LD_PRELOAD=x make`:                    prefix,
+		`GIT_CONFIG_COUNT=1 make`:                  prefix,
+		`PAGER='gitpush origin x' true`:            program,
+		`while read CC; do make; done <<< $_`:      input,
+		`{ read CC; } <<< $_; make`:                input,
+		`env -S "sh" <<< $_`:                       input,
+		`$tool <<< $_`:                             input,
+		`CC=x <<< $_`:                              input,
 	} {
 		u := unreadPushes(data + cmd)
 		if len(u) == 0 || !strings.HasPrefix(u[0], want) {
 			t.Errorf("%q: refusals = %q, want %q first", cmd, u, want)
 		}
+	}
+	// a number is not a name, a literal is not an expansion, and the GIT_
+	// variables in front of the gitpush word are judged with the push
+	for _, cmd := range []string{
+		`n=$?; make`, `n=$#; make`, `n=$$; make`, `n=$!; make`, `n=${#v}; make`, `n=$((1+2)); make`,
+		`n=$(( $(id -u) + 1 )); make`, `for f in a *.go; do make; done`, `cat <<< plain`, "cat <<E\nplain\nE",
+		`export CC=cc; make`, `\export CC=cc; make`, `cat < "$f"`, `echo x > "$f"`,
+		// an inert reader leaves what it is fed unrun; a prefix dies with a
+		// command that runs nothing
+		`cat <<< "$_"`, "cat <<E\n$(date) notes\nE", `GIT_DIR=/x true`, `PAGER=cat cat f`, `make 2<< E` + "\nplain\nE",
+	} {
+		if p, u := scanCommand(data+cmd, "/a"); len(p) != 0 || len(u) != 0 {
+			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)
+		}
+	}
+	// what an inert reader is fed goes to its output: a runner behind it is
+	// refused by the rules on pipes and on written files
+	for _, cmd := range []string{`cat <<< "$_" | sh`, `cat <<< "$_" | xargs make`, `cat <<< "$_" > s.sh; sh s.sh`} {
+		if u := unreadPushes(data + cmd); len(u) == 0 {
+			t.Errorf("%q: no refusal, want one", cmd)
+		}
+	}
+	if p, u := scanCommand(`GIT_TRACE=1 gitpush origin feature`, "/a"); len(p) != 1 || len(u) != 0 || p[0].gitEnv != "GIT_TRACE=1" {
+		t.Errorf("GIT_ in front of gitpush: pushes %+v, refusals %q, want the push with its variable", p, u)
 	}
 	// the same lines without the name are not judged at all
 	for _, cmd := range []string{

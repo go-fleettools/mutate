@@ -38,14 +38,18 @@ package main
 //     what GIT_EDITOR, GIT_PAGER, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF name;
 //   - an expansion that is KEPT is refused, whatever command follows: in a
 //     variable (assigned, declared, set in front of a command), in the word
-//     list of a loop, in a here-document or here-string. The value reaches a
+//     list of a loop, in a here-document or here-string fed to anything but a
+//     command known to leave its input unrun (`cat`). The value reaches a
 //     program through the environment, not as an argument (`export
 //     GIT_CONFIG_VALUE_0=$_; make`, `CC=$_ make`), and the programs that run
 //     what a variable holds cannot be listed (round 2 of the review of #58).
 //     `$?`, `$#`, `$$`, `$!`, `${#v}` and `$((…))` are numbers and stay;
 //   - a variable known to make a program run (GIT_*, PAGER, EDITOR, LD_*, …)
-//     that is assigned or declared is refused, the GIT_* variables in front of
-//     the gitpush word excepted: the push is judged with them.
+//     that is assigned or declared is refused. Two exceptions, both with a
+//     literal value that does not name gitpush: the GIT_* variables in front
+//     of the gitpush word (the push is judged with them), and a variable set
+//     in front of a command known to run nothing (`GIT_DIR=x true`, `ls`),
+//     which dies with that command.
 //
 // A command word with a character outside ASCII is refused in such a command
 // line only: a case-insensitive volume folds `gitpuſh` into the name, and a
@@ -498,16 +502,39 @@ func (s *cmdReader) keeping(f *syntax.File) {
 			if slices.ContainsFunc(v.Items, func(w *syntax.Word) bool { return carries(w) }) {
 				s.unread(v, "an expansion kept in the word list of a loop"+why)
 			}
-		case *syntax.Redirect:
-			switch v.Op {
-			case syntax.WordHdoc, syntax.Hdoc, syntax.DashHdoc:
-				if (v.Word != nil && carries(v.Word)) || (v.Hdoc != nil && carries(v.Hdoc)) {
-					s.unread(v, "an expansion fed to the input of a command"+why)
-				}
+		case *syntax.Stmt:
+			if !inertCall(v) && slices.ContainsFunc(v.Redirs, feeds) {
+				s.unread(v, "an expansion fed to the input of a command not known to leave it unrun"+why)
 			}
 		}
 		return true
 	})
+}
+
+// feeds reports a here-document or a here-string that carries an expansion.
+func feeds(r *syntax.Redirect) bool {
+	switch r.Op {
+	case syntax.WordHdoc, syntax.Hdoc, syntax.DashHdoc:
+		return (r.Word != nil && carries(r.Word)) || (r.Hdoc != nil && carries(r.Hdoc))
+	}
+	return false
+}
+
+// inertCall reports a statement that is one simple command known to leave its
+// arguments and its input unrun (`cat <<EOF`): what such a command is fed goes
+// to its output, where the rules on pipes and on written files judge it. A
+// compound command (`while read l; do …; done <<<$v`) and `read` keep the value.
+func inertCall(st *syntax.Stmt) bool {
+	x, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok || len(x.Args) == 0 {
+		return false
+	}
+	u := unwrap(x.Args, x.Assigns)
+	if len(u.argv) == 0 {
+		return false
+	}
+	name := operandOf(u.argv[0])
+	return name.ok && inert(cmdBase(name.text), u.argv)
 }
 
 // carries reports an expansion that may yield text: a parameter, a command or a
@@ -870,7 +897,12 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	for _, w := range x.Args {
 		s.substs(w, c)
 	}
-	if s.mention && s.runsProgramEnv(x) { // anywhere in the script: the name may arrive by `$_`
+	// A variable that makes a program run, set anywhere in a script that names
+	// gitpush. Its value is literal here (keeping refuses an expansion), so it is
+	// refused when the statement itself names gitpush, and below when it is set
+	// for a command that may run something.
+	runs := s.mention && s.runsProgramEnv(x)
+	if runs && s.mentionNode(st) {
 		s.unread(st, "a variable that makes a program run, in a script that names gitpush")
 		return
 	}
@@ -883,6 +915,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		}
 		if s.stores(st) { // stored now, handed to a runner by the next statement
 			s.unread(st, "a variable set to a value naming gitpush")
+		}
+		if runs { // it outlives its statement, whatever command follows
+			s.unread(st, "a variable that makes a program run, in a script that names gitpush")
 		}
 		return
 	}
@@ -935,6 +970,12 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 	if base == "git" {
 		s.res.git = true
+	}
+	if runs && !quietBuiltins[base] && !inert(base, u.argv) {
+		// `GIT_PAGER=x make`: the command, or what it starts, may run what the
+		// variable names. In front of `true` or `ls` it dies with its command.
+		s.unread(st, "a variable that makes a program run, set for a command not known to run nothing, in a script that names gitpush")
+		return
 	}
 	if s.mention && base != "gitpush" && !quietBuiltins[base] && !inert(base, u.argv) && slices.ContainsFunc(x.Args, expands) {
 		// the value may be the name, stored by a form the reader does not list

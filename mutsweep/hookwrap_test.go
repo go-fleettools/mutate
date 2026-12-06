@@ -78,10 +78,7 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		"echo start # don't stop\ngitpush origin x # it's ready",
 		"ls # say \"hello\ngitpush origin x # world\"",
 		"[[ -n $(gitpush origin x) ]]",
-		"x=$(gitpush origin x)",
-		"x=( $(gitpush origin x) )",
 		"echo $(( $(gitpush origin x) ))",
-		"for i in $(gitpush origin x); do :; done",
 		"case $(gitpush origin x) in *) ;; esac",
 		"cat <<EOF\n$(gitpush origin x)\nEOF",
 		"cat > $(gitpush origin x)",
@@ -95,6 +92,22 @@ func TestWrappedPushesAreFound(t *testing.T) {
 		}
 		if len(unread) != 0 {
 			t.Errorf("%q: also reported unreadable %q", cmd, unread)
+		}
+	}
+	// A push whose OUTPUT is kept (a variable, the word list of a loop) is found
+	// and judged, and the line is refused as well: what is kept may be handed to
+	// a program by a form the reader does not list (keeping).
+	for _, cmd := range []string{
+		"x=$(gitpush origin x)",
+		"x=( $(gitpush origin x) )",
+		"for i in $(gitpush origin x); do :; done",
+	} {
+		got, unread := scanCommand(cmd, "/a")
+		if len(got) != 1 || got[0].dir != "/a" {
+			t.Errorf("%q: pushes %+v, want one in /a", cmd, got)
+		}
+		if len(unread) != 1 || !strings.Contains(unread[0], "an expansion kept in") {
+			t.Errorf("%q: unreadable %q, want the kept expansion alone", cmd, unread)
 		}
 	}
 	// A directory change that stays inside its scope does not leak out of it.
