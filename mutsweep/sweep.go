@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -591,14 +592,65 @@ func trim(s string, n int) string {
 	return s[:cut] + "…"
 }
 
+// outputKeep is how much of a run's output is kept at each end.
+const outputKeep = 64 << 10
+
+// cappedBuffer keeps the first and the last outputKeep bytes written to it.
+//
+// ⛔ A test that prints in a loop until the deadline made the sweep's memory grow
+// with it. The head holds the first failure and the tail holds the allocation
+// marker, which the injected TestMain prints last, so both ends are the part
+// that is read.
+type cappedBuffer struct {
+	mu      sync.Mutex
+	head    []byte
+	tail    []byte
+	dropped int
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if room := outputKeep - len(b.head); room > 0 {
+		k := min(room, len(p))
+		b.head = append(b.head, p[:k]...)
+		p = p[k:]
+	}
+	b.tail = append(b.tail, p...)
+	if len(b.tail) > 2*outputKeep {
+		cut := len(b.tail) - outputKeep
+		b.dropped += cut
+		b.tail = append(b.tail[:0], b.tail[cut:]...)
+	}
+	return n, nil
+}
+
+// Bytes is the output, with a line saying how much was left out between the ends.
+func (b *cappedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tail := b.tail
+	if len(tail) > outputKeep {
+		b.dropped += len(tail) - outputKeep
+		tail = tail[len(tail)-outputKeep:]
+		b.tail = append(b.tail[:0], tail...)
+	}
+	out := append([]byte(nil), b.head...)
+	if b.dropped > 0 {
+		out = append(out, fmt.Sprintf("\n[%d bytes left out]\n", b.dropped)...)
+	}
+	return append(out, b.tail...)
+}
+
 // runBounded runs the command and, if the context ends first, kills what it
 // started rather than only the command itself.
 //
 // exec.CommandContext would kill the direct child alone, leaving the `go test`
 // that mutate spawned to hold its temporary directory and outlive the sweep.
 func runBounded(ctx context.Context, c *exec.Cmd) ([]byte, error) {
-	var buf bytes.Buffer
-	c.Stdout, c.Stderr = &buf, &buf
+	buf := &cappedBuffer{}
+	c.Stdout, c.Stderr = buf, buf
 	if err := c.Start(); err != nil {
 		return buf.Bytes(), err
 	}
