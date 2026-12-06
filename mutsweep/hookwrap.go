@@ -882,20 +882,13 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state)
 // value is literal) that sets a git configuration key through the environment
 // (git-config(1), ENVIRONMENT): GIT_CONFIG_KEY_<n> naming core.hooksPath, or
 // possibly naming it when its value cannot be read, and GIT_CONFIG_PARAMETERS
-// naming it or unreadable. An unset is no assignment.
+// naming it or unreadable. An unset has no `=`, so it is no assignment.
 func setsHooksPathEnv(text string) bool {
-	if strings.HasPrefix(text, "unset ") {
-		return false
-	}
 	name, val, ok := strings.Cut(text, "=")
 	if !ok {
 		return false
 	}
-	f := strings.Fields(name)
-	if len(f) == 0 {
-		return false
-	}
-	name, val = f[len(f)-1], strings.ToLower(val)
+	name, val = name[strings.LastIndexByte(name, ' ')+1:], strings.ToLower(val) // `export NAME` -> NAME
 	switch {
 	case strings.HasPrefix(name, "GIT_CONFIG_KEY_"):
 		return strings.Contains(val, "hookspath") || strings.HasPrefix("core.hookspath", val)
