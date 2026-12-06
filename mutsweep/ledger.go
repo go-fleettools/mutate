@@ -82,12 +82,21 @@ package main
 //     (core.logAllRefUpdates) while it was made. A HEAD with no reflog at all is
 //     UNREAD. This is a guard against a mistake and a shortcut, not against
 //     someone who arranges the refs of a clone.
+//     ⚠ "Stands outside the push" is reached by everyday work, with nothing
+//     deleted (the fourth review of #57): work carried on under a SECOND branch
+//     or in a second working tree (`git worktree add -b`), and amended or rebased
+//     there once more, leaves the first branch behind, and its reflog is then no
+//     longer read. The set of branches is not closed over the reflogs read.
 //   - what the remote's default branch reaches is upstream's (defaultTip): a branch
 //     rebased onto it or reset to it, and then put back, held nothing of its own
 //     there.
 //   - the reflog is read back to the checkout that brought HEAD here from another
 //     commit: a commit made on a detached HEAD, left for another commit, and then
-//     taken up by a new branch (`reset --hard`, `cherry-pick`) is not followed.
+//     taken up by a new branch (`reset --hard`, `cherry-pick`) or checked out
+//     again as it is, is not followed: a detached HEAD has no reflog but HEAD's.
+//   - a function the push renames or moves is followed into the dropped commits by
+//     the moves the commits of the PUSH show (follow): one renamed only in a
+//     commit since dropped, and named back, is a removal under the dropped name.
 //   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
@@ -790,7 +799,13 @@ func builds(fn map[string][]place) (on []bool) {
 // that next tree has a function the commit did not have, holding the same copies
 // of the same contents and built wherever the old one was: another name, another
 // file, or both. Anything else is a function that lost its guards.
-func follow(chrono []state) {
+//
+// It returns the moves it made, in the order it made them, each as the name a
+// function took and its first name: a tree read OUTSIDE chrono (a dropped commit)
+// holds the function under either, and is given the same names by rekey. The
+// fourth review of #57: a function renamed in a push was "removed" by the next
+// amend or rebase, whose dropped commits still held it under its new name.
+func follow(chrono []state) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -807,11 +822,9 @@ func follow(chrono []state) {
 						continue
 					}
 					for _, st := range chrono {
-						if fn, ok := st[name]; ok {
-							delete(st, name)
-							st.add(state{old: fn})
-						}
+						st.rekey(name, old)
 					}
+					moves = append(moves, [2]string{name, old})
 					moved = true
 					break
 				}
@@ -820,6 +833,15 @@ func follow(chrono []state) {
 				}
 			}
 		}
+	}
+	return moves
+}
+
+// rekey files what the function name holds under the name old.
+func (s state) rekey(name, old string) {
+	if fn, ok := s[name]; ok {
+		delete(s, name)
+		s.add(state{old: fn})
 	}
 }
 
@@ -1036,12 +1058,18 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 		chrono = append(chrono, st)
 	}
-	follow(chrono)
+	moves := follow(chrono)
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
 	dropped, err := t.drops(loose)
 	if err != nil {
 		return unread(err)
+	}
+	// A dropped commit names a function the push moved as the push does.
+	for _, st := range dropped {
+		for _, m := range moves {
+			st.rekey(m[0], m[1])
+		}
 	}
 	held = append(held[:len(held):len(held)], dropped...)
 
