@@ -158,6 +158,12 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`PAGER=x git log -1`:                      prefix,
 		`GOFLAGS=-toolexec=x go build ./...`:      prefix,
 		`GOFLAGS=-exec=x gotest ./...`:            prefix,
+		// a NAME=value word anywhere behind env, not only among the ones env
+		// takes for itself: make exports its command-line variables to what it
+		// starts
+		`env make PAGER=x`:           prefix,
+		`env -i make LD_PRELOAD=x`:   prefix,
+		`env nice GIT_EDITOR=x make`: prefix,
 	} {
 		u := unreadPushes(data + cmd)
 		if len(u) == 0 || !strings.HasPrefix(u[0], want) {
