@@ -350,11 +350,8 @@ func deletesOnly(root, args string) bool {
 			return false
 		}
 	}
-	out, err := gitOut(root, "config", "--list", "-z")
-	if err != nil {
-		return false
-	}
-	configured := false // pos[0] names a remote with a url
+	out, err := gitOut(root, "config", "--list", "-z") // an error is read in the return below
+	configured := false                                // pos[0] names a remote with a url
 	for _, kv := range strings.Split(string(out), "\x00") {
 		k, _, _ := strings.Cut(kv, "\n")
 		lk := strings.ToLower(k)
@@ -366,7 +363,7 @@ func deletesOnly(root, args string) bool {
 			configured = true
 		}
 	}
-	return configured
+	return err == nil && configured // a list git could not give whole is not read
 }
 
 // destinations names the remote-tracking refs (without refs/remotes/) that a
