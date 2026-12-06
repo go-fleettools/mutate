@@ -67,10 +67,37 @@ func dbSquashed(t *testing.T) (work, root, base string) {
 // question asked, the push is UNREAD: never a dropped commit read as holding
 // nothing.
 func TestDroppedCommitsGitDoesNotAnswerForAreUnread(t *testing.T) {
-	for name, tc := range map[string]struct {
+	type answered struct {
 		answer func(asked []string, dropped string) ([]byte, error)
 		want   func(asked []string, dropped string) string
-	}{
+	}
+	run := func(name string, tc answered) {
+		t.Run(name, func(t *testing.T) {
+			_, root, base, dropped := rfAmended(t)
+			if v := rfJudge(root, base); len(v.removed) != 1 || len(v.unread) != 0 {
+				t.Fatalf("control: removed %q unread %q", removedOf(v), v.unread)
+			}
+			var asked []string
+			withFed(t, func(in string, real []byte) ([]byte, error) {
+				asked = strings.Split(strings.TrimSuffix(in, "\n"), "\n")
+				if len(asked) < 2 || asked[0] != dropped+"^{tree}" || !strings.HasPrefix(asked[1], dropped+":") {
+					t.Fatalf("asked %q", asked)
+				}
+				if tc.answer == nil {
+					return append(slices.Clone(real), "tree 0a\n"...), nil
+				}
+				return tc.answer(asked, dropped)
+			})
+			dbWantUnread(t, rfJudge(root, base), tc.want(asked, dropped))
+		})
+	}
+	// First, and alone in reading git's true answer: without the count of the
+	// answers this one is read as if nothing were wrong, where a short answer
+	// crashes, and a crash is not a test.
+	run("an answer longer than the questions", answered{nil, func(asked []string, _ string) string {
+		return fmt.Sprintf("git answered %d of the %d lookups in the dropped commits", len(asked)+1, len(asked))
+	}})
+	for name, tc := range map[string]answered{
 		"git fails": {
 			func([]string, string) ([]byte, error) { return nil, errors.New("git said no") },
 			func([]string, string) string { return "git said no" },
@@ -106,21 +133,7 @@ func TestDroppedCommitsGitDoesNotAnswerForAreUnread(t *testing.T) {
 			},
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, root, base, dropped := rfAmended(t)
-			if v := rfJudge(root, base); len(v.removed) != 1 || len(v.unread) != 0 {
-				t.Fatalf("control: removed %q unread %q", removedOf(v), v.unread)
-			}
-			var asked []string
-			withFed(t, func(in string, _ []byte) ([]byte, error) {
-				asked = strings.Split(strings.TrimSuffix(in, "\n"), "\n")
-				if len(asked) < 2 || asked[0] != dropped+"^{tree}" || !strings.HasPrefix(asked[1], dropped+":") {
-					t.Fatalf("asked %q", asked)
-				}
-				return tc.answer(asked, dropped)
-			})
-			dbWantUnread(t, rfJudge(root, base), tc.want(asked, dropped))
-		})
+		run(name, tc)
 	}
 }
 
