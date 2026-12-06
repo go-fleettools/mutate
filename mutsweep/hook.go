@@ -406,6 +406,22 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.refused[f] = append(v.refused[f], "its record cannot be read: "+err.Error())
 		return
 	}
+	// ⛔ A record that names how its sweep read exit statuses is refused when it
+	// called a runner's status a failed test: 64-78 (sysexits) and 126 and above
+	// (shell codes, 128+signal) say the command or host failed, never a test.
+	// Version 0, written before the lists existed, is accepted: a known transition.
+	if ok && rec.Version > recordVersion {
+		v.refused[f] = append(v.refused[f], fmt.Sprintf("its record has schema version %d, newer than this mutsweep reads (%d)",
+			rec.Version, recordVersion))
+		return
+	}
+	if ok {
+		if bad := rec.suspectCaught(); len(bad) > 0 {
+			v.refused[f] = append(v.refused[f], fmt.Sprintf("its sweep called exit status %v a failed test; "+
+				"64-78 and 126+ are a runner's or a shell's statuses, not a test's: re-sweep with the default -caught-exit", bad))
+			return
+		}
+	}
 	var unswept []string
 	for _, g := range mine {
 		if !ok || !rec.covers(g.line, len(gs)) {
@@ -423,13 +439,17 @@ func judgeFile(v *verdictOf, base, f string) {
 			continue // a verdict on a refusal this push did not touch
 		}
 		switch e.Verdict {
-		case survived, hung:
+		case caughtByPanic:
+			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
+		case survived, hung, unread: // a record never holds UNREAD; one that did is refused
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
 			if e.Triage != "" {
 				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)
 			}
-		case caughtByPanic:
-			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
+		default:
+			// Default-deny: a verdict this gate does not know (a case variant, a
+			// future one) is not a pass.
+			v.refused[f] = append(v.refused[f], fmt.Sprintf("unknown verdict %q %s:%d  %s", string(e.Verdict), name, e.Line, e.Cond))
 		}
 	}
 }

@@ -33,7 +33,7 @@ mutsweep: 38 refusals, 3m0s each at most, through "go test ./..."
 [15/38] SURVIVED    blob.go:347  used <= 0  12s
 ...
 
-38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung
+38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED   blob.go:347  used <= 0
@@ -66,7 +66,7 @@ mutsweep: 5 refusals, 2m0s each at most, through "go test -count 1 ./..."
 [4/5] SURVIVED     map.go:861  !ok  13s
 [5/5] SURVIVED     map.go:1002  len(b) == 0  14s
 
-5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung
+5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung, 0 unread
 ```
 
 That is a real run, and it is the answer to a report: those five lines were
@@ -224,10 +224,91 @@ The baseline costs one run of the command, against one per guard.
 | **SURVIVED** | the suite stayed green: nothing holds it |
 | **not a mutant** | neither mutation compiled (the deletion, then `false && (C)`, see below). Before the fallback this was often **half** of everything tried — 242 of 574 — and counting it either way is wrong |
 | **HUNG** | no answer in time. The guard is load-bearing *and* nothing says so: a timeout names no cause and costs a runner its whole budget |
+| **UNREAD** | the command's exit status says nothing about the mutation (runner down or busy, signal, unknown code, see below): no verdict, the sweep is incomplete, exit 5 |
 
 `caught`, `caught by PANIC`, `SURVIVED` and `HUNG` are the ones that decide the
 exit status: it is **non-zero** when anything survived, hung, or was caught only
 by a panic, so a sweep can stand as a CI gate.
+
+#### A non-zero exit is not always a failed test: UNREAD
+
+`go test` prints a final `FAIL` status when a package test fails
+([cmd/go, Test packages](https://pkg.go.dev/cmd/go#hdr-Test_packages); the page
+gives no number, and the exit status 1 is what the tool does in practice).
+A remote runner such as `offload test` exits 71 to 77 when its host is
+unreachable, overloaded, out of slots, or spoke a bad protocol, from the
+sysexits range 64 to 78 ([sysexits(3)](https://man.freebsd.org/cgi/man.cgi?query=sysexits)).
+Reading those as "the suite went red" counted a mutant nobody ran as **caught**,
+a false green. Now the exit status of the command is classified:
+
+| status | read as |
+| --- | --- |
+| 0 | the suite passed: SURVIVED |
+| in `-caught-exit` (default `1`) | a test failed: caught |
+| in `-unread-exit` (default `64-78`; wins over `-caught-exit`) | **UNREAD**: says nothing about the mutation |
+| killed by a signal, command not started, any other status (2, 99, 137...) | **UNREAD** |
+
+Lists are comma-separated numbers and ranges (`64-78,137`); overlapping lists or a
+malformed one are refused with exit 2. `mutate` itself exits **5** for an UNREAD
+mutant. `mutsweep` then reports the sweep as **INCOMPLETE**: exit **5** (it outranks
+survived), **no record is filed** (the older one is left alone, and the `-hook`
+gate does not clear), and each unread guard is listed with the last lines of its
+output. A baseline run with such a status is reported as infrastructure, not as
+a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
+
+**Limits, stated.** The status must reach `mutate` unwrapped.
+
+- A wrapper that collapses statuses defeats the classification: `go run ./wrapper`
+  exits 1 when its child exits 75, and `go test` exits 1 when its test binary is
+  killed by SIGKILL or the OOM killer. `mutate` reads the go command's own
+  output for these two: behind `go run` it classifies the `exit status N` line
+  the go command prints for the child (no such line, and no build failure, is
+  UNREAD: a child killed by a signal prints none), and for `go test` it requires
+  positive evidence before status 1 is a failed test: a `--- FAIL` line, a
+  `panic:` line, a `fatal error:` line (stack overflow, concurrent map writes),
+  a failed-test `-json` event, or a package `FAIL<TAB>pkg<TAB>0.1s` line with no
+  `signal:` line (code that calls `log.Fatal` prints only that; a killed binary
+  prints the same line, but beside `signal: killed`). Without it the mutant is
+  UNREAD. The go command is found at any position of the command, in command
+  position only (a word of the form `NAME=value`, or a path such as `/src:/go`
+  handed to `docker run`, is not it; the word must be followed by a go
+  subcommand), so `env GOPATH=$HOME/go go test`, `nice go test` and `go -C dir
+  test` are read too, as are `go1.N`, `go1.NrcM`, `gotip`, `GO.EXE` and
+  `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
+  reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
+  Any other wrapper (a shell script that exits 1 on any error, `make`)
+  is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
+  the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
+  a wrapper that fails silently is UNREAD.
+- The evidence is TEXT a test can print: a test that prints `panic: x` at the
+  start of a line and then gets killed reads as failed. It is exact only with
+  `go test -json`, whose events carry the test's own result.
+- `panic: test timed out` (`go test -timeout`) is no evidence: a slow suite is
+  not a held guard, so it is UNREAD, even beside a panic line, even after a
+  partial line (`working...panic: test timed out`). A test that printed
+  `--- FAIL:` BEFORE the timeout did fail: that is a verdict. A binary ended by
+  a signal (`signal: killed`, `SIGQUIT: quit`) is UNREAD before any
+  `[build failed]` text is read.
+- The output kept for the reading is capped at its first and last 1 MiB each.
+  On a capped output, the package `FAIL` line alone is not evidence (the timeout
+  panic that would withdraw it may be among the dropped bytes): only a failed
+  test, a panic or a `fatal error:` that survived counts.
+- A test binary run directly exits **2** on a panic. That is UNREAD unless you
+  pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
+  126 and above (a runner's or a shell's statuses, never a test's).
+- On Windows, statuses above 255 (NTSTATUS codes) cannot be listed and are
+  UNREAD, and a killed process may exit 1.
+- `mutate`'s own statuses are read first: status 5 is UNREAD whatever the
+  command printed (the phrase "DID NOT COMPILE" in a suite's output does not turn
+  it into "not a mutant"), and a status `mutate` does not define is UNREAD.
+
+**Records.** A record now stores a schema `version` and the `caught` and `unread`
+lists its sweep used. The `-hook` gate refuses a record whose `caught` list holds
+a status in 64-78 or 126 and above, refuses a record with a newer schema than it
+reads, and refuses a verdict it does not know. Records written before this
+change have no version and are still accepted (a known transition: they may
+hold false greens from the old reading, and cannot be told apart); re-sweep a
+file to replace its record.
 
 #### When the machine fails, there is no verdict
 
@@ -270,7 +351,7 @@ silently. So a red suite is read once more:
 ```console
 [5/5] caught by PANIC kn_fast.go:102  x < knFastMaxX  [< to <=]  1s  no test failed by an assertion (read from go test -json events)
 
-5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung
+5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED         kn_fast.go:89  s <= math.MaxFloat64  [<= to <]
