@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -205,7 +204,7 @@ func TestR3FifoGoModIsRefusedNotOpened(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "x.go", "package x\n")
 	fifo := filepath.Join(dir, "go.mod")
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+	if err := mkfifo(fifo); err != nil {
 		t.Skip(err)
 	}
 	errc := make(chan error, 1)
