@@ -264,17 +264,23 @@ func TestEvalPastTheParseBudgetIsRefusedUnjoined(t *testing.T) {
 }
 
 // A statement that is only a redirection has no command: the reader answers
-// and does not crash.
+// and does not crash. When its text names gitpush it is refused, because zsh
+// hands it to $NULLCMD or $READNULLCMD, which an earlier statement may have set
+// to a shell (security review of f1187cf).
 func TestARedirectionAloneIsNoCommand(t *testing.T) {
-	for _, c := range []string{"> f", "< f", ">> f &", "<<E\ngitpush origin feature\nE"} {
+	for c, unread := range map[string]int{"> f": 0, "< f": 0, ">> f &": 0, "<<E\ngitpush origin feature\nE": 1} {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
 					t.Errorf("%q: panic %v", c, r)
 				}
 			}()
-			if p, u := scanCommand(c, "/"); len(p) != 0 || len(u) != 0 {
+			p, u := scanCommand(c, "/")
+			if len(p) != 0 || len(u) != unread {
 				t.Errorf("%q: %v %v", c, p, u)
+			}
+			if unread == 1 && len(u) == 1 && !strings.Contains(u[0], "a redirection with no command") {
+				t.Errorf("%q: refused for another reason: %v", c, u)
 			}
 		}()
 	}
