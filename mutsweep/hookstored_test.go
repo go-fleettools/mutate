@@ -138,6 +138,25 @@ func TestGitSpelledOnlyInACommandWordStillCountsAsARunOfGit(t *testing.T) {
 	}
 }
 
+// eval joins its words only when every one of them was read: a word that is
+// not an expansion and still not a literal (a glob, a brace) leaves a text the
+// reader does not hold, and that is not the text up to it.
+func TestEvalOfAWordItCannotReadIsNotEvalOfTheRest(t *testing.T) {
+	for _, cmd := range []string{
+		`eval 'echo gitpush;' *`,
+		`eval 'echo gitpush;' {a,b}`,
+		`eval -- 'echo gitpush;' *`,
+		`eval 'echo gitpush;' x{a,b}`,
+	} {
+		if _, unread := scanCommand(cmd, "/a"); len(unread) == 0 {
+			t.Errorf("%q: allowed, want it refused: eval runs words the reader did not read", cmd)
+		}
+	}
+	if got, unread := scanCommand(`eval 'echo gitpush;' ls`, "/a"); len(unread) != 0 || len(got) != 0 {
+		t.Errorf("eval of two literals: refused %q, pushes %+v, want allowed", unread, got)
+	}
+}
+
 // Past the time given to judging, the pushes left are refused as not judged.
 func TestPushesNotJudgedInTimeAreRefused(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
