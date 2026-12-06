@@ -94,6 +94,12 @@ func TestAnEmptyDirectoryIsNoWorkTree(t *testing.T) {
 	if !isWorkTree(work) {
 		t.Error("isWorkTree is false inside a repository")
 	}
+	// asked from INSIDE a repository: git would answer for the current
+	// directory, and a copy of the sources (no .git) cannot show it
+	t.Chdir(work)
+	if isWorkTree("") {
+		t.Error("isWorkTree(\"\") is true inside a repository")
+	}
 }
 
 // Nesting past the bound is refused at any depth, whatever the script names.
@@ -148,5 +154,36 @@ func TestWalkerCornersAreDecided(t *testing.T) {
 	got, whole := wordText(firstWord(t, `$'gitpushé' y`))
 	if !whole || got != "gitpushé" {
 		t.Errorf("ANSI-C multi-byte: %q whole=%v", got, whole)
+	}
+}
+
+// A QUOTED pattern as the command word is a whole word to the reader, so the
+// guard on the command word is the only one that reads it as a pattern. Most
+// of these lines are refused further down too, with another reason, which is
+// how a sweep left the guard standing: `'*' origin main` is refused by it
+// ALONE, and the reason is asserted for the others.
+func TestAQuotedPatternThatMatchesThePushProgramIsRefusedAsOne(t *testing.T) {
+	for _, cmd := range []string{
+		`'*' origin main`,
+		`'g?tpush' origin main`,
+		`"g*h" origin main`,
+		`g\?tpush origin main`,
+		`'[g]itpush' origin main`,
+		`/usr/local/bin/'gitpus?' origin main`,
+		`env 'g?tpush' origin main`,
+		`command "gitpus[h]"`,
+	} {
+		u := unreadPushes(cmd)
+		if len(u) != 1 || !strings.HasPrefix(u[0], "a glob that matches gitpush: ") {
+			t.Errorf("%s: refusals = %q, want the glob refusal alone", cmd, u)
+		}
+	}
+	// A pattern that does not match it, and a malformed one, are not refused here.
+	for _, cmd := range []string{`'?' x`, `'[' -f x ']'`, `'g?t' status`, `'*.sh' x`} {
+		for _, r := range unreadPushes(cmd) {
+			if strings.HasPrefix(r, "a glob that matches gitpush") {
+				t.Errorf("%s: refused as a glob that matches gitpush: %q", cmd, r)
+			}
+		}
 	}
 }

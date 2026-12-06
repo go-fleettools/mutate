@@ -298,8 +298,12 @@ func TestSpellsWordReadsWhatTheShellDecodes(t *testing.T) {
 		// a raw control byte is no stand-in for a quoted `*`: it reads as a blank
 		"'g\x05h'": false, "\"g\x05h\"": false, "'gitp\x01ush,x\x02'": false,
 		// the word as THIS shell reads it, a quoted brace being a character:
-		// the name is one of the two words, and no second reading finds it
+		// the name is one of the two words (a second reading finds it too, as
+		// `gitpush}`: these two cases do not hold the first reading alone)
 		`{gitpush,'}'}`: true, `{g'i'tpush,"}"}`: true,
+		// a quoted OPENING brace closes nothing: the words are gitpush and
+		// {push, and with that brace live again the group has no end
+		`{git,'{'}push`: true, `{git,"{"}push`: true,
 	} {
 		f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader("x "+src), "")
 		if err != nil {
