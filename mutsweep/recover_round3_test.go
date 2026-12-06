@@ -123,6 +123,14 @@ func TestR3BuildRefusal(t *testing.T) {
 		{"env goflags", []string{"env", "GOFLAGS=-overlay=/x.json", "go", "test", "./..."}, "-overlay"},
 		{"words", []string{"go", "test", "-overlay=/x.json", "./..."}, "-overlay"},
 		{"plain", []string{"go", "test", "./..."}, ""},
+		{"offload", []string{"offload", "test", "--host", "h", "--cores", "4", "--wait", "30m", "-v", "-count=1", "./mutsweep"}, ""},
+		{"offload =form", []string{"offload", "test", "--host=h", "--env", "A=B", "--pass", "HOME", "./..."}, ""},
+		{"offload env goflags", []string{"offload", "test", "--env", "GOFLAGS=-overlay=x", "./..."}, "GOFLAGS"},
+		{"offload env goflags =form", []string{"offload", "test", "--env=GOFLAGS=-x", "./..."}, "GOFLAGS"},
+		{"offload pass goflags", []string{"offload", "test", "--pass", "GOFLAGS", "./..."}, "GOFLAGS"},
+		{"offload overlay arg", []string{"offload", "test", "--cores", "2", "-overlay=o.json", "./..."}, "-overlay"},
+		{"offload trailing flag", []string{"offload", "test", "--cores"}, ""},
+		{"env offload", []string{"env", "A=B", "offload", "test", "./..."}, ""},
 		{"env tags", []string{"env", "CGO_ENABLED=0", "go", "test", "./..."}, ""},
 	}
 	for _, c := range cases {

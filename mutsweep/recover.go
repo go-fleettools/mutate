@@ -94,8 +94,9 @@ import (
 // testing library other than testify and gomega, a recover() in generated or
 // cgo code, and a change made after the scan (the sweep runs `go test` later; the
 // -overlay flag, which swaps files at that moment, is refused, in the command and
-// in `go env GOFLAGS`; a command that is not `[env K=V...] go test` is refused
-// because a wrapper may set flags this tool cannot read). The scan reads the directory, at most maxGoFiles files of at most
+// in `go env GOFLAGS`; a command that is not `[env K=V...] go test` or `offload test
+// ...` is refused because a wrapper may set flags this tool cannot read. For
+// offload the remote GOFLAGS is pinned empty by the agent, see offloadRefusal). The scan reads the directory, at most maxGoFiles files of at most
 // maxGoFileSize bytes each, and refuses a .go name that is not a regular file. The
 // push gate judges only the files whose guards the push changed, so a push that
 // changes only tests is not judged; and a record is keyed by the guarded file only
@@ -659,9 +660,12 @@ func buildRefusal(cmd []string, runIn string) string {
 		}
 		cmd = cmd[i:]
 	}
+	if len(cmd) >= 2 && filepath.Base(cmd[0]) == "offload" && cmd[1] == "test" {
+		return offloadRefusal(cmd[2:])
+	}
 	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
-		return "the command is not `[env K=V...] go test ...`: a wrapper, a shell or a Makefile can set build flags " +
-			"(-overlay swaps files after the scan) that this tool cannot read, so it cannot vouch for what runs"
+		return "the command is not `[env K=V...] go test ...` or `offload test ...`: a wrapper, a shell or a Makefile " +
+			"can set build flags (-overlay swaps files after the scan) that this tool cannot read, so it cannot vouch for what runs"
 	}
 	c := exec.Command(cmd[0], "env", "GOFLAGS")
 	c.Dir, c.Env = runIn, env
@@ -671,6 +675,52 @@ func buildRefusal(cmd []string, runIn string) string {
 	}
 	if overlayFlag(cmd, string(out)) {
 		return "-overlay in the command or in GOFLAGS is refused: it swaps files after the recover() scan has read them"
+	}
+	return ""
+}
+
+// offloadValueFlags are the flags of `offload test` that take a value (offload
+// test --help); -v/--verbose takes none. Every word after them is a go argument.
+var offloadValueFlags = map[string]bool{
+	"host": true, "cores": true, "wait": true, "max-load": true, "max-output-mb": true,
+	"avoid": true, "go": true, "env": true, "pass": true, "agent-binary": true,
+}
+
+// offloadRefusal judges `offload test [offload flags] <go test args>`. The remote
+// go test runs with GOENV=off and GOFLAGS= (go-fleettools/offload
+// internal/agent/agent.go:522-524), and offload refuses to forward GOFLAGS
+// (internal/wire/env.go:17), so the only way to reach -overlay is a go test word.
+// A forwarded GOFLAGS is refused here too, whatever offload would say. The remote
+// host's files are not the ones scanned: that limit is the one of any remote runner.
+func offloadRefusal(words []string) string {
+	i := 0
+	for i < len(words) {
+		w := strings.TrimLeft(words[i], "-")
+		name, val, hasVal := strings.Cut(w, "=")
+		if !strings.HasPrefix(words[i], "-") {
+			break
+		}
+		if name == "v" || name == "verbose" {
+			i++
+			continue
+		}
+		if !offloadValueFlags[name] {
+			break
+		}
+		i++
+		if !hasVal {
+			if i >= len(words) {
+				break
+			}
+			val = words[i]
+			i++
+		}
+		if (name == "env" && strings.HasPrefix(val, "GOFLAGS=")) || (name == "pass" && val == "GOFLAGS") {
+			return "forwarding GOFLAGS through offload is refused: it can carry -overlay, which swaps files after the recover() scan"
+		}
+	}
+	if overlayFlag(words[i:], "") {
+		return "-overlay in the go test words is refused: it swaps files after the recover() scan has read them"
 	}
 	return ""
 }
