@@ -269,9 +269,14 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   a failed-test `-json` event, or a package `FAIL<TAB>pkg<TAB>0.1s` line with no
   `signal:` line (code that calls `log.Fatal` prints only that; a killed binary
   prints the same line, but beside `signal: killed`). Without it the mutant is
-  UNREAD. The go command is found at any position of the command, so `env go
-  test`, `nice go test` and `go -C dir test` are read too, as are `go1.N` and
-  `gotest`. Any other wrapper (a shell script that exits 1 on any error, `make`)
+  UNREAD. The go command is found at any position of the command, in command
+  position only (a word of the form `NAME=value`, or a path such as `/src:/go`
+  handed to `docker run`, is not it; the word must be followed by a go
+  subcommand), so `env GOPATH=$HOME/go go test`, `nice go test` and `go -C dir
+  test` are read too, as are `go1.N`, `go1.NrcM`, `gotip`, `GO.EXE` and
+  `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
+  reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
+  Any other wrapper (a shell script that exits 1 on any error, `make`)
   is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
   the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
   a wrapper that fails silently is UNREAD.
@@ -279,8 +284,15 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   start of a line and then gets killed reads as failed. It is exact only with
   `go test -json`, whose events carry the test's own result.
 - `panic: test timed out` (`go test -timeout`) is no evidence: a slow suite is
-  not a held guard, so it is UNREAD, even beside a panic line.
+  not a held guard, so it is UNREAD, even beside a panic line, even after a
+  partial line (`working...panic: test timed out`). A test that printed
+  `--- FAIL:` BEFORE the timeout did fail: that is a verdict. A binary ended by
+  a signal (`signal: killed`, `SIGQUIT: quit`) is UNREAD before any
+  `[build failed]` text is read.
 - The output kept for the reading is capped at its first and last 1 MiB each.
+  On a capped output, the package `FAIL` line alone is not evidence (the timeout
+  panic that would withdraw it may be among the dropped bytes): only a failed
+  test, a panic or a `fatal error:` that survived counts.
 - A test binary run directly exits **2** on a panic. That is UNREAD unless you
   pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
   126 and above (a runner's or a shell's statuses, never a test's).

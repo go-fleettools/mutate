@@ -192,3 +192,72 @@ func TestAPassingCommandThatPrintsBuildFailedSurvives(t *testing.T) {
 		t.Errorf("exit %d, want 1 (survived): %q", code, errb)
 	}
 }
+
+// ⛔ R1: `env GOPATH=$HOME/go go test` -- the assignment's base name is "go" -- must
+// still demand evidence of a killed test binary.
+func TestAnAssignmentEndingInGoDoesNotHideTheGoCommand(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGKILL")
+	}
+	src := "package x\n\nimport (\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif F(-1) != true {\n\t\tsyscall.Kill(os.Getpid(), syscall.SIGKILL)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestF(t *testing.T) {}\n"
+	for _, cmd := range [][]string{
+		{"env", "GOPATH=/home/u/go", "go", "test", "./..."},
+		{"env", "GOROOT=/usr/local/go1.27", "go", "test", "./..."},
+	} {
+		dir, file := goModule(t, src)
+		code, errb := mutateGo(t, dir, file, cmd...)
+		if code != 5 {
+			t.Errorf("%v with a killed test binary: exit %d, want 5: %q", cmd, code, errb)
+		}
+	}
+}
+
+// ⛔ Status 1 from `go test` with nothing to show for it -- no failed test, no panic,
+// no package FAIL line, no signal, no build failure -- is UNREAD. The fake command is
+// this test binary copied under the name `go`, so the evidence rule reads it as go test.
+func TestGoTestStatusOneWithEmptyOutputIsUnread(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "go"
+	if runtime.GOOS == "windows" {
+		name = "go.exe"
+	}
+	fake := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(fake, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := write(t, dir, "x.go", "package x\n\nconst A = 1\n")
+	t.Setenv("MUTATE_EXIT", "1")
+	t.Setenv("MUTATE_SAY", "something odd happened")
+	code, _, errb := runMutate(t, "-file", p, "-from", "A = 1", "-to", "A = 2", "--", fake, "-test.run", "TestHelperExits", "test")
+	if code != 5 || !strings.Contains(errb, "no failed test") {
+		t.Errorf("exit %d, want 5 (UNREAD): %q", code, errb)
+	}
+}
+
+// ⛔ R5: a killed binary whose suite printed `[build failed]` is UNREAD, not a
+// mutation that "DID NOT COMPILE".
+func TestAKilledBinaryPrintingBuildFailedIsUnread(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGKILL")
+	}
+	src := "package x\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif F(-1) != true {\n\t\tfmt.Println(\"FAIL\\tx [build failed]\")\n\t\tsyscall.Kill(os.Getpid(), syscall.SIGKILL)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestF(t *testing.T) {}\n"
+	dir, file := goModule(t, src)
+	code, errb := mutateGo(t, dir, file, "go", "test", "./...")
+	if code != 5 || strings.Contains(errb, "DID NOT COMPILE") {
+		t.Errorf("exit %d, want 5 (UNREAD): %q", code, errb)
+	}
+}

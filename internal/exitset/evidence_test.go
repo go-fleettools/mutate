@@ -28,6 +28,25 @@ func TestSub(t *testing.T) {
 		{[]string{"/bin/time", "go", "run", "."}, "run"},
 		{[]string{"gotest", "TestX", "./..."}, "test"},
 		{[]string{"go", "-C"}, ""},
+		// ⛔ R1: an assignment whose value ends in /go is not the go command.
+		{[]string{"env", "GOPATH=/home/u/go", "go", "test", "./..."}, "test"},
+		{[]string{"env", "GOROOT=/usr/local/go", "go", "run", "."}, "run"},
+		{[]string{"env", "GOBIN=/x/go1.27", "go", "test"}, "test"},
+		{[]string{"GOPATH=/home/u/go", "go", "test"}, "test"},
+		{[]string{"env", "GOPATH=/home/u/go", "gotest", "./..."}, "test"},
+		// A path argument ending in /go in front of the real command.
+		{[]string{"wrap", "/home/u/go", "go", "test"}, "test"},
+		{[]string{"env", "GOPATH=/home/u/go"}, ""},
+		// ⛔ L1: a word is the go command only in command position, followed by a
+		// go subcommand; `/go` inside a wrapper's argument is a path.
+		{[]string{"docker", "run", "-v", "/src:/go", "golang:1.27", "go", "test", "./..."}, "test"},
+		{[]string{"docker", "run", "-w", "/go", "golang", "go", "test"}, "test"},
+		{[]string{"docker", "run", "-w", "/go", "golang"}, ""},
+		{[]string{"go1.28rc1", "test"}, "test"},
+		{[]string{"go1.28beta2", "test"}, "test"},
+		{[]string{"gotip", "test"}, "test"},
+		{[]string{"GO.EXE", "test"}, "test"},
+		{[]string{"GO", "run", "."}, "run"},
 	} {
 		if got := Sub(tt.cmd); got != tt.want {
 			t.Errorf("%v: %q, want %q", tt.cmd, got, tt.want)
@@ -56,8 +75,22 @@ func TestShowsFailure(t *testing.T) {
 		{"json killed binary", `{"Action":"output","Package":"x","Output":"signal: killed\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t0.2s\n"}` + "\n", false},
 		// ⛔ A timeout is a slow suite, not a failed test, even beside a panic line.
 		{"timeout", "panic: test timed out after 2s\n\trunning tests:\n\t\tTestF (2s)\nFAIL\tx\t2.1s\n", false},
-		{"timeout with a failed test", "--- FAIL: TestG (0.00s)\npanic: test timed out after 2s\n", false},
+		// ⛔ L2: a test that failed BEFORE the timeout is a verdict.
+		{"timeout after a failed test", "--- FAIL: TestG (0.00s)\npanic: test timed out after 2s\n", true},
+		{"json timeout after a failed test", `{"Action":"output","Package":"x","Output":"--- FAIL: TestG (0.00s)\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"panic: test timed out after 2s\n"}` + "\n", true},
+		{"json timeout, test2json fail event only", `{"Action":"output","Package":"x","Output":"panic: test timed out after 2s\n"}` + "\n" + `{"Action":"fail","Package":"x","Test":"TestSlow","Elapsed":2}` + "\n", false},
 		{"json timeout", `{"Action":"output","Package":"x","Output":"panic: test timed out after 2s\n"}` + "\n", false},
+		// ⛔ R2: a partial line before the panic puts it mid-line, in text and in -json.
+		{"timeout after a partial line", "working...panic: test timed out after 2s\nFAIL\tx\t2.0s\n", false},
+		{"json timeout after a partial line", `{"Action":"output","Package":"x","Output":"working...panic: test timed out after 2s\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t2.0s\n"}` + "\n", false},
+		{"killed after a partial line", "working...signal: killed\nFAIL\tx\t0.2s\n", false},
+		// ⛔ R4: go test's own SIGQUIT of a binary that outlives -timeout.
+		{"SIGQUIT", "SIGQUIT: quit\nPC=0x1 m=0\n\nexit status 2\nFAIL\tx\t1.0s\n", false},
+		{"test killed", "*** Test killed with quit: ran too long (1s).\nFAIL\tx\t1.0s\n", false},
+		{"json SIGQUIT", `{"Action":"output","Package":"x","Output":"SIGQUIT: quit\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t1.0s\n"}` + "\n", false},
+		// ⛔ R3: on a truncated stream only positive evidence counts.
+		{"dropped, package FAIL only", "head\n[... 1048577 bytes of output dropped ...]\ngoroutine 5 [chan receive]:\nFAIL\tx\t5.0s\n", false},
+		{"dropped, failed test kept", "head\n[... 99 bytes of output dropped ...]\n--- FAIL: TestF (0.00s)\nFAIL\tx\t5.0s\n", true},
 		{"json package fail", `{"Action":"fail","Package":"x","Elapsed":0}` + "\n", false},
 		{"word in a log", "    x_test.go:3: the panic: word and --- FAIL: mid-line\n", false},
 		{"empty", "", false},
@@ -103,7 +136,9 @@ func TestCappedKeepsHeadAndTail(t *testing.T) {
 		}
 	}
 	got := string(c.Bytes())
-	want := "abcd\n[... 6 bytes of output dropped ...]\nklmn"
+	// ⛔ N1: nothing after the marker's bracket but a space, so the tail never
+	// starts at column 0.
+	want := "abcd\n[... 6 bytes of output dropped ...] klmn"
 	if got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -111,5 +146,30 @@ func TestCappedKeepsHeadAndTail(t *testing.T) {
 	small.Write([]byte("abc"))
 	if got := string(small.Bytes()); got != "abc" {
 		t.Errorf("under the cap: %q, want abc", got)
+	}
+}
+
+// ⛔ R3: the timeout panic line sits before a goroutine dump larger than the tail;
+// the capped stream keeps only `FAIL pkg 5.0s`, which must not read as a failure.
+func TestACappedTimeoutDumpIsNoEvidence(t *testing.T) {
+	c := &Capped{Head: 9, Tail: 64}
+	c.Write([]byte("progress\n"))
+	c.Write([]byte("panic: test timed out after 5s\n"))
+	for range 50 {
+		c.Write([]byte("goroutine 7 [chan receive]:\n"))
+	}
+	c.Write([]byte("FAIL\tx\t5.0s\n"))
+	out := c.Bytes()
+	if timedOut.Match(out) {
+		t.Fatalf("the fixture kept the timeout line, it does not test the cap: %q", out)
+	}
+	if ShowsFailure(out) {
+		t.Errorf("a truncated timeout dump read as a failed test: %q", out)
+	}
+	if !EndedBySignal([]byte("signal: killed\n")) || !EndedBySignal([]byte("x panic: test timed out after 1s\n")) {
+		t.Error("EndedBySignal missed a kill or a timeout")
+	}
+	if EndedBySignal([]byte("--- FAIL: TestF\nsignal: killed\n")) || EndedBySignal([]byte("ok\n")) {
+		t.Error("EndedBySignal fired on a failed test or on nothing")
 	}
 }

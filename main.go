@@ -149,6 +149,12 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	// at all — and in a grep for FAIL the two look the same. Told apart
 	// here, because a compile error means the mutation was the wrong
 	// shape and has to be rewritten, not that the suite is sound.
+	// ⛔ Not when the binary was killed or timed out: a suite that printed
+	// `[build failed]` or an unindented `x.go:3:7: undefined: x` then died of
+	// SIGKILL would read as a mutation to rewrite, and says nothing instead.
+	if runErr != nil && exitset.Sub(cmd) == "test" && exitset.EndedBySignal(out) {
+		return unreadAnswer("was ended by a signal or a -timeout expiry (its output says so, and shows no failed test)")
+	}
 	if runErr != nil && looksLikeBuildFailure(string(out)) {
 		fmt.Fprintf(stderr, "mutate: %s DID NOT COMPILE — rewrite the mutation, this proves nothing\n", m.label())
 		fmt.Fprint(stderr, indent(string(out)))

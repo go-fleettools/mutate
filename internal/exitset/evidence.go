@@ -28,29 +28,62 @@ import (
 // command; `gotest` is `go test` under another name.
 func Sub(cmd []string) string {
 	for i, a := range cmd {
-		base := strings.TrimSuffix(filepath.Base(a), ".exe")
-		if base == "gotest" {
+		// ⛔ `GOPATH=$HOME/go` is an assignment, not the go command: its base name
+		// is "go" and it hid the real one behind it.
+		if assignment.MatchString(a) {
+			continue
+		}
+		kind := isGoCommand(a)
+		if kind == 2 {
 			return "test"
 		}
-		if base != "go" && !goVersioned.MatchString(base) {
+		if kind == 0 {
 			continue
 		}
 		for j := i + 1; j < len(cmd); j++ {
 			switch s := cmd[j]; {
 			case s == "-C":
 				j++ // its directory
-			case strings.HasPrefix(s, "-C="), strings.HasPrefix(s, "-"):
+			case strings.HasPrefix(s, "-"):
 				// another leading flag
-			default:
+			case goSubcommands[s]:
 				return s
 			}
+			// ⛔ Any other word is not a go subcommand: `/go` was a path given to a
+			// wrapper (`docker run -v /src:/go golang:1.27 go test`), and the real go
+			// command is further on. The scan goes on, and the outer loop reaches it.
 		}
-		return ""
 	}
 	return ""
 }
 
-var goVersioned = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?$`)
+// goSubcommands are the commands of `go help`, the words that can follow a go
+// command and its flags.
+var goSubcommands = map[string]bool{
+	"bug": true, "build": true, "clean": true, "doc": true, "env": true, "fix": true,
+	"fmt": true, "generate": true, "get": true, "install": true, "list": true,
+	"mod": true, "work": true, "run": true, "telemetry": true, "test": true,
+	"tool": true, "version": true, "vet": true,
+}
+
+var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// isGoCommand is 1 for go and a versioned go, 2 for gotest, 0 for anything else.
+func isGoCommand(w string) int {
+	// Case-insensitive, whatever the platform: GO.EXE on Windows, and a false match
+	// only asks for evidence.
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(w)), ".exe")
+	switch {
+	case base == "gotest":
+		return 2
+	case base == "go", base == "gotip", goVersioned.MatchString(base):
+		return 1
+	}
+	return 0
+}
+
+// go1.27, go1.27.4, go1.28rc1, go1.28beta2.
+var goVersioned = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$`)
 
 // Capped is a writer that keeps the first Head and the last Tail bytes written to
 // it and counts the rest, so a suite that floods its output cannot take the
@@ -81,7 +114,10 @@ func (c *Capped) Write(p []byte) (int, error) {
 func (c *Capped) Bytes() []byte {
 	out := append([]byte(nil), c.head...)
 	if c.skipped > 0 {
-		out = append(out, "\n[... "+strconv.Itoa(c.skipped)+" bytes of output dropped ...]\n"...)
+		out = append(out, "\n[... "+strconv.Itoa(c.skipped)+" bytes of output dropped ...] "...)
+		// ⛔ No newline after the marker: the tail starts mid-line, a fragment of
+		// a line cut in the middle, and at column 0 it could read as `panic: ` or
+		// `--- FAIL: `.
 	}
 	return append(out, c.tail...)
 }
@@ -90,6 +126,8 @@ var (
 	// A failed test: `--- FAIL:` of a test or subtest, or its -json event. A
 	// package-level `FAIL` line is NOT evidence: a killed test binary prints it.
 	failedTest = regexp.MustCompile(`(?m)^\s*--- FAIL: |"Action":"fail","Package":"[^"]*","Test":`)
+	// The printed `--- FAIL:` line, in text or in a -json output event.
+	failedOutput = regexp.MustCompile(`(?m)^\s*--- FAIL: |"Output":"\s*--- FAIL: `)
 	// A panic, at column 0 as the runtime prints it, or inside a -json event.
 	panicLine = regexp.MustCompile(`(?m)^panic: |"Output":"panic: `)
 	// A runtime crash that is not a panic: `fatal error: stack overflow` (a deleted
@@ -100,8 +138,18 @@ var (
 	// not, so a package that never ran a test is not matched.
 	pkgFail = regexp.MustCompile(`(?m)(?:^|"Output":")FAIL(?:\t|\\t)\S+(?:\t|\\t)[0-9.]+s`)
 	// The line go prints when the test binary was ended by a signal (SIGKILL).
-	signalLine = regexp.MustCompile(`(?m)^signal: |"Output":"signal: `)
-	timedOut   = regexp.MustCompile(`(?m)^panic: test timed out|"Output":"panic: test timed out`)
+	//
+	// ⛔ Unanchored: a test that printed a partial line first (`fmt.Print("...")`)
+	// puts the text after it on the same line. Matching more only withdraws
+	// evidence, so a false match fails closed. SIGQUIT is go test's own kill of a
+	// binary that outlives its -timeout, and a CI cancel; it prints `SIGQUIT: quit`
+	// and goes on to `FAIL pkg`, with no `signal:` line.
+	signalLine = regexp.MustCompile(`signal: [a-z]|SIGQUIT: |\*\*\* Test killed`)
+	// ⛔ Unanchored, for the same reason, in text and in -json.
+	timedOut = regexp.MustCompile(`panic: test timed out after `)
+	// The marker Capped.Bytes leaves where it dropped output. A forged one only
+	// withdraws evidence.
+	droppedMarker = regexp.MustCompile(`(?m)^\[\.\.\. [0-9]+ bytes of output dropped \.\.\.\]`)
 	// go run's report of its child.
 	childStatus = regexp.MustCompile(`(?m)^exit status (\d+)\s*$`)
 )
@@ -114,13 +162,32 @@ var (
 func ShowsFailure(out []byte) bool {
 	// ⛔ `go test -timeout` expiring is a slow suite, not a held guard: it prints a
 	// panic, and a slow machine would read as a mutant killed. It is no evidence.
+	//
+	// ⛔ But a test that FAILED before the timeout is a verdict: the mutant broke an
+	// assertion and hung another test, and reading it UNREAD would repeat on every run
+	// (no record is ever filed). The text `--- FAIL:` is the proof, not a -json fail
+	// event, which test2json also emits for a test that was running when the binary died.
+	if failedOutput.Match(out) {
+		return true
+	}
 	if timedOut.Match(out) {
 		return false
 	}
 	if failedTest.Match(out) || panicLine.Match(out) || fatalLine.Match(out) {
 		return true
 	}
-	return pkgFail.Match(out) && !signalLine.Match(out)
+	// ⛔ This rule rests on lines being ABSENT (`signal:`, the timeout panic), and
+	// a capped stream dropped its middle: the `panic: test timed out` line sits
+	// before a goroutine dump that can exceed the tail. On a truncated stream only
+	// positive evidence counts.
+	return pkgFail.Match(out) && !signalLine.Match(out) && !droppedMarker.Match(out)
+}
+
+// EndedBySignal says whether the output shows the test binary was ended by a
+// signal or a -timeout expiry rather than failing on its own: such a run says
+// nothing about the code, whatever else (a `[build failed]` line) it printed.
+func EndedBySignal(out []byte) bool {
+	return (signalLine.Match(out) || timedOut.Match(out)) && !failedTest.Match(out)
 }
 
 // ChildStatus reads the status `go run` reports for its child, the last `exit
