@@ -61,8 +61,8 @@ func TestReadProfileChecksTheOpenedFile(t *testing.T) {
 		t.Errorf("another file was read in its place: %v", err)
 	}
 	openProfile = func(string) (*os.File, error) { return os.Open(p + "-missing") }
-	if _, err := readProfile(p); err == nil {
-		t.Error("an open failure must be an error")
+	if _, err := readProfile(p); err == nil || !os.IsNotExist(err) {
+		t.Errorf("an open failure must be the open's own error: %v", err)
 	}
 	openProfile = func(string) (*os.File, error) {
 		f, err := os.Open(p)

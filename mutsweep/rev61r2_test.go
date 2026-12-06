@@ -28,8 +28,17 @@ func TestReadProfileRefusesWhatIsTooLong(t *testing.T) {
 	if b, err := readProfile(p); err == nil || !strings.Contains(err.Error(), "longer than 10") {
 		t.Errorf("a profile over the bound was read: %d bytes, %v", len(b), err)
 	}
-	if _, err := readProfile(p + "-missing"); err == nil {
-		t.Error("a missing profile must be an error")
+	missing := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a missing profile panics: %v", r)
+			}
+		}()
+		_, err = readProfile(p + "-missing")
+		return err
+	}
+	if err := missing(); err == nil || !os.IsNotExist(err) {
+		t.Errorf("a missing profile must be the Lstat's own error: %v", err)
 	}
 }
 
