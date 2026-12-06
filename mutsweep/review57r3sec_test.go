@@ -82,10 +82,23 @@ func TestR3TheBranchNameThatCannotBeReadIsUnread(t *testing.T) {
 	gitIn(t, work, "checkout", "-q", "main")
 	gitIn(t, work, "checkout", "-q", "feature")
 	ciWant(t, rfJudge(root, base), "n.go:One  if with == nil")
-	cuRefuse(t, func(a []string) bool { return a[0] == "symbolic-ref" })
+	// Round 4: the name is asked by `rev-parse --symbolic-full-name` since round 3,
+	// and refusing `symbolic-ref` alone refused nothing. Both spellings are refused,
+	// and a name that cannot be read is UNREAD, not one refusal that happens to hold.
+	cuRefuse(t, func(a []string) bool {
+		if a[0] == "symbolic-ref" {
+			return true
+		}
+		for _, arg := range a {
+			if a[0] == "rev-parse" && arg == "--symbolic-full-name" {
+				return true
+			}
+		}
+		return false
+	})
 	v := rfJudge(root, base)
-	if len(v.removed) != 1 && len(v.unread) == 0 {
-		t.Errorf("neither refused nor unread: removed %q unread %q", removedOf(v), v.unread)
+	if len(v.unread) == 0 {
+		t.Errorf("not unread: removed %q unread %q", removedOf(v), v.unread)
 	}
 }
 
