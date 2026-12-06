@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-fleettools/mutate/internal/atomicwrite"
@@ -542,6 +543,30 @@ func lastLine(s string) string {
 	return lines[len(lines)-1]
 }
 
+// visible replaces every control character (C0, DEL, C1) with its escape.
+//
+// ⛔ Test output reaches the terminal, the record and the push hook's stderr; an
+// ESC or CR inside it erases and redraws a line ("\x1b[2K\r"), so what a test
+// prints cannot be allowed to forge a verdict line. Done in trim, the root every
+// printed field goes through, not at one call site.
+func visible(s string) string {
+	if !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case !unicode.IsControl(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		default:
+			fmt.Fprintf(&b, "\\u%04x", r)
+		}
+	}
+	return b.String()
+}
+
 // trim bounds a field to n characters -- RUNES, not bytes.
 //
 // ⛔ Cutting at a byte offset splits a multi-byte character in half, and this
@@ -552,6 +577,7 @@ func trim(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
+	s = visible(s)
 	if utf8.RuneCountInString(s) <= n {
 		return s
 	}

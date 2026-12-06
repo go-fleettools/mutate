@@ -51,6 +51,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -266,7 +267,7 @@ func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 	for i := 0; i < triageRuns; i++ {
 		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1")
 		if err != nil {
-			return cost{}, fmt.Errorf("%s failed alone: %s", run, trim(failureText(out), 80))
+			return cost{}, fmt.Errorf("%s failed alone: %s", run, failureText(out))
 		}
 		c, ok := readMarker(out)
 		if !ok {
@@ -288,8 +289,12 @@ func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 // LAST line of a failing run is always the marker: reporting it said "failed
 // alone: MUTSWEEP-ALLOCS 2547 262472" for a test that failed for a real reason
 // (here, one that reads os.Args and rejects -test.run) two lines above. The
-// marker is ours, never the reason: name the first "--- FAIL" line and the line
-// under it, else the last line that is not the marker.
+// marker is ours, never the reason: name the first "--- FAIL" header and the
+// first line under it that is neither another header (a subtest prints its own
+// after its parent's) nor the closing "FAIL". A header with no reason under it
+// takes the line printed just before it (a test that prints, then fails). Else
+// the last line that is not the marker. The header and the reason each keep
+// their own share of the width, so a long test name cannot crowd the reason out.
 func failureText(out string) string {
 	var lines []string
 	for _, l := range strings.Split(out, "\n") {
@@ -297,25 +302,38 @@ func failureText(out string) string {
 			lines = append(lines, l)
 		}
 	}
-	for i, l := range lines {
-		if strings.HasPrefix(l, "--- FAIL") {
-			if i+1 < len(lines) {
-				return l + " " + lines[i+1]
-			}
-			return l
+	first := slices.IndexFunc(lines, isFailHeader)
+	if first < 0 {
+		if len(lines) == 0 {
+			return "no output"
+		}
+		return trim(lines[len(lines)-1], 80)
+	}
+	head := trim(lines[first], 40)
+	for _, l := range lines[first+1:] {
+		if !isFailHeader(l) && l != "FAIL" {
+			return head + " " + trim(l, 80)
 		}
 	}
-	if len(lines) == 0 {
-		return "no output"
+	if first > 0 {
+		return head + " " + trim(lines[first-1], 80)
 	}
-	return lines[len(lines)-1]
+	return head
 }
 
+// isFailHeader is a "--- FAIL: Name (time)" line of a test run.
+func isFailHeader(l string) bool { return strings.HasPrefix(l, "--- FAIL") }
+
 // readMarker finds the injected TestMain's line in a run's output.
+//
+// ⛔ The LAST marker, never the first: the injected TestMain prints its line
+// after every test, so a test that prints "MUTSWEEP-ALLOCS 0 0" itself must not
+// be the one believed.
 func readMarker(out string) (cost, bool) {
-	for _, l := range strings.Split(out, "\n") {
+	lines := strings.Split(out, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
 		var c cost
-		if n, _ := fmt.Sscanf(l, allocMarker+" %d %d", &c.mallocs, &c.bytes); n == 2 {
+		if n, _ := fmt.Sscanf(lines[i], allocMarker+" %d %d", &c.mallocs, &c.bytes); n == 2 {
 			return c, true
 		}
 	}
