@@ -54,6 +54,17 @@
 // `go test -json` command is read from its events; any other from its text, and
 // the report says which.
 //
+// # A TEST THAT CALLS recover() IS REFUSED
+//
+// A test that recovers a panic and reports it with t.Errorf turns a PANIC kill
+// into an assertion kill, so "caught" would be printed for a mutant that died by
+// luck. When a *_test.go beside a swept file (either test package) calls the
+// builtin recover(), the sweep exits 2 before running anything, naming every
+// file:line, and files no record, so the push gate refuses the push as unswept.
+// A test that deliberately asserts a production panic waives its own line with
+// `// mutsweep:recover-ok <reason>` on the line of the call; a waiver on a line
+// with no recover() is refused too. There is no switch. See recover.go.
+//
 // # BOUNDARY MUTATIONS
 //
 //	mutsweep -mutate boundary -- go test ./...
@@ -207,6 +218,10 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			}
 		}
 		return code
+	}
+	if err := refuseRecover(guards); err != nil {
+		fmt.Fprintln(stderr, "mutsweep:", err)
+		return 2
 	}
 	return sweep(cfg, guards, cmd, stdout, stderr)
 }

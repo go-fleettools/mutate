@@ -349,6 +349,36 @@ hand:
   `FuzzReadersKeepAVerdictAboutATest`; measured in `panic_test.go`, where the
   whole suite was green on the old code for both inputs.
 
+#### A test that calls `recover()` is refused
+
+`recover()` in the swept package's tests turns the panic of a deleted guard back
+into an ordinary failure: the test reports it with `t.Errorf`, the run prints
+`--- FAIL`, and the mutant reads as **caught by assertion** when the guard is in
+truth held only by the panic. Measured on `weft-ha-postgresql` v0.7.0, which had
+`recover()` in four test helpers: 12 of 12 mutants "caught"; with the `recover()`
+removed (v0.7.1) the same 12 were `PANIC`. mutsweep cannot tell, from the output
+of a run, a failure the test meant from one it caught on the way down, so it does
+not print a verdict it cannot vouch for: it **refuses the sweep**.
+
+- It reads, with `go/ast`, every `*_test.go` of the swept files' directory
+  (internal and external `_test` packages alike) and looks for a call to the
+  builtin. A local, a parameter or a package-level `recover` of the same package
+  shadows it and is not a call; a method `x.recover()` is not one either. A test
+  file the build leaves out (`//go:build ignore`) is still read, because a build
+  tag that is on in CI makes it live.
+- Refusal is exit 2, `file:line` for every call on stderr, **no** baseline, no
+  mutant run, no verdict, no record filed. It applies to `-hook` too: the push
+  gate finds no record for those bytes and refuses the push as never swept.
+- The waiver is a comment **on the same line as the call**:
+  `// mutsweep:recover-ok <reason>`. The reason is required (a bare
+  `mutsweep:recover-ok` waives nothing), `/* */` is not read, and a waiver on a
+  line with no builtin `recover()` is itself refused, so a waiver cannot outlive
+  the call it excused. There is no environment variable and no flag that skips
+  the check.
+- Only the directory of the swept files is read. A `recover()` in another
+  package's tests, or one added to the tests after a sweep, is not seen: a record
+  is keyed by the guarded file's bytes alone (see `-hook`).
+
 #### Known false alarms (safe direction)
 
 Each of these reads `caught by PANIC` when a real assertion exists. They are kept,
