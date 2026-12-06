@@ -64,6 +64,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,6 +73,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // skipEnv is the waiver's variable, as a command prefix.
@@ -89,6 +91,11 @@ type hookPayload struct {
 type push struct {
 	dir  string
 	skip bool
+	// viaC: dir was moved by gitpush's own -C/--dir, which must name a work tree.
+	viaC bool
+	// gitEnv is the GIT_*, HOME= and XDG_CONFIG_HOME= the line sets for the push
+	// (prefix, env, export, declare -x): git reads them, the gate does not.
+	gitEnv string
 	// moved names a git command earlier in the same line that moves HEAD
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
@@ -120,53 +127,6 @@ func headMover(f []string) string {
 		}
 	}
 	return ""
-}
-
-// pushesIn finds the gitpush invocations in a Bash command line.
-//
-// The command is split on && || ; | and newlines, and a `cd` earlier in the
-// chain moves where later segments run, because `cd <clone> && gitpush ...` is
-// how nearly every push on this machine is written. Leading VAR=value words are
-// skipped, and MUTSWEEP_SKIP=1 among them is the waiver.
-//
-// ⚠ This is a reading of the text, not a shell: a push hidden inside a quoted
-// string or an `eval` is not seen, and is therefore ALLOWED. That is the
-// direction this hook fails in whenever it cannot read.
-func pushesIn(command, cwd string) []push {
-	dir := cwd
-	moved := ""
-	var out []push
-	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
-		skip := false
-		for len(f) > 0 && isAssignment(f[0]) {
-			if f[0] == skipEnv+"=1" {
-				skip = true
-			}
-			f = f[1:]
-		}
-		if len(f) == 0 {
-			continue
-		}
-		switch {
-		case f[0] == "cd" && len(f) > 1:
-			dir = resolveDir(dir, f[1])
-		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
-		default:
-			if m := headMover(f); m != "" && moved == "" {
-				moved = "git " + m
-			}
-		}
-	}
-	return out
-}
-
-// splitSegments cuts a command at its control operators. The two-character
-// operators go first, so `||` is not read as two pipes.
-func splitSegments(command string) []string {
-	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
-	return strings.Split(r.Replace(command), "\x00")
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -278,8 +238,11 @@ func baseOf(dir string) (root, base string, err error) {
 			return root, strings.TrimSpace(string(out)), nil
 		}
 	}
-	return root, "", fmt.Errorf("no origin/HEAD, origin/main or origin/master in %s to compare HEAD with", root)
+	return root, "", fmt.Errorf("%w in %s to compare HEAD with", errNoBase, root)
 }
+
+// errNoBase is the repository having nothing to compare HEAD with.
+var errNoBase = errors.New("no origin/HEAD, origin/main or origin/master")
 
 // judgeRemovals is the removal check alone, for a push that comes after a commit
 // of the same command: the commit it sends does not exist yet, so the HEAD side is
@@ -619,6 +582,13 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 	fmt.Fprintln(stderr, "mutsweep/records/branches) and sweep the branch again. There is no variable that skips this.")
 }
 
+// maxPushes bounds the pushes one command may hold, and judgeTime the time
+// spent judging them: with the 4 s of the scan, far under the 30 s the hook is
+// given. judgeTime is a variable for the test of the refusal.
+const maxPushes = 8
+
+var judgeTime = 12 * time.Second
+
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
@@ -632,7 +602,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	// No push in the command: the loop below has nothing to judge, and the
 	// answer is the plain 0 at the end.
-	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
+	pushes, unreadable := scanCommand(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
 	var broken, unread, failed []string
@@ -661,7 +631,28 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
-	for _, ps := range pushes {
+	// ⛔ BOUNDED: each push is judged by its own runs of git, and a hook that has
+	// not answered inside its 30 s has refused nothing (3000 pushes gave no
+	// answer in 35 s, security review of f1187cf). Past either bound the command
+	// is refused, never allowed: the pushes not judged are not known to be swept.
+	if len(pushes) > maxPushes {
+		unreadable = append(unreadable, fmt.Sprintf("%d pushes in one command: the gate judges at most %d, split the command", len(pushes), maxPushes))
+		pushes = nil
+	}
+	deadline := time.Now().Add(judgeTime)
+	for i, ps := range pushes {
+		if time.Now().After(deadline) {
+			unreadable = append(unreadable, fmt.Sprintf("%d of %d pushes not judged inside %v: push them one command at a time", len(pushes)-i, len(pushes), judgeTime))
+			break
+		}
+		if ps.gitEnv != "" {
+			unreadable = append(unreadable, "gitpush with "+ps.gitEnv+": git reads these, the gate does not")
+			continue
+		}
+		if ps.viaC && !isWorkTree(ps.dir) {
+			unreadable = append(unreadable, "gitpush -C "+ps.dir+": not a git work tree")
+			continue
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir); err != nil {
 				unjudgeable(ps, err)
@@ -719,7 +710,12 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+	// ⛔ FAIL CLOSED (hookwrap.go): a push the hook cannot read is refused,
+	// whatever the waiver says: the waiver names a push it found.
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 || len(unreadable) > 0 {
+		if len(unreadable) > 0 {
+			refuseUnreadPush(stderr, unreadable)
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 		}

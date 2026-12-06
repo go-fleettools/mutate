@@ -742,12 +742,31 @@ correct code. A gate that must always be waived teaches waiving.
   a guard does not invalidate the record — keying on every `_test.go` would
   invalidate every record on every test edit, and a gate re-sweeping for a typo
   in an unrelated test gets waived by habit;
-* it reads the command's text, not a shell: a push inside a quoted string or an
-  `eval` is not seen.
+* it reads ONE command line: a name no word of it spells is not seen — one
+  assembled from variables (`p=gitp; ${p}ush`), computed by a program (`base64
+  -d`, `rev`), brought from outside (`curl … | sh`, `sh file.sh`) or matched by
+  wildcards alone (`bin/*`).
 
-**When it cannot read** — a payload it cannot parse, a repository with no
-`origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
-the user through the hook's `systemMessage`. An allowance that is not announced
+**The command line is read by a shell parser, under one rule.** The hook allows a
+command without judging it only when (1) it read ALL of it, and every string it
+hands to a shell (`sh -c`, `eval`, `env -S`), without an error and inside every
+bound, and (2) no word of it, as the shell or a later reader of escapes decodes
+it, spells `gitpush` outside the argument of a command known to run nothing.
+Anything else is refused or judged as a push:
+
+| | |
+|---|---|
+| a text it could **not read**: a parse error, more than 1 MiB, nesting past the bound, the 4 s deadline, a failure of the reader | refused, **whatever the text names** |
+| a word that **spells the name** through quotes, `$'\x67itpush'`, a line continuation, `gitp{ush,ull}`, `g*h`, `git${empty}push`, or text `echo`, `printf` or a nested shell decodes again | judged as the push it is, or refused when the hook cannot say what the command does with it |
+
+What that costs: a command in zsh-only syntax the Bash grammar rejects (`for x (a
+b) …`, `${(U)x}`, `=(…)`), an unterminated quote, or a command past a bound is
+refused even when it pushes nothing; write it in the common syntax, or put it in
+a script file.
+
+**When it cannot read what is around the command** — a payload it cannot parse,
+a repository with no `origin/HEAD`, `origin/main` or `origin/master` — it
+**allows, and says so** to the user through the hook's `systemMessage`. An allowance that is not announced
 would be the gate-that-does-nothing again.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
