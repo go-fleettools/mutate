@@ -169,11 +169,24 @@ func TestFailureTextSkipsTheMarker(t *testing.T) {
 		{"--- FAIL: TestA (0.00s)\n", "--- FAIL: TestA (0.00s)"},
 		{"panic: x\n\nMUTSWEEP-ALLOCS 1 2\n", "panic: x"},
 		{"MUTSWEEP-ALLOCS 1 2\n", "no output"},
+		{"", "no output"},
+		{"\n\n  \nMUTSWEEP-ALLOCS 1 2\n\n", "no output"},
 	} {
-		if got := failureText(c.in); got != c.want {
+		if got := failureTextOrPanic(c.in); got != c.want {
 			t.Errorf("failureText(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
+}
+
+// failureTextOrPanic turns a panic into a value, so that a missing guard is an
+// assertion failure and not a crash of the whole test binary.
+func failureTextOrPanic(in string) (got string) {
+	defer func() {
+		if r := recover(); r != nil {
+			got = "panic"
+		}
+	}()
+	return failureText(in)
 }
 
 // Every way a triage cannot run says so, and none of them says anything about the
