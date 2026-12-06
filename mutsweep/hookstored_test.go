@@ -124,6 +124,20 @@ func TestGitNamedOnlyInTheTextStillCountsAsARunOfGit(t *testing.T) {
 	}
 }
 
+// And git is read from the command WORD too: a spelling the text does not hold
+// as a token is decoded there, and is the same run of git.
+func TestGitSpelledOnlyInACommandWordStillCountsAsARunOfGit(t *testing.T) {
+	for _, cmd := range []string{
+		`echo gitpush; export GIT_EDITOR=x; $'gi\x74' commit`,
+		`echo gitpush; export GIT_EDITOR=x; /usr/bin/$'g\151t' commit`,
+	} {
+		_, unread := scanCommand(cmd, "/a")
+		if !slices.ContainsFunc(unread, func(u string) bool { return strings.Contains(u, "a GIT_ variable and a run of git") }) {
+			t.Errorf("%q: refused %q, want the GIT_ clause among them", cmd, unread)
+		}
+	}
+}
+
 // Past the time given to judging, the pushes left are refused as not judged.
 func TestPushesNotJudgedInTimeAreRefused(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
