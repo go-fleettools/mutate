@@ -74,9 +74,10 @@ func TestSec57ASweptGuardAmendedOutAfterAPush(t *testing.T) {
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
-// The controls of the two above: a commit ANOTHER branch still holds is that
-// branch's, and an entry swept at a commit git does not have is read past.
-func TestSec57ACommitOfAnotherBranchIsNotThisPush(t *testing.T) {
+// The same behind a backup branch: a ref on the commit does not make it another
+// branch's (this test asserted the bypass until the second review). And an entry
+// swept at a commit git does not have is read past.
+func TestSec57ABackupBranchDoesNotHideAnAmend(t *testing.T) {
 	work := ciRepo(t)
 	ciCommit(t, work, "n.go", ciGuarded)
 	ciSweep(t, work, "n.go", ciGuarded)
@@ -87,7 +88,7 @@ func TestSec57ACommitOfAnotherBranchIsNotThisPush(t *testing.T) {
 	if err := addToLedger(rootOf(t, work), "gone", []ledgerEntry{{"n.go", "One", "x == nil", "return", strings.Repeat("0123456789", 4), ""}, {"n.go", "One", "y == nil", "return", "--all", ""}}); err != nil {
 		t.Fatal(err)
 	}
-	ciWant(t, judged(t, work))
+	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
 // A file whose name git reads as pathspec magic.
@@ -123,8 +124,9 @@ func TestSec57AReadOverItsWorkIsUnread(t *testing.T) {
 	ciCommit(t, work, "n.go", ciNone)
 	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
 	// Four trees (the base, three commits) of two listings each; the blobs of the
-	// hundred files, of h.go and the two of n.go.
-	maxWork = 4*2 + lsChunk + 3
+	// hundred files, of h.go and the two of n.go; the two reflogs and the listing
+	// of what they name.
+	maxWork = 4*2 + lsChunk + 3 + 3
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 	maxWork--
 	v := judged(t, work)

@@ -14,9 +14,11 @@ package main
 //     commits of base..HEAD and, before its last commit exists, the working tree.
 //  3. An entry COUNTS only while a tree the push held has, in one function, more
 //     copies of its content than base has there. The trees are those of the commits
-//     of base..HEAD, and of the commits its entries were swept at that an amend, a
-//     reset or a rebase took out of the push (droppedCommits). Anything else (a
-//     draft never committed, another branch's guard) removes nothing.
+//     of base..HEAD, and of the commits THIS BRANCH was at, by its reflog, that an
+//     amend, a reset or a rebase took out of the push (droppedCommits), each read
+//     over what it started from. Which commit an entry was swept at, and which refs
+//     reach a commit, are never asked. Anything else (a draft never committed,
+//     another branch's guard) removes nothing.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -44,7 +46,11 @@ package main
 // invariant asks one question of the push's own trees, and no other.
 //
 // The copies are counted per function, over the Go files the push names
-// (touchedFiles). The review of #57 showed why not over the push as a whole: a copy
+// (touchedFiles) and those a dropped commit holds otherwise than the head. The
+// second review of #57 showed why a dropped commit is found by the branch's
+// REFLOG and not by what reaches it: "no ref reaches it" let `git branch bak`, a
+// tag or a stash hide an amend, and refused a new branch for the commits of a
+// deleted one. The first showed why not over the push as a whole: a copy
 // pasted into a dead function, or into a file under `//go:build ignore`, kept the
 // count while the guard was gone. A function that MOVES (another name, another
 // file) keeps its guards under its first name when it arrives whole, on at least
@@ -52,19 +58,28 @@ package main
 // parse and a file no platform builds hold no copy (builtOn).
 //
 // THE COST. One `git ls-tree` per tree read and lsChunk files, one `git cat-file`
-// per distinct blob, and at most two more per dropped commit: (commits + dropped
-// commits) x ceil(files/100) + blobs. It is bounded by maxWork processes, far
-// under the hook's timeout; a push over the bound is UNREAD. The ledger is never
-// pruned: an old entry costs a map key, and a tree only when its commit is one git
-// still has, that no ref reaches and that descends from base.
+// per distinct blob; two reflogs and a `rev-list` per hundred of their commits;
+// and a `diff` and a `merge-base` per dropped commit: (commits + dropped commits)
+// x ceil(files/100) + blobs + 2 x dropped commits + 3. It is bounded by maxWork
+// processes, far under the hook's timeout; a push over the bound is UNREAD. The
+// ledger is never pruned: an old entry costs a map key and no git process.
 //
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
-//   - a commit amended or reset away is read only while git has it, no other ref
-//     reaches it (the remote's copy of this very branch excepted) and it descends
-//     from the base of today: amended, then rebased on a main that moved, it is
-//     not seen.
+//   - a commit amended or reset away is read only while the reflog names it and
+//     git has it: `git reflog expire` and `git gc` end that (ninety and thirty
+//     days by default), and so does deleting the branch and making it again.
+//     A HEAD with no reflog at all is UNREAD.
+//   - the reflog is read back to the checkout that brought HEAD here from another
+//     commit: a commit made on a detached HEAD, left for another commit, and then
+//     taken up by a new branch (`reset --hard`, `cherry-pick`) is not followed.
+//   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
+//     guards its first branch swept there are its own.
+//   - a branch reset to another branch's commit and back was at that commit: its
+//     swept guards count, and are answered by a Refusal-Removed trailer.
+//   - a branch amended so often that its dropped commits take over maxWork git
+//     processes is UNREAD until its reflog expires.
 //   - a build constraint is evaluated for every GOOS/GOARCH pair, with and without
 //     cgo, under the gc toolchain, every go1.N set and NO custom tag: a file behind
 //     a custom tag holds no copy, a guard moved there is a removal, and a guard
@@ -618,40 +633,71 @@ func follow(chrono []state) {
 	}
 }
 
-// droppedCommits lists the commits the ledger's entries were swept at that this
-// push no longer has, though it had them: a commit no ref reaches any more (it was
-// amended, reset or rebased away) and that descends from base. Its tree is one the
-// push held (invariant 3). A commit git no longer has is not listed.
-func (t *trees) droppedCommits(l ledger, base string, kept []string) ([]string, error) {
-	var at []string
-	for _, entries := range l.Branches {
-		for _, e := range entries {
-			if !slices.Contains(kept, e.Commit) && isHex(e.Commit) {
-				at = append(at, e.Commit)
-			}
+// maxReflog bounds the reflog entries read to learn what this branch held.
+var maxReflog = 2000
+
+// droppedCommits lists the commits THIS BRANCH was at and that its push no longer
+// has: an amend, a reset or a rebase took them out. Their trees are trees the push
+// held (invariant 3).
+//
+// What the branch was at is what git recorded of it (git-reflog(1)), never what
+// can be reached: a backup branch, a tag or a stash on a commit does not make it
+// another branch's, and a commit another branch made is not this one's because
+// nothing reaches it any more. It is read from two reflogs:
+//
+//   - HEAD's, from now back to the checkout that brought it here from ANOTHER
+//     commit. A checkout that stays on its commit (`checkout -b`, `--detach`) is
+//     the same line of work under another name, and is read through.
+//   - the checked-out branch's own, whole: it was at those commits whatever HEAD
+//     did in between.
+//
+// A HEAD without a reflog, or with more than maxReflog entries before such a
+// checkout, is UNREAD: what the branch held is not known.
+func (t *trees) droppedCommits(base string) ([]string, error) {
+	n := fmt.Sprint(maxReflog + 1)
+	logs, err := t.git("log", "-g", "--format=%H%x09%gs", "-n", n, "HEAD")
+	lines := strings.Split(strings.TrimSpace(string(logs)), "\n")
+	if err != nil {
+		return nil, err
+	}
+	if lines[0] == "" {
+		return nil, errors.New("HEAD has no reflog to say what this branch held")
+	}
+	var tips []string
+	for i, line := range lines {
+		if i == maxReflog {
+			return nil, fmt.Errorf("the reflog of HEAD holds over %d entries since its last checkout", maxReflog)
+		}
+		c, did, _ := strings.Cut(line, "\t")
+		tips = append(tips, c)
+		if strings.HasPrefix(did, "checkout: moving from ") && i+1 < len(lines) && !strings.HasPrefix(lines[i+1], c+"\t") {
+			break
 		}
 	}
-	slices.Sort(at)
-	// Every ref but the remote's copy of this very branch: what was pushed under
-	// its name and then amended is still this push.
-	refs := []string{"--not", "--all"}
 	if b := branchOf(t.root); b != "" {
-		refs = []string{"--not", "--exclude=refs/remotes/*/" + b, "--all"}
+		own, err := t.git("log", "-g", "--format=%H", "-n", n, "refs/heads/"+b)
+		was := strings.Fields(string(own))
+		if err != nil {
+			return nil, err
+		}
+		if len(was) > maxReflog {
+			return nil, fmt.Errorf("the reflog of %s holds over %d entries", b, maxReflog)
+		}
+		tips = append(tips, was...)
 	}
+	slices.Sort(tips)
+	tips = slices.Compact(tips)
 	var out []string
-	for chunk := range slices.Chunk(slices.Compact(at), lsChunk) {
-		loose, err := t.git(append(append([]string{"rev-list", "--ignore-missing"}, chunk...), refs...)...)
+	for chunk := range slices.Chunk(tips, lsChunk) {
+		// What neither the head nor the base reaches. A commit git no longer has is
+		// not listed.
+		loose, err := t.git(append(append([]string{"rev-list", "--ignore-missing"}, chunk...), "--not", "HEAD", base)...)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range strings.Fields(string(loose)) {
-			if !slices.Contains(chunk, c) {
-				continue // an ancestor of one, no entry was swept at it
-			}
-			if _, err := t.git("merge-base", "--is-ancestor", base, c); err == nil {
+			if slices.Contains(chunk, c) { // not an ancestor of one, where the branch never stood
 				out = append(out, c)
-			} else if t.work > maxWork {
-				return nil, err
 			}
 		}
 	}
@@ -661,12 +707,6 @@ func (t *trees) droppedCommits(l ledger, base string, kept []string) ([]string, 
 // literal is the pathspec that names the file f and nothing else: no magic, no
 // wildcard, whatever its name begins with.
 func literal(f string) string { return ":(literal)" + f }
-
-// isHex says whether s is a full object name, and so no option to git.
-func isHex(s string) bool {
-	_, err := hex.DecodeString(s)
-	return err == nil && len(s) >= 40
-}
 
 // alone pairs each left with one right along its edges, as many as can be paired
 // at once (augmenting paths: a greedy pairing would leave one alone that a
@@ -722,9 +762,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
 	commits := strings.Fields(string(revs)) // newest first
-	if len(commits) == 0 {
-		return nil, nil // no commit holds anything yet (invariant 3)
-	}
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
@@ -732,6 +769,23 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
+	// ⛔ Asked even of a push with no commit yet: a branch reset to its base still
+	// held what its reflog says.
+	loose, err := t.droppedCommits(base)
+	if err != nil {
+		return unread(err)
+	}
+	for _, rev := range loose {
+		// A dropped commit names files the push may no longer name: whatever it
+		// holds that the head does not is in a file that differs between the two.
+		names, err := t.git("diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "HEAD", rev, "--", "*.go")
+		if err != nil {
+			return unread(err)
+		}
+		t.files = append(t.files, judgedFilesZ(string(names))...)
+	}
+	slices.Sort(t.files)
+	t.files = slices.Compact(t.files)
 	slices.Reverse(commits)
 	var chrono []state // the base, then the commits oldest first, then the head
 	for _, rev := range append([]string{base}, commits...) {
@@ -751,16 +805,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	follow(chrono)
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
-	loose, err := t.droppedCommits(l, base, commits)
-	if err != nil {
-		return unread(err)
-	}
+	// floors[i] is what held[i] started from, where that is not the base of today:
+	// a dropped commit made before a rebase started from the base of ITS day, and a
+	// guard upstream has deleted since is no removal of this push.
+	floors := make([]state, len(held), len(held)+len(loose))
 	for _, rev := range loose {
+		var floor state
+		if from, err := t.git("merge-base", rev, base); err == nil && strings.TrimSpace(string(from)) != base {
+			// No common commit is no floor: all it holds counts. An error of the
+			// bound is said by the read of its tree, just below.
+			if floor, err = t.at(strings.TrimSpace(string(from))); err != nil {
+				return unread(err)
+			}
+		}
 		st, err := t.at(rev)
 		if err != nil {
 			return unread(err)
 		}
 		held = append(held[:len(held):len(held)], st)
+		floors = append(floors, floor)
 	}
 
 	// What is gone: one entry per copy a function lost, with the tree that held the
@@ -780,22 +843,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			if !asked[id] {
 				continue
 			}
+			// The tree that held the most copies over what it started from and what
+			// the head still holds on its platforms.
 			var most state
-			for _, st := range held {
-				if len(st[fn][id]) > len(most[fn][id]) {
-					most = st
+			lacks := 0
+			for i, st := range held {
+				top, here := st[fn][id], 0
+				for _, p := range head[fn][id] {
+					if len(top) > 0 && covers(p.on, top[0].on) {
+						here++
+					}
 				}
-			}
-			top, here := most[fn][id], 0
-			for _, p := range head[fn][id] {
-				if covers(p.on, top[0].on) {
-					here++
+				if n := len(top) - max(here, len(was[fn][id]), len(floors[i][fn][id])); n > lacks {
+					most, lacks = st, n
 				}
 			}
 			cond, body, _ := strings.Cut(id, "\x00")
 			// None when this push never committed it, or when it is still there.
-			for k := range len(top) - max(here, len(was[fn][id])) {
-				gone = append(gone, lost{fn, cond, body, most, top[k]})
+			for k := range lacks {
+				gone = append(gone, lost{fn, cond, body, most, most[fn][id][k]})
 			}
 		}
 	}

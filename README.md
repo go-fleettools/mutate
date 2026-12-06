@@ -782,9 +782,11 @@ are no part of it.
 
 * An entry **counts** only while a tree the push held has, in one function, more
   copies of that content than the base has there. The trees are those of the
-  commits of base..HEAD, and of the commits the sweeps ran at that an amend or a
-  reset took out of the push. A draft no commit held and a guard of another
-  unmerged branch of the same clone remove nothing.
+  commits of base..HEAD, and of the commits this branch was at, by its reflog,
+  that an amend, a reset or a rebase took out of the push. Which refs reach such
+  a commit is never asked: a backup branch, a tag or a stash hides nothing. A
+  draft no commit held and a guard of another unmerged branch of the same clone
+  remove nothing.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
@@ -800,13 +802,16 @@ are no part of it.
   refused, never judged as "nothing removed".
 
 What it costs: one `git ls-tree` per commit read and hundred files the push
-touches, one `git cat-file` per distinct blob, at most two more per commit taken
-out of the push. A read is bounded at 1000 git processes and 2000 commits; over
-either bound the push is **unread**, never judged in part and never left to the
-hook's timeout. The ledger is not pruned. Known limits: a commit amended away is
-read only while git still has it, no other ref reaches it and it descends from
-today's base; a file behind a custom build tag holds no copy; a function that
-moves and has a guard edited in the same commit is not followed.
+touches, one `git cat-file` per distinct blob, two reflogs, and at most two more
+per commit taken out of the push. A read is bounded at 1000 git processes, 2000
+commits and 2000 reflog entries; over a bound the push is **unread**, never
+judged in part and never left to the hook's timeout. The ledger is not pruned.
+Known limits: a commit amended away is read only while the reflog names it and
+git still has it (`git reflog expire`, `git gc`, or deleting the branch and
+making it again end that), and a HEAD with no reflog is unread; a branch made
+by `checkout -b` at a commit holds what that commit holds; a file behind a
+custom build tag holds no copy; a function that moves and has a guard edited in
+the same commit is not followed.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
