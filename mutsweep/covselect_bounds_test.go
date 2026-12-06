@@ -61,7 +61,7 @@ func TestALongSelectionRunsTheFullCommand(t *testing.T) {
 	old := maxRunPattern
 	defer func() { maxRunPattern = old }()
 	maxRunPattern = 3
-	if log := sweepSmall(t); !strings.Contains(log, "too long for one argument: full command") || !strings.Contains(log, "caught") {
+	if log := sweepSmall(t); !strings.Contains(log, "command line too long: full command") || !strings.Contains(log, "caught") {
 		t.Errorf("%s", log)
 	}
 }
@@ -71,16 +71,39 @@ func TestTheCommandLineBoundFitsWindows(t *testing.T) {
 	if maxRunPattern >= 32767 {
 		t.Fatalf("maxRunPattern %d leaves no room under 32767", maxRunPattern)
 	}
-	if n := commandLineLen([]string{"go", "test", "./..."}); n != 3+5+6 {
+	if n := commandLineLen([]string{"go", "test", "./..."}); n != 5+7+8 {
 		t.Errorf("commandLineLen = %d", n)
+	}
+	// Each quote and each backslash may be doubled by Windows quoting.
+	if n := commandLineLen([]string{`a"\`}); n != 3+3+2 {
+		t.Errorf("commandLineLen of a quoted word = %d", n)
 	}
 	// One test name that alone fills the bound makes the whole line exceed it.
 	long := strings.Repeat("a", maxRunPattern-10)
 	if commandLineLen([]string{"go", "test", "-run", long}) <= maxRunPattern {
 		t.Errorf("a pattern of %d with the other arguments fits in %d", len(long), maxRunPattern)
 	}
-	if commandLineLen([]string{"go", "test", "-run", strings.Repeat("a", maxRunPattern-14)}) > maxRunPattern {
+	if commandLineLen([]string{"go", "test", "-run", strings.Repeat("a", maxRunPattern-22)}) > maxRunPattern {
 		t.Errorf("a line at the bound is refused")
+	}
+}
+
+// The bound counts mutate's whole argument list: the guard's own text, the
+// file path and the prefix as well as the go test line.
+func TestTheBoundCountsMutatesWholeArgv(t *testing.T) {
+	cfg := config{dir: "d", runIn: "d", mutate: "mutate"}
+	g := guard{file: "x.go", from: strings.Repeat("f", maxRunPattern), to: ""}
+	if !tooLong(cfg, g, []string{"go", "test"}) {
+		t.Error("a guard as long as the bound fits beside the command")
+	}
+	g.from = "if x {"
+	if tooLong(cfg, g, []string{"go", "test"}) {
+		t.Error("a short guard and command are too long")
+	}
+	// The alternative mutation is the one that is long.
+	g.altFrom, g.altTo = strings.Repeat("f", maxRunPattern), ""
+	if !tooLong(cfg, g, []string{"go", "test"}) {
+		t.Error("the alternative mutation's length is not counted")
 	}
 }
 

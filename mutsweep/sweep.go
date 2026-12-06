@@ -96,7 +96,13 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	} else {
 		var why string
 		if sel, why = collectCoverage(cfg, cmd, guards, stdout); sel == nil {
-			fmt.Fprintf(stderr, "mutsweep: coverage selection UNAVAILABLE (%s): every mutant runs the full command\n", why)
+			if strings.HasPrefix(why, positionalWhy) {
+				// A command this tool cannot take apart is not a failure: the full
+				// command is what it was asked to run.
+				fmt.Fprintf(stderr, "mutsweep: coverage selection not used (%s): every mutant runs the full command\n", why)
+			} else {
+				fmt.Fprintf(stderr, "mutsweep: coverage selection UNAVAILABLE (%s): every mutant runs the full command\n", why)
+			}
 		}
 	}
 
@@ -274,6 +280,21 @@ func one(cfg config, g guard, cmd []string) result {
 	return r2
 }
 
+// mutateArgs is what mutate is given for one mutant, before the command's own
+// words are counted: every argument it receives.
+func mutateArgs(g guard, runIn string, cmd []string) []string {
+	return append([]string{
+		// -echo: a caught mutant's output is what says whether it went red by an
+		// assertion or by a panic, and mutate prints it only when asked.
+		"-echo",
+		"-file", g.pathFrom(runIn),
+		"-from", g.from,
+		"-to", g.to,
+		"-name", fmt.Sprintf("%s:%d %s", g.file, g.line, trim(g.cond, 40)),
+		"--",
+	}, cmd...)
+}
+
 func oneMutation(cfg config, g guard, cmd []string) result {
 	// The zero value must be safe: a config built by hand with no run-in once
 	// ran the command in THIS tool's directory, where `go test ./...` is this
@@ -292,16 +313,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.timeout)
 	defer cancel()
 
-	argv := append([]string{
-		// -echo: a caught mutant's output is what says whether it went red by an
-		// assertion or by a panic, and mutate prints it only when asked.
-		"-echo",
-		"-file", g.pathFrom(runIn),
-		"-from", g.from,
-		"-to", g.to,
-		"-name", fmt.Sprintf("%s:%d %s", g.file, g.line, trim(g.cond, 40)),
-		"--",
-	}, cmd...)
+	argv := mutateArgs(g, runIn, cmd)
 
 	// The bytes as they are now, so a restore cannot depend on finding text.
 	// It must not: when a guard's text is unique the replacement is EMPTY, and

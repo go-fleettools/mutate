@@ -61,6 +61,7 @@ package main
 // -cover-select turns it on; it is off by default.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,6 +101,10 @@ var (
 	}
 )
 
+// positionalWhy starts the refusal of a word that may be an argument of the test
+// binary; the sweep then runs the full command without calling it a failure.
+const positionalWhy = "the word "
+
 // testCmd is a `go test` command line taken apart.
 type testCmd struct {
 	bin   string
@@ -120,12 +125,22 @@ func parseGoTest(cmd []string) (testCmd, string) {
 		g.bin = w
 	}
 	args := cmd[min(len(cmd), 2):]
+	// cmd/go/internal/test/testflag.go: once a flag has followed the package list,
+	// the next word that is not a flag "must be a positional argument, and so
+	// must everything after it": it belongs to the test binary, not to the list.
+	// This parser cannot tell the two apart without cmd/go's whole flag table, so
+	// it fails closed and the full command runs.
+	flagSeen := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
+			if flagSeen {
+				return testCmd{}, positionalWhy + a + " follows a flag after the packages: an argument of the test binary"
+			}
 			g.pkgs = append(g.pkgs, a)
 			continue
 		}
+		flagSeen = flagSeen || len(g.pkgs) > 0
 		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
 		switch {
 		case boolFlags[name]:
@@ -180,24 +195,29 @@ type block struct{ start, end, count int }
 
 // parseProfile reads a cover profile into its blocks per file name.
 func parseProfile(b []byte) (map[string][]block, error) {
-	lines := strings.Split(string(b), "\n")
-	if !strings.HasPrefix(lines[0], "mode: ") {
+	if !bytes.HasPrefix(b, []byte("mode: ")) {
 		return nil, errors.New("the profile has no `mode:` line")
 	}
+	_, rest, _ := bytes.Cut(b, []byte("\n"))
 	out := map[string][]block{}
-	for _, l := range lines[1:] {
-		if l == "" {
-			continue
-		}
+	var bad error
+	eachLine(rest, func(raw []byte) bool {
+		l := string(raw)
 		at := strings.LastIndexByte(l, ':')
 		if at <= 0 {
-			return nil, fmt.Errorf("profile line %q has no file name", l)
+			bad = fmt.Errorf("profile line %q has no file name", l)
+			return false
 		}
 		var sl, sc, el, ec, stmts, count int
 		if n, err := fmt.Sscanf(l[at+1:], "%d.%d,%d.%d %d %d", &sl, &sc, &el, &ec, &stmts, &count); err != nil || n != 6 {
-			return nil, fmt.Errorf("profile line %q is not a block", l)
+			bad = fmt.Errorf("profile line %q is not a block", l)
+			return false
 		}
 		out[l[:at]] = append(out[l[:at]], block{sl, el, count})
+		return true
+	})
+	if bad != nil {
+		return nil, bad
 	}
 	return out, nil
 }
@@ -228,13 +248,33 @@ func spans(bs []block, line int) bool {
 // test) leaves no coverage, so the line it alone holds would read NOT COVERED
 // while the full command catches the mutant: the collection is incomplete.
 func skippedTest(out []byte) string {
-	for _, l := range strings.Split(string(out), "\n") {
+	found := ""
+	eachLine(out, func(l []byte) bool {
 		var ev struct{ Action, Test string }
-		if json.Unmarshal([]byte(l), &ev) == nil && ev.Action == "skip" && ev.Test != "" {
-			return ev.Test
+		if json.Unmarshal(l, &ev) == nil && ev.Action == "skip" && ev.Test != "" {
+			found = ev.Test
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// eachLine calls f with each non-empty line of b, without copying b or
+// building a slice of lines: the memory is that of one line, so a bound on the
+// input is a bound on the memory. f returns false to stop.
+func eachLine(b []byte, f func(line []byte) bool) {
+	for len(b) > 0 {
+		l := b
+		if at := bytes.IndexByte(b, '\n'); at >= 0 {
+			l, b = b[:at], b[at+1:]
+		} else {
+			b = nil
+		}
+		if len(l) > 0 && !f(l) {
+			return
 		}
 	}
-	return ""
 }
 
 // testName is what `go test -list` may print as a name: a Go identifier that
@@ -248,15 +288,16 @@ var testName = regexp.MustCompile(`^(Test|Example|Fuzz)[\p{L}\p{Nd}_]*$`)
 func listedTests(out []byte) []string {
 	seen := map[string]bool{}
 	var names []string
-	for _, l := range strings.Split(string(out), "\n") {
-		if seen[l] {
-			continue
+	eachLine(out, func(l []byte) bool {
+		if seen[string(l)] {
+			return true
 		}
-		if testName.MatchString(l) {
-			seen[l] = true
-			names = append(names, l)
+		if testName.Match(l) {
+			seen[string(l)] = true
+			names = append(names, string(l))
 		}
-	}
+		return true
+	})
 	sort.Strings(names)
 	return names
 }
@@ -593,9 +634,9 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 		return r
 	case pickTests:
 		note := fmt.Sprintf("%d test(s) selected", len(tests))
-		if commandLineLen(sel.tc.selected(tests)) > maxRunPattern {
+		if tooLong(cfg, g, sel.tc.selected(tests)) {
 			r := one(cfg, g, cmd)
-			r.note = joinNote(note+", too long for one argument: full command", r.note)
+			r.note = joinNote(note+", command line too long: full command", r.note)
 			return r
 		}
 		if !sel.green(cfg, tests) {
@@ -620,13 +661,34 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 	return r
 }
 
-// commandLineLen is the length of argv as one command line.
+// commandLineLen is the length of argv as one Windows command line, counted
+// pessimistically: each argument may be quoted (+2), each quote or backslash
+// may be doubled (+1), and a space separates them (+1).
 func commandLineLen(argv []string) int {
 	n := 0
 	for _, a := range argv {
-		n += len(a) + 1
+		n += len(a) + 3
+		n += strings.Count(a, `"`) + strings.Count(a, `\`)
 	}
 	return n
+}
+
+// tooLong reports whether mutate, given this guard and command, would start
+// with a command line past the bound: mutate's own whole argument list is what
+// the system sees, the guard's text and the file's path included. The longer of
+// the two mutations a guard may be run with counts.
+func tooLong(cfg config, g guard, cmd []string) bool {
+	runIn := cfg.runIn
+	if runIn == "" {
+		runIn = cfg.dir
+	}
+	longest := commandLineLen(append([]string{cfg.mutate}, mutateArgs(g, runIn, cmd)...))
+	if g.altFrom != "" {
+		alt := g
+		alt.from, alt.to = g.altFrom, g.altTo
+		longest = max(longest, commandLineLen(append([]string{cfg.mutate}, mutateArgs(alt, runIn, cmd)...)))
+	}
+	return longest > maxRunPattern
 }
 
 func joinNote(a, b string) string {
