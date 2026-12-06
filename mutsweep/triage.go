@@ -266,7 +266,7 @@ func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 	for i := 0; i < triageRuns; i++ {
 		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1")
 		if err != nil {
-			return cost{}, fmt.Errorf("%s failed alone: %s", run, trim(strings.TrimSpace(lastLine(out)), 80))
+			return cost{}, fmt.Errorf("%s failed alone: %s", run, trim(failureText(out), 80))
 		}
 		c, ok := readMarker(out)
 		if !ok {
@@ -280,6 +280,35 @@ func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 		}
 	}
 	return best, nil
+}
+
+// failureText says why a test binary failed, from its output.
+//
+// ⛔ The injected TestMain prints the allocation marker AFTER the tests, so the
+// LAST line of a failing run is always the marker: reporting it said "failed
+// alone: MUTSWEEP-ALLOCS 2547 262472" for a test that failed for a real reason
+// (here, one that reads os.Args and rejects -test.run) two lines above. The
+// marker is ours, never the reason: name the first "--- FAIL" line and the line
+// under it, else the last line that is not the marker.
+func failureText(out string) string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, allocMarker) {
+			lines = append(lines, l)
+		}
+	}
+	for i, l := range lines {
+		if strings.HasPrefix(l, "--- FAIL") {
+			if i+1 < len(lines) {
+				return l + " " + lines[i+1]
+			}
+			return l
+		}
+	}
+	if len(lines) == 0 {
+		return "no output"
+	}
+	return lines[len(lines)-1]
 }
 
 // readMarker finds the injected TestMain's line in a run's output.

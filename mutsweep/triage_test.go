@@ -163,6 +163,19 @@ func TestReadMarker(t *testing.T) {
 	}
 }
 
+func TestFailureTextSkipsTheMarker(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"--- FAIL: TestA (0.00s)\n    a_test.go:1: boom\n\nFAIL\n\nMUTSWEEP-ALLOCS 1 2\n", "--- FAIL: TestA (0.00s) a_test.go:1: boom"},
+		{"--- FAIL: TestA (0.00s)\n", "--- FAIL: TestA (0.00s)"},
+		{"panic: x\n\nMUTSWEEP-ALLOCS 1 2\n", "panic: x"},
+		{"MUTSWEEP-ALLOCS 1 2\n", "no output"},
+	} {
+		if got := failureText(c.in); got != c.want {
+			t.Errorf("failureText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 // Every way a triage cannot run says so, and none of them says anything about the
 // code.
 func TestATriageThatCannotRunSaysSo(t *testing.T) {
@@ -238,6 +251,14 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 		dir, r := good(t)
 		os.WriteFile(filepath.Join(dir, "die_test.go"), []byte("package free\n\nimport \"os\"\n\nfunc init() {\n\tfor _, a := range os.Args {\n\t\tif a == \"^$\" {\n\t\t\tos.Exit(3)\n\t\t}\n\t}\n}\n"), 0o644)
 		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test that fails alone names its own failure, not the allocation marker", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "args_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestTakesNoArguments(t *testing.T) {\n\tif len(os.Args) > 1 {\n\t\tt.Fatal(\"takes no arguments\")\n\t}\n}\n"), 0o644)
+		got := run(dir, r)
+		if !strings.Contains(got, "failed alone") || !strings.Contains(got, "takes no arguments") || strings.Contains(got, allocMarker) {
 			t.Error(got)
 		}
 	})
