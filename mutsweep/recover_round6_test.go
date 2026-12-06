@@ -354,6 +354,32 @@ func TestR6CallThroughAnExpression(t *testing.T) {
 	wantSites(t, "a call through an expression", calls, []string{"x_test.go:17", "x_test.go:27"})
 }
 
+// The commit's read opens regular files only. The listing already marks a link
+// as not regular, but a path that is read without being listed (go.mod) has
+// this check alone: without it `git show` answers with a directory's listing or
+// a link's target, and that text is read as the file.
+func TestR6GitReadRefusesWhatIsNotARegularFile(t *testing.T) {
+	work := newPushRepo(t)
+	if err := os.MkdirAll(filepath.Join(work, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, work, "sub/s.go", "package sub\n")
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "a directory")
+	const want = "is not a regular file in the commit"
+	if b, err := gitSource(work).read(filepath.Join(work, "sub")); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a directory of the commit was read: %q %v", b, err)
+	}
+	if err := os.Symlink("g.go", filepath.Join(work, "go.mod.ln")); err != nil {
+		return // no symlinks here: the directory case above stands alone
+	}
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "a link")
+	if b, err := gitSource(work).read(filepath.Join(work, "go.mod.ln")); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a link of the commit was read: %q %v", b, err)
+	}
+}
+
 func TestR6RealDir(t *testing.T) {
 	absent := filepath.Join(t.TempDir(), "absent", "dir")
 	if got := realDir(absent); got != absDir(absent) {
