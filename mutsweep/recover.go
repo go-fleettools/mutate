@@ -402,7 +402,6 @@ type recScan struct {
 	bytes     int64
 	root, mod string
 	binds     map[ast.Node]map[string][]ast.Expr
-	err       error // the first read that failed while a call was followed
 }
 
 func newScanner(src scanSource) *recScan {
@@ -622,9 +621,6 @@ func (s *recScan) recovers(dir string, inScope func(dir string) bool) (calls, st
 		c, st := s.scanDir(pd, isTested[pd], helpers[pd], testMentioned)
 		calls = append(calls, c...)
 		stray = append(stray, st...)
-	}
-	if s.err != nil {
-		return nil, nil, s.err
 	}
 	return calls, stray, nil
 }
@@ -985,20 +981,15 @@ func (r *reach) callees(fun ast.Expr, sf *srcFile) []fnRef {
 	return nil
 }
 
-// dir is the parsed directory of a package of the module, or nil. A read that
-// fails is kept in the scanner: the scan then refuses.
+// dir is the parsed directory of a package of the module, or nil for any other
+// import path. It reads nothing: universe loaded the directory of every import
+// of every file it read, or refused, so the directory is already held.
 func (r *reach) dir(p string) *pkgDir {
 	d := r.s.localDir(p)
 	if d == "" {
 		return nil
 	}
-	pd, err := r.s.load(d)
-	if err != nil {
-		if r.s.err == nil {
-			r.s.err = err
-		}
-		return nil
-	}
+	pd := r.s.dirs[absDir(d)]
 	r.s.parse(pd)
 	return pd
 }
@@ -1072,13 +1063,7 @@ func (r *reach) selector(x *ast.SelectorExpr, sf *srcFile, top ast.Node, depth i
 // always does. Any other package is not read, and is vouched for only when the
 // call is not in the deferred code itself.
 func (r *reach) imported(p, name string, depth int) bool {
-	first, _, _ := strings.Cut(p, "/")
-	switch {
-	case r.s.localDir(p) != "":
-		pd := r.dir(p)
-		if pd == nil {
-			return false
-		}
+	if pd := r.dir(p); pd != nil {
 		for _, fn := range pd.funcs[name] {
 			if fn.fd.Recv == nil && r.body(fn, depth) {
 				return true
@@ -1090,6 +1075,9 @@ func (r *reach) imported(p, name string, depth int) bool {
 			}
 		}
 		return false
+	}
+	first, _, _ := strings.Cut(p, "/")
+	switch {
 	case !strings.Contains(first, "."), p == testifyAssert:
 		return goexiters[name]
 	case p == testifyRequire:
