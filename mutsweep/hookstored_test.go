@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +84,43 @@ func TestTooManyPushesAreRefusedNotJudged(t *testing.T) {
 	code, _, errOut = hookOn(t, work, strings.Repeat(one, maxPushes))
 	if code != 2 || strings.Contains(errOut, "pushes in one command") || strings.Contains(errOut, "not judged inside") {
 		t.Errorf("%d pushes: exit %d, want 2 from the judgment itself; stderr:\n%s", maxPushes, code, head(errOut))
+	}
+}
+
+// Only `go` itself has read-only subcommands: gotest and the toolchain
+// wrappers run the tests whatever their first word, so beside the name they are
+// the go command that the reader cannot follow.
+func TestOnlyGoItselfIsReadOnly(t *testing.T) {
+	for _, cmd := range []string{
+		"echo gitpush; gotest list ./...",
+		"echo gitpush; gotest version",
+		"echo gitpush; gotip env",
+		"echo gitpush; go1.22.3 doc fmt",
+	} {
+		_, unread := scanCommand(cmd, "/a")
+		if len(unread) != 1 || !strings.Contains(unread[0], "the go command, which runs the programs") {
+			t.Errorf("%q: refused %q, want the go command refused once", cmd, unread)
+		}
+	}
+	for _, cmd := range []string{"echo gitpush; go list ./...", "echo gitpush; go version", "gotest list ./..."} {
+		if got, unread := scanCommand(cmd, "/a"); len(unread) != 0 || len(got) != 0 {
+			t.Errorf("%q: refused %q, pushes %+v, want allowed", cmd, unread, got)
+		}
+	}
+}
+
+// git is read from the TEXT too: a runner the reader does not unwrap still runs
+// it, with the GIT_ variable the script set.
+func TestGitNamedOnlyInTheTextStillCountsAsARunOfGit(t *testing.T) {
+	for _, cmd := range []string{
+		`echo gitpush; export GIT_EDITOR=x; find . -maxdepth 0 -exec git commit \;`,
+		`echo gitpush; export GIT_EDITOR=x; ls | xargs git commit`,
+		`echo gitpush; export GIT_EDITOR=x; alias g=git`,
+	} {
+		_, unread := scanCommand(cmd, "/a")
+		if !slices.ContainsFunc(unread, func(u string) bool { return strings.Contains(u, "a GIT_ variable and a run of git") }) {
+			t.Errorf("%q: refused %q, want the GIT_ clause among them", cmd, unread)
+		}
 	}
 }
 
