@@ -1,6 +1,9 @@
 package exitset
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The cases that cannot panic come first: a mutant that removes the guard of Sub
 // must go red by one of THESE assertions, not by the index panic of a short command.
@@ -47,6 +50,12 @@ func TestSub(t *testing.T) {
 		{[]string{"gotip", "test"}, "test"},
 		{[]string{"GO.EXE", "test"}, "test"},
 		{[]string{"GO", "run", "."}, "run"},
+		// ⛔ N-A: no earlier go-like word answers for the real command.
+		{[]string{"docker", "run", "-v", "/src:/go", "IMG", "env", "CGO_ENABLED=0", "go", "test", "./..."}, "test"},
+		{[]string{"docker", "run", "-v", "/src:/go", "--name", "build", "IMG", "go", "test"}, "test"},
+		{[]string{"docker", "run", "-w", "/go", "--rm", "IMG", "env", "go", "test"}, "test"},
+		{[]string{"env", "-u", "go", "env", "go", "test", "./..."}, "test"},
+		{[]string{"go", "run", ".", "test"}, "run"},
 	} {
 		if got := Sub(tt.cmd); got != tt.want {
 			t.Errorf("%v: %q, want %q", tt.cmd, got, tt.want)
@@ -88,9 +97,13 @@ func TestShowsFailure(t *testing.T) {
 		{"SIGQUIT", "SIGQUIT: quit\nPC=0x1 m=0\n\nexit status 2\nFAIL\tx\t1.0s\n", false},
 		{"test killed", "*** Test killed with quit: ran too long (1s).\nFAIL\tx\t1.0s\n", false},
 		{"json SIGQUIT", `{"Action":"output","Package":"x","Output":"SIGQUIT: quit\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t1.0s\n"}` + "\n", false},
-		// ⛔ R3: on a truncated stream only positive evidence counts.
-		{"dropped, package FAIL only", "head\n[... 1048577 bytes of output dropped ...]\ngoroutine 5 [chan receive]:\nFAIL\tx\t5.0s\n", false},
-		{"dropped, failed test kept", "head\n[... 99 bytes of output dropped ...]\n--- FAIL: TestF (0.00s)\nFAIL\tx\t5.0s\n", true},
+		// ⛔ D2: `signal: ` inside a message is not the binary's end.
+		{"signal word then log.Fatal", "handler got signal: hangup\nexit status 1\nFAIL\tx\t0.2s\n", true},
+		{"json signal word then log.Fatal", `{"Action":"output","Package":"x","Output":"got signal: hangup\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"exit status 1\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t0.2s\n"}` + "\n", true},
+		// ⛔ N-C: SIGABRT has the SIGQUIT shape.
+		{"SIGABRT", "SIGABRT: abort\nPC=0x1 m=0\n\nexit status 2\nFAIL\tx\t1.0s\n", false},
+		{"nil dereference is a panic", "--- FAIL: TestN (0.00s)\npanic: runtime error [recovered]\n\t[signal SIGSEGV: segmentation violation]\nFAIL\tx\t1.0s\n", true},
+		{"core dumped", "signal: aborted (core dumped)\nFAIL\tx\t0.2s\n", false},
 		{"json package fail", `{"Action":"fail","Package":"x","Elapsed":0}` + "\n", false},
 		{"word in a log", "    x_test.go:3: the panic: word and --- FAIL: mid-line\n", false},
 		{"empty", "", false},
@@ -163,13 +176,93 @@ func TestACappedTimeoutDumpIsNoEvidence(t *testing.T) {
 	if timedOut.Match(out) {
 		t.Fatalf("the fixture kept the timeout line, it does not test the cap: %q", out)
 	}
-	if ShowsFailure(out) {
+	if c.ShowsFailure() {
 		t.Errorf("a truncated timeout dump read as a failed test: %q", out)
+	}
+	if !c.EndedBySignal() {
+		t.Error("the dropped timeout line was not remembered")
 	}
 	if !EndedBySignal([]byte("signal: killed\n")) || !EndedBySignal([]byte("x panic: test timed out after 1s\n")) {
 		t.Error("EndedBySignal missed a kill or a timeout")
 	}
 	if EndedBySignal([]byte("--- FAIL: TestF\nsignal: killed\n")) || EndedBySignal([]byte("ok\n")) {
 		t.Error("EndedBySignal fired on a failed test or on nothing")
+	}
+}
+
+func writeAll(c *Capped, s string, chunk int) {
+	for i := 0; i < len(s); i += chunk {
+		c.Write([]byte(s[i:min(i+chunk, len(s))]))
+	}
+}
+
+// ⛔ D1: the `--- FAIL:` line of a suite that prints more than the cap falls in the
+// dropped middle; the verdict is read from the stream, not from what was kept.
+func TestAFailureInTheDroppedMiddleIsEvidence(t *testing.T) {
+	filler := strings.Repeat(strings.Repeat("x", 99)+"\n", 200)
+	for _, chunk := range []int{1, 7, 100, 4096} {
+		c := &Capped{Head: 64, Tail: 64}
+		writeAll(c, "head\n"+filler+"--- FAIL: TestA (0.00s)\n"+filler+"FAIL\tx\t1.0s\n", chunk)
+		if out := c.Bytes(); failedTest.Match(out) {
+			t.Fatalf("chunk %d: the fixture kept the failure, it does not test the cap: %q", chunk, out)
+		}
+		if !c.ShowsFailure() {
+			t.Errorf("chunk %d: a failure in the dropped middle is not evidence", chunk)
+		}
+	}
+	// The same, with the failure in the middle and a package FAIL line only after it.
+	c := &Capped{Head: 64, Tail: 64}
+	writeAll(c, filler+"    --- FAIL: TestB/sub (0.00s)\n"+filler+"FAIL\tx\t1.0s\n", 33)
+	if !c.ShowsFailure() {
+		t.Error("a subtest failure in the dropped middle is not evidence")
+	}
+	// Dropped output alone fabricates nothing.
+	c = &Capped{Head: 64, Tail: 64}
+	writeAll(c, filler+"FAIL\tx\t1.0s\n", 33)
+	if !c.ShowsFailure() {
+		t.Error("a package FAIL line that ran, with no signal, is the log.Fatal evidence")
+	}
+	// A line cut by the chunks never reads as column 0.
+	c = &Capped{Head: 8, Tail: 8}
+	c.Write([]byte("ab--- FA"))
+	c.Write([]byte("IL: TestX\n"))
+	if c.ShowsFailure() {
+		t.Error("a fragment mid-line read as a failed test")
+	}
+	// A match crossing a chunk boundary is still found, and a signal line before FAIL
+	// withdraws the package line even when the two arrive apart.
+	c = &Capped{Head: 8, Tail: 8}
+	writeAll(c, filler+"signal: killed\nFAIL\tx\t0.2s\n", 5)
+	if c.ShowsFailure() || !c.EndedBySignal() {
+		t.Error("a signal line split across chunks was lost")
+	}
+}
+
+// ⛔ D2: `got signal: hangup` at the end of a chunk is not the end of the output.
+func TestASignalWordAtAChunkEndIsNotTheKill(t *testing.T) {
+	c := &Capped{Head: 64, Tail: 64}
+	c.Write([]byte("handler got signal: hangup"))
+	c.Write([]byte("\nexit status 1\nFAIL\tx\t0.2s\n"))
+	if !c.ShowsFailure() || c.EndedBySignal() {
+		t.Error("a signal word in a message read as a killed binary")
+	}
+}
+
+// ⛔ N-B: a timeout line cut by the head must not leave `panic: test ` as a panic.
+func TestACutTimeoutLineIsNoPanic(t *testing.T) {
+	for _, line := range []string{
+		"panic: test timed out after 5s\nFAIL\tx\t5.0s\n",
+		`{"Action":"output","Package":"x","Output":"panic: test timed out after 5s\n"}` + "\n" + `{"Action":"output","Package":"x","Output":"FAIL\tx\t5.0s\n"}` + "\n",
+	} {
+		for _, chunk := range []int{1, 5, 4096} {
+			c := &Capped{Head: 12, Tail: 16}
+			if line[0] == '{' {
+				c.Head = 80
+			}
+			writeAll(c, line, chunk)
+			if c.ShowsFailure() {
+				t.Errorf("chunk %d: a cut timeout line read as a panic: %q", chunk, c.Bytes())
+			}
+		}
 	}
 }

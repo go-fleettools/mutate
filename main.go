@@ -140,7 +140,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return exitUnread
 	}
 	if runErr != nil {
-		if why := unreadReason(cmd, runErr, out, caught, unread); why != "" {
+		if why := unreadReason(cmd, runErr, out, buf, caught, unread); why != "" {
 			return unreadAnswer(why)
 		}
 	}
@@ -152,7 +152,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	// ⛔ Not when the binary was killed or timed out: a suite that printed
 	// `[build failed]` or an unindented `x.go:3:7: undefined: x` then died of
 	// SIGKILL would read as a mutation to rewrite, and says nothing instead.
-	if runErr != nil && exitset.Sub(cmd) == "test" && exitset.EndedBySignal(out) {
+	if runErr != nil && exitset.Sub(cmd) == "test" && buf.EndedBySignal() {
 		return unreadAnswer("was ended by a signal or a -timeout expiry (its output says so, and shows no failed test)")
 	}
 	if runErr != nil && looksLikeBuildFailure(string(out)) {
@@ -163,7 +163,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 
 	// ⛔ Status 1 from `go test` is a verdict only with a failed test or a panic
 	// to show for it: a test binary killed by SIGKILL exits 1 too.
-	if runErr != nil && noEvidence(cmd, out) {
+	if runErr != nil && noEvidence(cmd, buf) {
 		return unreadAnswer(fmt.Sprintf("exited with status %d but its output shows no failed test, no panic, no fatal error "+
 			"and no package FAIL line without a signal (a killed test binary)", exitCode(runErr)))
 	}
@@ -307,7 +307,7 @@ func exitCode(err error) int {
 // `exit status N`, which is the one classified; `go test` exits 1 when its test
 // binary is killed by a signal, so status 1 needs a failed test or a panic in the
 // output before it is a verdict about the code.
-func unreadReason(cmd []string, runErr error, out []byte, caught, unread exitset.Set) string {
+func unreadReason(cmd []string, runErr error, out []byte, buf *exitset.Capped, caught, unread exitset.Set) string {
 	code := exitCode(runErr)
 	if exitset.Sub(cmd) == "run" && code == 1 {
 		if child, ok := exitset.ChildStatus(out); ok {
@@ -315,7 +315,7 @@ func unreadReason(cmd []string, runErr error, out []byte, caught, unread exitset
 			// ⛔ A wrapper's own `exit status 1` is a verdict of the wrapper, not of a
 			// test: a build error or a crash of the wrapper exits 1 too. Like
 			// `go test`, it needs the output of a failed run to be a failure.
-			if code == 1 && !exitset.ShowsFailure(out) {
+			if code == 1 && !buf.ShowsFailure() {
 				return "exited with status 1 behind go run, and its output shows no failed test, no panic, " +
 					"no fatal error and no package FAIL line without a signal"
 			}
@@ -338,8 +338,8 @@ func unreadReason(cmd []string, runErr error, out []byte, caught, unread exitset
 
 // noEvidence says that a `go test` failure shows neither a failed test nor a
 // panic, so its status 1 is not known to be a verdict about the code.
-func noEvidence(cmd []string, out []byte) bool {
-	return exitset.Sub(cmd) == "test" && !exitset.ShowsFailure(out)
+func noEvidence(cmd []string, buf *exitset.Capped) bool {
+	return exitset.Sub(cmd) == "test" && !buf.ShowsFailure()
 }
 
 func describeExit(err error) string {

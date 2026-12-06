@@ -1,6 +1,7 @@
 package exitset
 
 import (
+	"bytes"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 // `-C dir` is skipped to reach the subcommand. A versioned `go1.27.4` is the go
 // command; `gotest` is `go test` under another name.
 func Sub(cmd []string) string {
+	var sawTest, sawRun bool
 	for i, a := range cmd {
 		// ⛔ `GOPATH=$HOME/go` is an assignment, not the go command: its base name
 		// is "go" and it hid the real one behind it.
@@ -35,24 +37,54 @@ func Sub(cmd []string) string {
 		}
 		kind := isGoCommand(a)
 		if kind == 2 {
-			return "test"
+			sawTest = true
+			continue
 		}
 		if kind == 0 {
 			continue
 		}
+		// ⛔ Each go-like word answers for itself, by the first word that is not a
+		// flag after it, and NO word answers for a later one: `/go` in
+		// `docker run -v /src:/go IMG env CGO_ENABLED=0 go test` is followed by
+		// `env`, and `--name build` and `-u go env` put a subcommand-named word
+		// before the real command. A word that is no subcommand (`golang:1.27`)
+		// says nothing, and the real go command is further on.
+	scan:
 		for j := i + 1; j < len(cmd); j++ {
 			switch s := cmd[j]; {
 			case s == "-C":
 				j++ // its directory
 			case strings.HasPrefix(s, "-"):
 				// another leading flag
+			case s == "test":
+				sawTest = true
+				break scan
+			case s == "run":
+				sawRun = true
+				break scan
 			case goSubcommands[s]:
-				return s
+				break scan
+			default:
+				// Not a subcommand: a flag's value (`-test.run X`) or a wrapper's
+				// word. `test` or `run` further on still counts, and `test` wins:
+				// only a later word, never an earlier one, can be the real command.
+				for _, w := range cmd[j+1:] {
+					switch w {
+					case "test":
+						sawTest = true
+					case "run":
+						sawRun = true
+					}
+				}
+				break scan
 			}
-			// ⛔ Any other word is not a go subcommand: `/go` was a path given to a
-			// wrapper (`docker run -v /src:/go golang:1.27 go test`), and the real go
-			// command is further on. The scan goes on, and the outer loop reaches it.
 		}
+	}
+	switch {
+	case sawTest:
+		return "test"
+	case sawRun:
+		return "run"
 	}
 	return ""
 }
@@ -88,15 +120,102 @@ var goVersioned = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$
 // Capped is a writer that keeps the first Head and the last Tail bytes written to
 // it and counts the rest, so a suite that floods its output cannot take the
 // process down. It is for exec's Stdout and Stderr, which share one writer.
+//
+// ⛔ The evidence is read while the output STREAMS, not from the kept bytes: the
+// `--- FAIL:` line of a suite that prints more than the cap sits in the dropped
+// middle, and reading only the truncated buffer made every such failure UNREAD on
+// every run. ShowsFailure and EndedBySignal answer from what passed through.
 type Capped struct {
 	Head, Tail int
 	head, tail []byte
 	skipped    int
+	seen       seen
+	// carry is the last line or two of the stream, the context a match that
+	// crosses a chunk boundary needs. It starts at a line start, or with a NUL
+	// when the stream was cut mid-line, so a fragment is never read as column 0.
+	carry []byte
+}
+
+// maxCarry bounds carry: a line longer than this loses its context, which can
+// only withdraw evidence.
+const maxCarry = 64 << 10
+
+// seen is what the output has shown so far.
+type seen struct {
+	failedOutput, failedTest, panic, fatal, timedOut, pkgFail, signal bool
+}
+
+func (s *seen) feed(b []byte) {
+	s.failedOutput = s.failedOutput || failedOutput.Match(b)
+	s.failedTest = s.failedTest || failedTest.Match(b)
+	s.panic = s.panic || panicLine.Match(b)
+	s.fatal = s.fatal || fatalLine.Match(b)
+	s.timedOut = s.timedOut || timedOut.Match(b)
+	s.pkgFail = s.pkgFail || pkgFail.Match(b)
+	s.signal = s.signal || signalLine.Match(b)
+}
+
+func (s *seen) showsFailure() bool {
+	// ⛔ `go test -timeout` expiring is a slow suite, not a held guard: it prints a
+	// panic, and a slow machine would read as a mutant killed. It is no evidence.
+	//
+	// ⛔ But a test that FAILED before the timeout is a verdict: the mutant broke an
+	// assertion and hung another test, and reading it UNREAD would repeat on every run
+	// (no record is ever filed). The text `--- FAIL:` is the proof, not a -json fail
+	// event, which test2json also emits for a test that was running when the binary died.
+	if s.failedOutput {
+		return true
+	}
+	if s.timedOut {
+		return false
+	}
+	if s.failedTest || s.panic || s.fatal {
+		return true
+	}
+	return s.pkgFail && !s.signal
+}
+
+func (s *seen) endedBySignal() bool { return (s.signal || s.timedOut) && !s.failedTest }
+
+// ShowsFailure is ShowsFailure of the whole stream written, dropped bytes included.
+func (c *Capped) ShowsFailure() bool {
+	s := c.seen
+	s.signal = s.signal || signalAtEnd.Match(c.carry)
+	return s.showsFailure()
+}
+
+// EndedBySignal is EndedBySignal of the whole stream written.
+func (c *Capped) EndedBySignal() bool {
+	s := c.seen
+	s.signal = s.signal || signalAtEnd.Match(c.carry)
+	return s.endedBySignal()
+}
+
+func (c *Capped) scan(p []byte) {
+	buf := append(append(make([]byte, 0, len(c.carry)+len(p)), c.carry...), p...)
+	c.seen.feed(buf)
+	// New carry: the incomplete last line and the complete line before it.
+	last := bytes.LastIndexByte(buf, '\n') + 1 // start of the incomplete line
+	prev := 0
+	if last > 0 {
+		prev = bytes.LastIndexByte(buf[:last-1], '\n') + 1
+	}
+	switch {
+	case len(buf)-prev <= maxCarry:
+		c.carry = append(c.carry[:0], buf[prev:]...)
+	case len(buf)-last <= maxCarry && last > 0:
+		c.carry = append(c.carry[:0], buf[last:]...)
+	default:
+		c.carry = append(c.carry[:0], 0)
+	}
+	// prev == 0 and the first byte is not a line start only when buf began with a
+	// NUL sentinel, which stays in front.
 }
 
 // Write implements io.Writer; it never fails.
 func (c *Capped) Write(p []byte) (int, error) {
 	n := len(p)
+	c.scan(p)
 	if room := c.Head - len(c.head); room > 0 {
 		k := min(room, len(p))
 		c.head = append(c.head, p[:k]...)
@@ -139,17 +258,24 @@ var (
 	pkgFail = regexp.MustCompile(`(?m)(?:^|"Output":")FAIL(?:\t|\\t)\S+(?:\t|\\t)[0-9.]+s`)
 	// The line go prints when the test binary was ended by a signal (SIGKILL).
 	//
-	// ⛔ Unanchored: a test that printed a partial line first (`fmt.Print("...")`)
-	// puts the text after it on the same line. Matching more only withdraws
-	// evidence, so a false match fails closed. SIGQUIT is go test's own kill of a
+	// ⛔ The text is the exec.ExitError of the test binary, which go test prints on a
+	// line of its own, then its `FAIL pkg` line (testing.go and test.go are the
+	// producers). Not at column 0: a test that printed a partial line first
+	// (`fmt.Print("...")`) puts it after that text. But it must END its line and be
+	// followed at once by the FAIL line (or end the output): a suite that printed
+	// `got signal: hangup` and then called log.Fatal has `exit status 1` between.
+	// In -json the FAIL line is the next event. SIGQUIT is go test's own kill of a
 	// binary that outlives its -timeout, and a CI cancel; it prints `SIGQUIT: quit`
 	// and goes on to `FAIL pkg`, with no `signal:` line.
-	signalLine = regexp.MustCompile(`signal: [a-z]|SIGQUIT: |\*\*\* Test killed`)
+	signalLine = regexp.MustCompile(`(?m)signal: [a-z][a-z ]*(?: \(core dumped\))?` +
+		`(?:\n[ \t]*FAIL\t|\\n"\}\n[^\n]*"Output":"FAIL\\t)` +
+		`|(?:^|[^ ]|[^l] )SIG[A-Z0-9]+: [a-z]|\*\*\* Test killed`)
+	// The same line when it is the last of the output. Kept apart from signalLine:
+	// a streamed chunk ends anywhere, and `got signal: hangup` at the end of one is
+	// not the end of the output.
+	signalAtEnd = regexp.MustCompile(`signal: [a-z][a-z ]*(?: \(core dumped\))?(?:\n?|\\n"\}\n?)\z`)
 	// ⛔ Unanchored, for the same reason, in text and in -json.
 	timedOut = regexp.MustCompile(`panic: test timed out after `)
-	// The marker Capped.Bytes leaves where it dropped output. A forged one only
-	// withdraws evidence.
-	droppedMarker = regexp.MustCompile(`(?m)^\[\.\.\. [0-9]+ bytes of output dropped \.\.\.\]`)
 	// go run's report of its child.
 	childStatus = regexp.MustCompile(`(?m)^exit status (\d+)\s*$`)
 )
@@ -159,35 +285,24 @@ var (
 // failed test, a panic, a runtime `fatal error:`, or a package FAIL line that ran
 // (code that calls log.Fatal or os.Exit(1) prints only that) with no `signal:`
 // line, because a killed test binary prints the same FAIL line.
+//
+// For a stream that went through Capped, use Capped.ShowsFailure: this reads only
+// the bytes it is given.
 func ShowsFailure(out []byte) bool {
-	// ⛔ `go test -timeout` expiring is a slow suite, not a held guard: it prints a
-	// panic, and a slow machine would read as a mutant killed. It is no evidence.
-	//
-	// ⛔ But a test that FAILED before the timeout is a verdict: the mutant broke an
-	// assertion and hung another test, and reading it UNREAD would repeat on every run
-	// (no record is ever filed). The text `--- FAIL:` is the proof, not a -json fail
-	// event, which test2json also emits for a test that was running when the binary died.
-	if failedOutput.Match(out) {
-		return true
-	}
-	if timedOut.Match(out) {
-		return false
-	}
-	if failedTest.Match(out) || panicLine.Match(out) || fatalLine.Match(out) {
-		return true
-	}
-	// ⛔ This rule rests on lines being ABSENT (`signal:`, the timeout panic), and
-	// a capped stream dropped its middle: the `panic: test timed out` line sits
-	// before a goroutine dump that can exceed the tail. On a truncated stream only
-	// positive evidence counts.
-	return pkgFail.Match(out) && !signalLine.Match(out) && !droppedMarker.Match(out)
+	var s seen
+	s.feed(out)
+	s.signal = s.signal || signalAtEnd.Match(out)
+	return s.showsFailure()
 }
 
 // EndedBySignal says whether the output shows the test binary was ended by a
 // signal or a -timeout expiry rather than failing on its own: such a run says
 // nothing about the code, whatever else (a `[build failed]` line) it printed.
 func EndedBySignal(out []byte) bool {
-	return (signalLine.Match(out) || timedOut.Match(out)) && !failedTest.Match(out)
+	var s seen
+	s.feed(out)
+	s.signal = s.signal || signalAtEnd.Match(out)
+	return s.endedBySignal()
 }
 
 // ChildStatus reads the status `go run` reports for its child, the last `exit
