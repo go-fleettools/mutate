@@ -368,19 +368,24 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   and `Fatal` kinds match by name, not by type, so they over-report.
 - Where: every `*_test.go` of the swept files' directory (internal and external
   `_test` packages alike, built or not, because a tag that is on in CI makes it
-  live); the **unexported** functions of that directory's non-test files that no
-  other non-test code mentions (a helper only tests call); and every non-test file
+  live); the functions of that directory's non-test files that no test mentions
+  and non-test code mentions outside their own declaration (a helper any test
+  calls is a site); and every non-test file
   of a package **of the same module** that the tests import and production does
   not. A `recover()` in production code stays allowed.
-- A package-level `recover` shadows the builtin only when its file holds in every
-  build configuration (no `//go:build`, no GOOS/GOARCH suffix); a local or a
+- A package-level `recover` never exempts a call (whether it holds depends on the
+  build, which the scan cannot read; waive the rare legitimate case); a local or a
   parameter named `recover` shadows it, a method `x.recover()` is not a call.
 - Refusal is exit 2, `file:line` for every site on stderr, **no** baseline, no
   mutant run, no verdict, no record filed. `-hook` runs the same scan on the
   commit it judges (`HEAD`, not the working tree) for every pushed file whose
   guards the push changed, and refuses; a push that changes only tests is not
-  judged. `-overlay` in the command or `GOFLAGS` is refused (it swaps files after
-  the scan). The scan refuses a `.go` name that is not a regular file and reads at
+  judged. The command must be `[env K=V...] go test ...` or `offload test
+  [offload flags] ...`; any other (a shell, a Makefile) is refused because it may
+  set build flags this tool cannot read. `-overlay` in the command or `GOFLAGS`
+  (read with `go env GOFLAGS`) is refused (it swaps files after the scan); for
+  offload, forwarding `GOFLAGS` is refused, and the remote GOFLAGS is pinned empty
+  by offload's agent. A package-level `recover` never exempts a call. The scan refuses a `.go` name that is not a regular file and reads at
   most 20000 files of 8 MiB per directory.
 - The waiver is a comment **on the same line as the site** (physical line,
   `//line` directives are ignored): `// mutsweep:recover-ok <reason>`. The reason
