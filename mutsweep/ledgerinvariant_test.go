@@ -185,6 +185,37 @@ func TestASweptGuardOfAnotherUnmergedBranchIsNotThisPushsToRemove(t *testing.T) 
 	}
 }
 
+// go-filesystems nfs, transient-f1, e38ceeb, 2026-12-06: `c.FromArgs = true` set
+// before two refusals of procWrite and cleared after them; both blocks are the
+// base's, byte for byte, and both were reported removed.
+func TestAStatementInsertedBesideAnUnchangedRefusalRemovesNothing(t *testing.T) {
+	src := func(before, after string) string {
+		return "package g\n\ntype call struct{ fromArgs bool }\n\nfunc fail(c *call, st int) {}\n\n" +
+			"func procWrite(c *call, data []byte, off uint64) int {\n" + before +
+			"\tif len(data) > 1024 {\n\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" +
+			"\t// the sum has to be expressible\n" +
+			"\tif off > 1<<63-uint64(len(data)) {\n\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" + after +
+			"\treturn 1\n}\n"
+	}
+	base, head := src("", ""), src("\t// made from the arguments\n\tc.fromArgs = true\n", "\tc.fromArgs = false\n")
+	for _, when := range []string{"never swept", "the base swept on this branch", "the head swept"} {
+		t.Run(when, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{"w.go": base}, map[string]string{"h.go": "package g\n"})
+			if when == "the base swept on this branch" {
+				ciSweep(t, work, "w.go", base)
+			}
+			ciCommit(t, work, "w.go", head)
+			if when == "the head swept" {
+				ciSweep(t, work, "w.go", head)
+			}
+			ciWant(t, judged(t, work))
+			if _, _, why := hookOn(t, work, "gitpush"); strings.Contains(why, "refusal removed") {
+				t.Errorf("the hook still says:\n%s", why)
+			}
+		})
+	}
+}
+
 // Rounds 1 and 5: the name of the branch, or having none, is no part of a guard.
 func TestADeletedSweptGuardIsRefusedUnderAnyBranchName(t *testing.T) {
 	for name, move := range map[string][]string{
