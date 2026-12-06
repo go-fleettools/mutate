@@ -46,7 +46,9 @@ package main
 //     program through the environment, not as an argument (`export
 //     GIT_CONFIG_VALUE_0=$_; make`, `CC=$_ make`), and the programs that run
 //     what a variable holds cannot be listed (round 2 of the review of #58).
-//     `$?`, `$#`, `$$`, `$!`, `${#v}` and `$((…))` are numbers and stay;
+//     `$?`, `$#`, `$$`, `$!`, `${#v}` and `$((…))` are numbers and stay, in
+//     their bare form only: with an operator the expansion yields its word
+//     (`${?:+$_}`), and it is kept text like any other;
 //   - a variable known to make a program run (GIT_*, PAGER, EDITOR, LD_*, …)
 //     that is assigned, declared, named as the target of a nameref, or filled
 //     by a loop, `select`, `read`, `getopts` or `mapfile` (round 3: under
@@ -54,7 +56,10 @@ package main
 //     literal value that does not name gitpush: the GIT_* variables in front
 //     of the gitpush word (the push is judged with them), and a variable set
 //     in front of a command known to run nothing (`GIT_DIR=x true`, `ls`),
-//     which dies with that command.
+//     which dies with that command. git and go are not such commands here:
+//     they are judged inert on their arguments, and they run what EDITOR,
+//     PAGER or GOFLAGS name. The variable is found behind any wrapper (`nice
+//     env PAGER=x make`).
 //
 // A command word with a character outside ASCII is refused in such a command
 // line only: a case-insensitive volume folds `gitpuſh` into the name, and a
@@ -546,8 +551,8 @@ func inertCall(st *syntax.Stmt) bool {
 }
 
 // carries reports an expansion that may yield text: a parameter, a command or a
-// process substitution. `$?`, `$#`, `$$`, `$!`, `${#v}` and an arithmetic
-// expansion yield a number, which cannot be a name.
+// process substitution. The bare `$?`, `$#`, `$$`, `$!`, `${#v}` and an
+// arithmetic expansion yield a number, which cannot be a name.
 func carries(n syntax.Node) bool {
 	found := false
 	syntax.Walk(n, func(x syntax.Node) bool {
@@ -555,7 +560,7 @@ func carries(n syntax.Node) bool {
 		case *syntax.ArithmExp:
 			return false
 		case *syntax.ParamExp:
-			if v.Length || (v.Param != nil && strings.Contains("?#$!", v.Param.Value) && v.Param.Value != "") {
+			if number(v) {
 				return false
 			}
 			found = true
@@ -565,6 +570,18 @@ func carries(n syntax.Node) bool {
 		return !found
 	})
 	return found
+}
+
+// number reports a parameter expansion that yields a number whatever the shell
+// holds: `$?`, `$#`, `$$`, `$!` and `${#v}`, in their BARE form only. With an
+// operator the expansion yields the operator's word, not the number (`${?:+$_}`
+// is `$_`, `${?/0/$_}` and `${!:-$_}` too), and `${!#}` is the last positional
+// parameter (round 3 of the security review of #58).
+func number(v *syntax.ParamExp) bool {
+	if v.Exp != nil || v.Repl != nil || v.Slice != nil || v.Excl || v.Flags != nil || v.NestedParam != nil || len(v.Modifiers) > 0 {
+		return false
+	}
+	return v.Length || (v.Param != nil && v.Param.Value != "" && strings.Contains("?#$!", v.Param.Value))
 }
 
 // assigning refuses an expansion that assigns (`${p:=text}`): it stores a value
@@ -982,9 +999,11 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	if base == "git" {
 		s.res.git = true
 	}
-	if runs && !quietBuiltins[base] && !inert(base, u.argv) {
+	if runs && !quietBuiltins[base] && (readsEnv(base) || !inert(base, u.argv)) {
 		// `GIT_PAGER=x make`: the command, or what it starts, may run what the
 		// variable names. In front of `true` or `ls` it dies with its command.
+		// `EDITOR=x git commit`, `GOFLAGS=-toolexec=x go build`: inert on their
+		// arguments, they run what the variable names.
 		s.unread(st, "a variable that makes a program run, set for a command not known to run nothing, in a script that names gitpush")
 		return
 	}

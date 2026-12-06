@@ -138,6 +138,26 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`readarray LD_PRELOAD < f; make`:                        keeper,
 		`declare -n r=PAGER; make`:                              decl,
 		`\typeset -n r=GIT_EDITOR; make`:                        word,
+		// round 3 (security): `$?` with an operator yields the operator's word,
+		// and `${!#}` is the last positional parameter
+		`export CC=${?:+$_}; make`:      kept,
+		`CC=${$:-$_}; make`:             kept,
+		`CC=${!/0/$_}; make`:            kept,
+		`CC=${#:+$_}; make`:             kept,
+		`CC=${?:0:1}; make`:             kept,
+		`CC=${!#}; make`:                kept,
+		`for f in ${?:+$_}; do :; done`: list,
+		`make <<< ${?:+$_}`:             input,
+		// a wrapper in front of env hides nothing, and git and go run what the
+		// variable names whatever their arguments
+		`nice env PAGER=x make`:                   prefix,
+		`brief -n 40 -- env PAGER=x make`:         prefix,
+		`timeout 5 command env LD_PRELOAD=x make`: prefix,
+		`EDITOR=x git commit -a`:                  prefix,
+		`env VISUAL=x git commit -a`:              prefix,
+		`PAGER=x git log -1`:                      prefix,
+		`GOFLAGS=-toolexec=x go build ./...`:      prefix,
+		`GOFLAGS=-exec=x gotest ./...`:            prefix,
 	} {
 		u := unreadPushes(data + cmd)
 		if len(u) == 0 || !strings.HasPrefix(u[0], want) {
@@ -157,6 +177,10 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`set -e; make`, `set -- a b; make`, `read -r line < f; make`, `getopts ab: o; make`, `mapfile -t lines < f; make`,
 		`shift; make`, `for f in a b; do make; done`, `select f in a b; do make; done`, `export p=q; make`,
 		`while read -r l; do echo "$l"; done < f`,
+		// the braced numbers stay numbers, and a wrapped env keeps its ordinary
+		// variables and its inert commands
+		`n=${?}; make`, `n=${#}; make`, `n=${#a[@]}; make`, `nice env FOO=x make`, `nice env PAGER=cat cat f`,
+		`EDITOR=x true`, `GOFLAGS=-mod=mod ls`, `git commit -a`,
 	} {
 		if p, u := scanCommand(data+cmd, "/a"); len(p) != 0 || len(u) != 0 {
 			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)

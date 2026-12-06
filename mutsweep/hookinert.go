@@ -346,13 +346,20 @@ func (s *cmdReader) runsProgramEnv(x *syntax.CallExpr) bool {
 			return true
 		}
 	}
-	if len(x.Args) > 0 && cmdBase(lit(x.Args[0])) == "env" {
-		for _, w := range x.Args[1:] {
-			name, _, ok := strings.Cut(lit(w), "=")
-			if ok && runsProgram(name) && !(direct && strings.HasPrefix(name, "GIT_")) {
-				return true
-			}
-		}
+	sets := func(w *syntax.Word) bool {
+		name, _, ok := strings.Cut(lit(w), "=")
+		return ok && runsProgram(name) && !(direct && strings.HasPrefix(name, "GIT_"))
 	}
-	return false
+	if len(x.Args) > 0 && cmdBase(lit(x.Args[0])) == "env" && slices.ContainsFunc(x.Args[1:], sets) {
+		return true
+	}
+	// the words unwrap removed: `nice env PAGER=x make`, `brief -- env PAGER=x make`
+	return slices.ContainsFunc(x.Args[:len(x.Args)-len(u.argv)], sets)
+}
+
+// readsEnv reports a command the inert rules judge on its arguments alone, and
+// that runs what a variable names: git (its editor, its pager, an external
+// diff) and go (GOFLAGS carries -toolexec and -exec).
+func readsEnv(base string) bool {
+	return base == "git" || goLike(base)
 }
