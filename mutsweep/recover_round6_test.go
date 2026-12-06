@@ -332,6 +332,28 @@ func TestR6GitTree(t *testing.T) {
 	}
 }
 
+// A call whose function is neither a name nor a selector (an instantiated
+// generic function, an element of a slice) names no callee to follow by its
+// returns, so everything it mentions is followed instead.
+func TestR6CallThroughAnExpression(t *testing.T) {
+	calls, _, err := scanTree(t, map[string]string{
+		"go.mod": modFile, "g.go": lib,
+		"x_test.go": "package x\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n" + // 7 lines
+			"func mk[T any]() func() { return func() { os.Exit(1) } }\n\n" + // 8
+			"func calm[T any]() func() { return func() {} }\n\n" + // 10
+			"var stoppers = []func() func(){func() func() { return func() { os.Exit(1) } }}\n\n" + // 12
+			"var quiet = []func() func(){func() func() { return func() {} }}\n\n" + // 14
+			"func TestF(t *testing.T) {\n\tdefer mk[int]()()\n\tF()\n}\n\n" + // 16, defer 17
+			"func TestG(t *testing.T) {\n\tdefer calm[int]()()\n\tF()\n}\n\n" + // 21, defer 22
+			"func TestH(t *testing.T) {\n\tdefer stoppers[0]()()\n\tF()\n}\n\n" + // 26, defer 27
+			"func TestI(t *testing.T) {\n\tdefer quiet[0]()()\n\tF()\n}\n", // 31, defer 32
+	}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSites(t, "a call through an expression", calls, []string{"x_test.go:17", "x_test.go:27"})
+}
+
 func TestR6RealDir(t *testing.T) {
 	absent := filepath.Join(t.TempDir(), "absent", "dir")
 	if got := realDir(absent); got != absDir(absent) {
