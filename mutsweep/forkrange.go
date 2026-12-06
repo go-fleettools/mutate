@@ -98,6 +98,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // maxRangeCommits bounds the listing: a history with more unpushed commits
@@ -213,14 +214,31 @@ func remoteNetwork(root string) map[string]bool {
 	return nets
 }
 
+// shellFields splits a command line the way a shell does: on space, tab and
+// newline ONLY. strings.Fields also splits on U+00A0, U+2003, U+3000, U+0085, VT,
+// FF and CR, which a shell keeps inside one word, so a line read with it is not
+// the line git receives. Every reader of a gitpush line uses this one.
+func shellFields(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
+}
+
+// oddSpace is a rune a shell does not split on but that is whitespace or a
+// control character: a word holding one is not read, it is judged.
+func oddSpace(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r)
+}
+
 // pushWords reads the words of a gitpush command line the way a shell would,
 // as far as that is safe: redirections are dropped, a word wrapped in one pair
 // of quotes is unwrapped, and a word still holding anything a shell would
 // expand or interpret is a reason to stop, because its value is not its text.
 func pushWords(args string) (words []string, bad string) {
-	f := strings.Fields(args)
+	f := shellFields(args)
 	for i := 0; i < len(f); i++ {
 		w := f[i]
+		if strings.IndexFunc(w, oddSpace) >= 0 {
+			return nil, fmt.Sprintf("the word %q holds whitespace or a control character a shell does not split on", f[i])
+		}
 		if len(gitAssignment(w)) > 0 && isAssignment(w) {
 			return nil, fmt.Sprintf("the command sets %s, which git reads (a push refspec, an insteadOf) and this gate does not", strings.SplitN(w, "=", 2)[0])
 		}
@@ -324,7 +342,11 @@ func deletesOnly(root, args string) bool {
 		return false
 	}
 	for _, spec := range pos[1:] {
-		if del && strings.Contains(spec, ":") || !del && (!strings.HasPrefix(spec, ":") || len(spec) == 1) {
+		// git splits a refspec at its LAST colon and reads ":/text" as a revision, so
+		// outside --delete a deletion is a colon at index 0 then a plain branch name
+		// (which holds no colon, so exactly one).
+		if spec == "" || del && strings.Contains(spec, ":") ||
+			!del && (!strings.HasPrefix(spec, ":") || !isBranchName(root, spec[1:])) {
 			return false
 		}
 	}
@@ -332,14 +354,19 @@ func deletesOnly(root, args string) bool {
 	if err != nil {
 		return false
 	}
+	configured := false // pos[0] names a remote with a url
 	for _, kv := range strings.Split(string(out), "\x00") {
 		k, _, _ := strings.Cut(kv, "\n")
-		k = strings.ToLower(k)
-		if strings.HasPrefix(k, "remote.") && (strings.HasSuffix(k, ".push") || strings.HasSuffix(k, ".mirror")) {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "remote.") && (strings.HasSuffix(lk, ".push") || strings.HasSuffix(lk, ".mirror")) {
 			return false
 		}
+		if len(k) > len("remote.")+len(".url") && strings.EqualFold(k[:len("remote.")], "remote.") &&
+			strings.EqualFold(k[len(k)-len(".url"):], ".url") && k[len("remote."):len(k)-len(".url")] == pos[0] {
+			configured = true
+		}
 	}
-	return true
+	return configured
 }
 
 // destinations names the remote-tracking refs (without refs/remotes/) that a

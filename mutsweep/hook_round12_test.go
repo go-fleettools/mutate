@@ -48,6 +48,8 @@ func TestAnythingButADeleteOnlyPushIsStillJudged(t *testing.T) {
 		"gitpush -C other origin --delete a",
 		"gitpush origin --delete $x",
 		"gitpush origin --delete a:b",
+		"gitpush origin :/drop:feat3",
+		"gitpush origin :/H0:feat3",
 	} {
 		t.Run(line, func(t *testing.T) {
 			work, _ := removalRepoFor(t)

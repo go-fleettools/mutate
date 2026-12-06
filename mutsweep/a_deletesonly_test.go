@@ -13,6 +13,7 @@ import "testing"
 func TestDeletesOnlyReadsItsWordsDirectly(t *testing.T) {
 	root := t.TempDir()
 	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "remote", "add", "origin", "https://example.invalid/o.git")
 	for args, want := range map[string]bool{
 		"origin --delete a":    true,
 		"origin :a :b":         true,

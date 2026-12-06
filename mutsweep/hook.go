@@ -177,7 +177,7 @@ func pushesIn(command, cwd string) []push {
 	var exported []string
 	var out []push
 	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
+		f := shellFields(seg)
 		skip := false
 		var gitEnv []string // GIT_* the command line sets: git reads them, the gate does not
 		if len(f) > 0 && f[0] == "export" {
