@@ -587,11 +587,11 @@ func sweepHolds(p place) bool {
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
-func builds(fn map[string][]place) []bool {
+func builds(fn map[string][]place) (on []bool) {
 	for _, at := range fn {
-		return at[0].on // one file: every place says the same
+		on = at[0].on // one file: every place says the same
 	}
-	return nil
+	return on
 }
 
 // follow names a function that moved by its first name, in every state of chrono
