@@ -244,10 +244,6 @@ type verdictOf struct {
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
-
-	ledgerRead  bool // the branch ledger below was read (ledger)
-	ledgerSwept map[string][]ledgerEntry
-	ledgerErr   error
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -374,25 +370,12 @@ func underSkippedDir(f string) bool {
 }
 
 // markerAdded says whether the generated-code marker of f at HEAD is the push's own:
-// the base held the file without it, or this branch swept the file (a ledger entry
-// names it). A ledger that cannot be read says no: the removal side reports it.
+// the base held the file without it. A file the push creates already marked is
+// generated here; the swept guards a commit of the push held in it before the marker
+// are the removal side's to report (ledger.go: a generated file holds no copy).
 func (v *verdictOf) markerAdded(base, f string) bool {
-	if was, err := gitOut(v.root, "show", base+":"+f); err == nil && !isGenerated(was) {
-		return true
-	}
-	swept, err := v.ledger()
-	return err == nil && len(swept[f]) > 0
-}
-
-// ledger is the branch ledger of the push, read ONCE for the whole verdict: every
-// generated file and the removal check ask for it, and each read is a git history
-// walk.
-func (v *verdictOf) ledger() (map[string][]ledgerEntry, error) {
-	if !v.ledgerRead {
-		v.ledgerSwept, v.ledgerErr = branchLedger(v.root)
-		v.ledgerRead = true
-	}
-	return v.ledgerSwept, v.ledgerErr
+	was, err := gitOut(v.root, "show", base+":"+f)
+	return err == nil && !isGenerated(was)
 }
 
 // judgeFile decides one pushed file, on the refusals the push CHANGED (#24): a
@@ -405,10 +388,9 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
-	// ⛔ A marker the push ADDS to a file this branch swept (a ledger entry names it) or
-	// to a file the base held unmarked does not switch the gate off: the removal side
-	// reads a file as generated only when both sides are (removalsIn), and the sweep
-	// side must not be quieter. A generated file nobody swept is skipped and said.
+	// ⛔ A marker the push ADDS to a file the base held unmarked does not switch the
+	// gate off: the removal side reads a file as generated only when both sides are
+	// (removalsIn), and the sweep side must not be quieter.
 	if isGenerated(src) && !v.markerAdded(base, f) {
 		v.generated = append(v.generated, f)
 		return

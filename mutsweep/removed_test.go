@@ -611,7 +611,8 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			// too and say the same words.
 			return a[0] == "log" && slices.Contains(a, "--name-only")
 		},
-			"NOT JUDGED refusals removed: "},
+			// ⛔ UNREAD, which no waiver reaches: the ledger was not read against the push.
+			"NOT JUDGED branch ledger not read against the push: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
 			"NOT JUDGED g.go: "},
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },
@@ -637,7 +638,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			})
 			v := judged(t, work)
 			found := false
-			for _, u := range v.failed {
+			for _, u := range slices.Concat(v.failed, v.unread) {
 				found = found || strings.HasPrefix(u, strings.TrimPrefix(tc.want, "NOT JUDGED ")) && strings.Contains(u, "git said no")
 			}
 			if !found {

@@ -356,6 +356,11 @@ func TestADeletionOfASweptGuardWithATrailerIsAllowed(t *testing.T) {
 func TestASweptGuardMovedToAHelperIsAllowed(t *testing.T) {
 	work := sweptNew(t)
 	commitNew(t, work, newHelper)
+	// Nothing vouches for the helper's guard until a sweep of these bytes holds it.
+	if v := judged(t, work); len(v.removed) != 1 || !v.removed[0].changed {
+		t.Errorf("an unswept helper answered: removed %q unread %q", removedOf(v), v.unread)
+	}
+	ciClean(t, "n.go", newHelper)
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
 		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
 	}
@@ -448,16 +453,18 @@ func TestWhereThereIsNothingToKeyTheLedgerByNothingIsFiled(t *testing.T) {
 	if err := noteBranch(filepath.Join(plain, "n.go"), []byte(newGuarded), nil); err != nil {
 		t.Errorf("outside a repository: %v", err)
 	}
-	// a detached HEAD
+}
+
+// What is checked out names an entry for a reader and decides nothing: a sweep from
+// a detached HEAD files what it asked like any other.
+func TestADetachedHeadFilesWhatItSwept(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
 	gitIn(t, work, "checkout", "--detach")
 	sweepOf(t, work, newGuarded)
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	if l, _ := readLedger(root); len(l.Branches) != 0 {
-		t.Errorf("a detached HEAD was filed: %+v", l.Branches)
-	}
-	if got, err := branchLedger(root); err != nil || len(got) != 0 {
-		t.Errorf("branchLedger = %v, %v", got, err)
+	l, err := readLedger(root)
+	if err != nil || len(l.Branches) != 1 || len(l.Branches[""]) != 1 || l.Branches[""][0].Cond != "with == nil" {
+		t.Errorf("ledger = %+v, %v", l.Branches, err)
 	}
 }
 
@@ -496,7 +503,7 @@ func TestWhatTheLedgerCannotWriteIsAnError(t *testing.T) {
 		if err := one(work); err == nil {
 			t.Error("a ledger was filed under a file")
 		}
-		if _, err := branchLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))); err == nil {
+		if _, err := readLedger(strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))); err == nil {
 			t.Error("a ledger under a file was read as empty")
 		}
 	})
@@ -631,49 +638,6 @@ func TestEachLedgerFaultIsNamedForWhatItIs(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.not) {
 			t.Errorf("%s: err = %v", name, err)
 		}
-	}
-}
-
-func TestADetachedHeadFilesAndReadsNothing(t *testing.T) {
-	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"n.go": newGuarded})
-	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	_, base, err := baseOf(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go", Fn: "New", Cond: "c", Commit: head, Base: base}}); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, work, "checkout", "--detach")
-	// What the branch swept is still read from a detached HEAD that holds it ...
-	if got, err := branchLedger(root); err != nil || len(got["n.go"]) != 1 {
-		t.Errorf("branchLedger = %v, %v", got, err)
-	}
-	// ... but a sweep from one files nothing.
-	before, _ := readLedger(root)
-	sweepOf(t, work, newGuarded)
-	if after, _ := readLedger(root); len(after.Branches["feature"]) != len(before.Branches["feature"]) || len(after.Branches) != len(before.Branches) {
-		t.Errorf("a detached sweep was filed: %+v", after.Branches)
-	}
-}
-
-func TestAnEditedConditionIsNotFiledButAnExactTwinIs(t *testing.T) {
-	r := func(c, b string) ref { return ref{cond: c, body: b} }
-	was := &fnRefusals{refs: []ref{r("x", "B"), r("y", "B")}}
-	now := &fnRefusals{refs: []ref{r("x", "B"), r("z", "B")}}
-	edited := editedInPlace(was, now)
-	if edited(r("x", "B")) {
-		t.Error("a refusal the base has, as it has it, was taken for an edit")
-	}
-	if !edited(r("z", "B")) {
-		t.Error("y -> z with the same body was not read as an edit")
-	}
-	if edited(r("w", "B")) {
-		t.Error("one lost refusal answered two")
-	}
-	if editedInPlace(nil, now)(r("z", "B")) {
-		t.Error("a function the base did not have was read as edited")
 	}
 }
 

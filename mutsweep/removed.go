@@ -16,9 +16,8 @@ package main
 // names it, and its body, as tokens with the string and character literals
 // blanked, says what it does. `return 0, errors.New("x")` made `return 0, nil` is
 // the refusal turned into a success, which is a removal; a changed MESSAGE is not.
-// An `if` whose condition can never be true (`false && C`, `!true`, `x && !x`,
-// `C && len(p) < 0`) is no refusal at all, so neutralising a guard that way is a
-// removal too.
+// An `if` whose condition can never be true (`false && C`, `!true`) is no refusal
+// at all, so neutralising a guard that way is a removal too.
 //
 // # WHAT IS "GONE", AND WHAT IS NOT
 //
@@ -71,7 +70,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
-	"go/constant"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -84,7 +82,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -106,12 +103,6 @@ type ref struct {
 	body string
 	ors  []string
 	line int // where the `if` starts; not part of what the refusal is (id)
-	// swept marks a refusal that came from the ledger, not from the base's tree: a
-	// guard of this branch's own, whose body is a draft's. See removedFrom.
-	swept bool
-	// dead marks a guard no input makes fire (deadCond). It is read on the HEAD side
-	// only (removedFrom): the base's and the ledger's refusals are never dropped for it.
-	dead bool
 }
 
 func (r ref) id() string { return r.cond + "\x00" + r.body }
@@ -185,375 +176,6 @@ func orsOf(fset *token.FileSet, e ast.Expr) []string {
 		return append(orsOf(fset, b.X), orsOf(fset, b.Y)...)
 	}
 	return []string{norm(fset, e)}
-}
-
-// andTerms is the operands of the top-level `&&` chain of a condition, each
-// normalised; a condition that does not parse is one term of its own text.
-func andTerms(cond string) []string {
-	e, err := parser.ParseExpr(cond)
-	if err != nil {
-		return []string{cond}
-	}
-	fset := token.NewFileSet()
-	var out []string
-	var walk func(x ast.Expr)
-	walk = func(x ast.Expr) {
-		switch y := x.(type) {
-		case *ast.ParenExpr:
-			walk(y.X)
-		case *ast.BinaryExpr:
-			if y.Op == token.LAND {
-				walk(y.X)
-				walk(y.Y)
-				return
-			}
-			out = append(out, norm(fset, x))
-		default:
-			out = append(out, norm(fset, x))
-		}
-	}
-	walk(e)
-	return out
-}
-
-// holds says whether the condition head still asks what the condition entry
-// asked: the same condition, or the entry's `&&` operands all kept and another
-// added (a strengthening). Never a weakening: `entry || x` is not held, and a
-// text that merely CONTAINS the entry (`cerr != nil` for `err != nil`) is not.
-func holds(head, entry string) bool {
-	have := andTerms(head)
-	for _, t := range andTerms(entry) {
-		if !slices.Contains(have, t) {
-			return false
-		}
-	}
-	return true
-}
-
-// predeclaredTypes are the type names a conversion `T(x)` may spell.
-var predeclaredTypes = []string{
-	"any", "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
-	"int", "int8", "int16", "int32", "int64", "rune", "string",
-	"uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
-}
-
-// isTypeExpr says whether e can only be a type: the callee of a conversion.
-func isTypeExpr(e ast.Expr) bool {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return isTypeExpr(x.X)
-	case *ast.Ident:
-		return slices.Contains(predeclaredTypes, x.Name)
-	case *ast.StarExpr, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StructType:
-		return true
-	}
-	return false
-}
-
-// zeroExpr says whether e is a zero value, however it is spelled: nil, false, a
-// numeric or string literal of zero, an empty composite literal (`T{}`), or a
-// conversion of one (`error(nil)`, `int(0)`).
-func zeroExpr(e ast.Expr) bool {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return zeroExpr(x.X)
-	case *ast.Ident:
-		return x.Name == "nil" || x.Name == "false"
-	case *ast.BasicLit:
-		v := constant.MakeFromLiteral(x.Value, x.Kind, 0)
-		switch v.Kind() {
-		case constant.String:
-			return constant.StringVal(v) == ""
-		default: // numbers and characters; Sign reads an unknown value as 1
-			return constant.Sign(v) == 0
-		}
-	case *ast.CompositeLit:
-		return len(x.Elts) == 0
-	case *ast.CallExpr:
-		return len(x.Args) == 1 && isTypeExpr(x.Fun) && zeroExpr(x.Args[0])
-	}
-	return false
-}
-
-// bareZeroReturn says whether a refusal's body (bodyTokens, which parse as a
-// block) does nothing but return zero values, whatever their spelling: a guard
-// whose body became that no longer refuses. A body that does not parse is not one.
-func bareZeroReturn(body string) bool {
-	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\nfunc _() "+body, 0)
-	if err != nil {
-		return false
-	}
-	fd := f.Decls[0].(*ast.FuncDecl)
-	return fd.Body != nil && len(fd.Body.List) == 1 && zeroReturn(fd.Body.List[0])
-}
-
-// zeroReturn says whether s is a return of zero values only.
-func zeroReturn(s ast.Stmt) bool {
-	ret, ok := s.(*ast.ReturnStmt)
-	return ok && !slices.ContainsFunc(ret.Results, func(e ast.Expr) bool { return !zeroExpr(e) })
-}
-
-// conjuncts is the operands of the top-level `&&` chain of e.
-func conjuncts(e ast.Expr) []ast.Expr {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return conjuncts(x.X)
-	case *ast.BinaryExpr:
-		if x.Op == token.LAND {
-			return append(conjuncts(x.X), conjuncts(x.Y)...)
-		}
-	}
-	return []ast.Expr{e}
-}
-
-// unparen strips the parentheses around e.
-func unparen(e ast.Expr) ast.Expr {
-	for p, ok := e.(*ast.ParenExpr); ok; p, ok = e.(*ast.ParenExpr) {
-		e = p.X
-	}
-	return e
-}
-
-// complement is the comparison operator that is true exactly when op is not.
-var complement = map[token.Token]token.Token{
-	token.EQL: token.NEQ, token.NEQ: token.EQL,
-	token.LSS: token.GEQ, token.GEQ: token.LSS,
-	token.GTR: token.LEQ, token.LEQ: token.GTR,
-}
-
-// neverBoth says whether no input makes a and b both true: one is the negation of
-// the other, or they are the opposite comparisons of the same operands, or the same
-// operand is asked equal to two different literals.
-func neverBoth(a, b ast.Expr) bool {
-	fset := token.NewFileSet()
-	if negates(fset, a, b) || negates(fset, b, a) {
-		return true
-	}
-	ca, aok := unparen(a).(*ast.BinaryExpr)
-	cb, bok := unparen(b).(*ast.BinaryExpr)
-	return aok && bok && norm(fset, ca.X) == norm(fset, cb.X) && contradict(fset, ca, cb)
-}
-
-// contradict says whether two comparisons of the same left operand are never both
-// true: opposite operators over the same right operand, or `==` to two different
-// literals of one kind.
-func contradict(fset *token.FileSet, ca, cb *ast.BinaryExpr) bool {
-	if norm(fset, ca.Y) == norm(fset, cb.Y) {
-		return complement[ca.Op] == cb.Op
-	}
-	la, lok := ca.Y.(*ast.BasicLit)
-	lb, mok := cb.Y.(*ast.BasicLit)
-	if !(ca.Op == token.EQL && cb.Op == token.EQL && lok && mok && la.Kind == lb.Kind) {
-		return false
-	}
-	// ⛔ Compared as VALUES (go/constant), not as spellings: `x == 1 && x == 0x1` and
-	// "a" against `a` are one value, and satisfiable.
-	va, vb := constant.MakeFromLiteral(la.Value, la.Kind, 0), constant.MakeFromLiteral(lb.Value, lb.Kind, 0)
-	return constant.Compare(va, token.NEQ, vb) // false when either is Unknown
-}
-
-// negates says whether n is `!x`, x being the expression it is asked against.
-func negates(fset *token.FileSet, n, x ast.Expr) bool {
-	u, ok := unparen(n).(*ast.UnaryExpr)
-	return ok && u.Op == token.NOT && norm(fset, unparen(u.X)) == norm(fset, unparen(x))
-}
-
-// neverTrue says whether no input makes the single comparison e true: `x < x`, or
-// a length or capacity below zero.
-func neverTrue(e ast.Expr) bool {
-	b, ok := unparen(e).(*ast.BinaryExpr)
-	return ok && (selfOrdered(b) || negativeLen(b))
-}
-
-// selfOrdered says whether b is `x < x` or `x > x`.
-func selfOrdered(b *ast.BinaryExpr) bool {
-	return (b.Op == token.LSS || b.Op == token.GTR) && norm(token.NewFileSet(), b.X) == norm(token.NewFileSet(), b.Y)
-}
-
-// negativeLen says whether b is `len(..) < 0` or `cap(..) < 0`.
-func negativeLen(b *ast.BinaryExpr) bool {
-	call, isCall := unparen(b.X).(*ast.CallExpr)
-	lit, isLit := unparen(b.Y).(*ast.BasicLit)
-	return isCall && isLit && b.Op == token.LSS && lit.Value == "0" && lenOrCap(call.Fun)
-}
-
-func lenOrCap(e ast.Expr) bool {
-	fn, isIdent := e.(*ast.Ident)
-	return isIdent && (fn.Name == "len" || fn.Name == "cap")
-}
-
-// pureCond says whether evaluating e twice gives the same value and does nothing
-// else: identifiers, literals, selectors (a field or a qualified name) and operators,
-// and the builtin len and cap of such operands. A call, a receive, or an index or
-// slice of one (`f()[0]`) is not pure: `next() == 1 && next() == 2` is satisfiable,
-// and `more() && !more()` too (go.dev/ref/spec#Order_of_evaluation: operands are
-// evaluated left to right, each call is its own evaluation). A method value is a
-// selector and cannot be told from a field by syntax; it can only be compared with
-// nil, which is the same value both times.
-func pureCond(e ast.Expr) bool {
-	pure := true
-	ast.Inspect(e, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CallExpr:
-			if !lenOrCap(x.Fun) || len(x.Args) != 1 {
-				pure = false
-			}
-		case *ast.UnaryExpr:
-			if x.Op == token.ARROW {
-				pure = false
-			}
-		}
-		return pure
-	})
-	return pure
-}
-
-// deadCond says whether the condition can never be true because of an operand of
-// its `&&` chain: a constant false, a comparison no value passes, or two operands
-// no input satisfies together (`x && !x`). A condition that does not parse is not,
-// and neither is one that is not pureCond: it can give another value the second time.
-// It reads syntax only: a `len(p) < 0` over a shadowed `len` is not seen.
-//
-// ⛔ It is used on the HEAD side only (removalsIn): a dead HEAD guard cannot answer a
-// refusal. It never drops or excuses a refusal of the base or of the ledger: a
-// base guard such as `next() == 1 && next() == 2` that a branch deletes is refused.
-func deadCond(cond string) bool {
-	e, err := parser.ParseExpr(cond)
-	if err != nil || !pureCond(e) {
-		return false
-	}
-	terms := conjuncts(e)
-	for i, t := range terms {
-		if alwaysFalse(t) || neverTrue(t) {
-			return true
-		}
-		for _, u := range terms[:i] {
-			if neverBoth(u, t) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// refusesBody says whether a guard body (bodyTokens) is SEEN to refuse (strict): its
-// LAST statement is a panic of a value that is not zero, a t.Fatal*, log.Fatal* or an
-// os.Exit of a non-zero literal (by value), or a return whose last result is a call
-// with at least one argument that is not nil (`fmt.Errorf("x")`, `errors.New("x")`,
-// a wrapping call). A name or selector never counts (`return e`, `return x.err`: the
-// AST does not say it is not a nil error declared elsewhere), nor a literal (its type
-// is unknown), nor `errors.Join()`. A denylist of the spellings of "success" cannot be
-// completed, so what is not seen to refuse is not one. A body that does not parse is
-// not one.
-func refusesBody(body string) bool {
-	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\nfunc _() "+body, 0)
-	if err != nil {
-		return false
-	}
-	fd := f.Decls[0].(*ast.FuncDecl)
-	if fd.Body == nil || len(fd.Body.List) == 0 {
-		return false
-	}
-	switch last := fd.Body.List[len(fd.Body.List)-1].(type) {
-	case *ast.ReturnStmt:
-		return len(last.Results) > 0 && refusingResult(last.Results[len(last.Results)-1])
-	case *ast.ExprStmt:
-		c, ok := last.X.(*ast.CallExpr)
-		return ok && refusingCall(c)
-	}
-	return false
-}
-
-// refusingResult says whether e, the last result of a return, is seen to be a
-// refusal: a CALL with at least one argument that is not nil, and that is not the
-// conversion of a zero value (`fmt.Errorf("x")`, `errors.New("x")`, a wrapping call).
-// A bare name or selector never counts (`return e` may be a nil error declared
-// elsewhere), nor a call with no argument (`errors.Join()` is nil), nor a literal:
-// the AST does not say whether the result is an error.
-func refusingResult(e ast.Expr) bool {
-	c, ok := unparen(e).(*ast.CallExpr)
-	return ok && !zeroExpr(c) && slices.ContainsFunc(c.Args, func(a ast.Expr) bool {
-		id, isID := unparen(a).(*ast.Ident)
-		return !isID || id.Name != "nil"
-	})
-}
-
-// refusingCall says whether c ends the path in failure: panic of a value that is not
-// zero, t.Fatal, t.Fatalf, t.Fatalln (or log's), or os.Exit of a non-zero literal,
-// compared by value (`0x0` and `00` are zero).
-func refusingCall(c *ast.CallExpr) bool {
-	switch fn := c.Fun.(type) {
-	case *ast.Ident:
-		// Only a nil panics with nothing worth the name: a message is no zero value, and
-		// bodyTokens blanks every string to "", so a string is never read as zero here.
-		if fn.Name != "panic" || len(c.Args) != 1 {
-			return false
-		}
-		id, isID := unparen(c.Args[0]).(*ast.Ident)
-		return !isID || id.Name != "nil"
-	case *ast.SelectorExpr:
-		x, ok := fn.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		switch fn.Sel.Name {
-		case "Fatal", "Fatalf", "Fatalln":
-			return slices.Contains([]string{"t", "b", "f", "tb", "log"}, x.Name)
-		case "Exit":
-			if x.Name != "os" || len(c.Args) != 1 {
-				return false
-			}
-			lit, isLit := unparen(c.Args[0]).(*ast.BasicLit)
-			return isLit && lit.Kind == token.INT && !zeroExpr(lit)
-		}
-	}
-	return false
-}
-
-// neutered says whether the HEAD guard r, of a condition that holds the ledger entry
-// b, does NOT answer it. It answers only when (a) its body is byte-identical to the
-// entry's, or (b) to that of a guard the base holds (unchanged is the set of the
-// bodies of the base's own guards of the function: the push did not change it), or (c) it is seen to refuse (refusesBody, strict). (A condition no
-// input satisfies is no refusal at all, see funcsOf.)
-func neutered(r, b ref, unchanged map[string]bool) bool {
-	return r.body != b.body && !unchanged[r.body] && !refusesBody(r.body)
-}
-
-// holdSwept settles which of the ledger entries among rest HEAD's guards still hold:
-// a guard holds an entry when its condition is the entry's, or the entry's with more
-// `&&` operands, and it was not neutered. Each guard answers ONE entry, and the
-// choice is a maximum bipartite matching (augmenting paths), so no entry is refused
-// that another assignment would have kept. It returns, per entry of rest, whether it
-// is held, and the guards no entry used.
-func holdSwept(rest, spare []ref, unchanged map[string]bool) (held []bool, left []ref) {
-	held = make([]bool, len(rest))
-	owner := make([]int, len(spare)) // the entry using each guard, or -1
-	for j := range owner {
-		owner[j] = -1
-	}
-	var augment func(i int, seen []bool) bool
-	augment = func(i int, seen []bool) bool {
-		for j, s := range spare {
-			if seen[j] || !holds(s.cond, rest[i].cond) || neutered(s, rest[i], unchanged) {
-				continue
-			}
-			seen[j] = true
-			if owner[j] < 0 || augment(owner[j], seen) {
-				owner[j] = i
-				return true
-			}
-		}
-		return false
-	}
-	for i, b := range rest {
-		held[i] = b.swept && augment(i, make([]bool, len(spare)))
-	}
-	for j, s := range spare {
-		if owner[j] < 0 {
-			left = append(left, s)
-		}
-	}
-	return held, left
 }
 
 // alwaysFalse reads the conditions that no input makes true: `false`, and the
@@ -661,20 +283,18 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found.
 		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
+		if alwaysFalse(ifs.Cond) {
+			continue // a guard that cannot fire refuses nothing
+		}
 		fr := out[packageLevel]
 		for _, fd := range decls {
 			if g.line >= fset.Position(fd.Pos()).Line && g.line <= fset.Position(fd.End()).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
 			}
 		}
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, false, deadCond(g.cond)})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line})
 	}
 	return out, nil
-}
-
-// live is refs without the guards that cannot fire.
-func live(refs []ref) []ref {
-	return slices.DeleteFunc(slices.Clone(refs), func(r ref) bool { return r.dead })
 }
 
 // pkgFuncs is the refusals of a package: file (repo-relative) -> function key.
@@ -696,7 +316,7 @@ func freshConds(base, head pkgFuncs) map[string]int {
 	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
 		for _, fns := range pkg {
 			for _, fn := range fns {
-				for _, r := range live(fn.refs) {
+				for _, r := range fn.refs {
 					count[fn.bare+"\x00"+r.cond] += sign
 				}
 			}
@@ -718,7 +338,7 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 					continue
 				}
 				seen[c] = true
-				for _, r := range live(c.refs) {
+				for _, r := range c.refs {
 					if k := c.bare + "\x00" + r.cond; left[k] > 0 {
 						left[k]--
 						got[r.cond]++
@@ -806,32 +426,10 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		}
 		spare := slices.Clone(now.refs)
 		helped := newCallee(now, byName, fresh)
-		var unmatched, rest []ref
+		var unmatched []ref
 		for _, b := range was.refs {
-			if !take(&spare, func(r ref) bool { return r.id() == b.id() }) {
-				rest = append(rest, b)
-			}
-		}
-		// ⛔ A guard of the ledger that HEAD still holds, with the same condition or
-		// strengthened by an `&&` (a draft edited before its commit), is not removed:
-		// its body is a draft's, and the base never had it. Each HEAD guard answers
-		// ONE entry (a maximum matching, holdSwept); a body made a bare return of
-		// zero values, or a condition made one no input satisfies, which the draft's
-		// was not, is a removal.
-		// ⛔ A HEAD guard that no input fires (deadCond, pure operands only) is the
-		// base's own when it is unchanged (the exact matching above), and answers
-		// nothing else.
-		spare = live(spare)
-		unchanged := map[string]bool{}
-		for _, b := range was.refs {
-			if !b.swept {
-				unchanged[b.body] = true
-			}
-		}
-		held, spare := holdSwept(rest, spare, unchanged)
-		for i, b := range rest {
 			switch {
-			case held[i]:
+			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:
@@ -937,7 +535,10 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 // removalsIn is what the push removes from one file it modifies or deletes.
 // broken says err is a file of the HEAD side that the build includes and that does
 // not parse: a refusal, where any other err is only said.
-func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal, broken bool, err error) {
+//
+// It reads the base's tree against the pushed one and nothing else: what a sweep
+// of the branch asked about is judged on its own, by content (ledger.go).
+func removalsIn(was, now source, f string) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
 	old, err := pkgOf(was, dir)
 	if err != nil {
@@ -952,10 +553,7 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 		var pe *parseError
 		return nil, errors.As(err, &pe), err
 	}
-	// What a callee ADDED is read against the real base, before the ledger.
 	fresh := freshConds(old.funcs, cur.funcs)
-	// What this branch's sweeps asked about counts as the base's: see ledger.go.
-	overlay(old.funcs, f, seenInRange(was.root, was.ref, now.ref, f, swept))
 	if isGenerated(oldSrc) && isGenerated(cur.src[f]) {
 		return nil, false, nil // regenerated, not edited: the generator is what holds it
 	}
@@ -1008,12 +606,10 @@ func strayTrailers(root, base string) (map[string]bool, error) {
 
 // touchedFiles is the Go files the push names. It asks for the commits' own names,
 // not the net diff, so a guard added and deleted inside the push is still named;
-// -z, so a non-ASCII name is the raw one the ledger holds; and a merge commit is
-// shown against its FIRST parent (what the merge brought onto this branch), so a
-// file only an evil merge changed is named, without the noise of every file the
-// other side changed (those are named by their own commits when the push holds
-// them). With worktree the commit being made is not in the range: the index and
-// working tree against base are named too, added files included.
+// -z, so a non-ASCII name is the raw one; and a merge commit is shown against its
+// FIRST parent (what the merge brought onto this branch). With worktree the commit
+// being made is not in the range: the index and working tree against base are
+// named too, added files included.
 func touchedFiles(root, base string, worktree bool) ([]string, error) {
 	out, err := gitOut(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--full-history", "--diff-merges=first-parent", base+"..HEAD", "--", "*.go")
 	if err != nil {
@@ -1027,7 +623,9 @@ func touchedFiles(root, base string, worktree bool) ([]string, error) {
 		}
 		all += "\x00" + string(more)
 	}
-	return judgedFilesZ(all), nil
+	files := judgedFilesZ(all)
+	slices.Sort(files)
+	return slices.Compact(files), nil
 }
 
 // judgedFilesZ is judgedFiles for the NUL-separated names of a `-z` listing, used as
@@ -1043,137 +641,6 @@ func judgedFilesZ(list string) []string {
 	return out
 }
 
-// pkgReadOf is a package read once: its refusals, or why it could not be.
-type pkgReadOf struct {
-	read pkgRead
-	err  error
-}
-
-// movedTo says whether a file of the push, in f's directory, now defines a
-// function that a ledger entry of f guards: the draft's function was committed
-// in another file. A package that cannot be read answers true, so that f is
-// judged and the unreadable package is said there.
-func movedTo(root, head, f string, touched []string, entries []ledgerEntry, pkgs map[string]pkgReadOf) bool {
-	dir := path.Dir(f)
-	var near []string
-	for _, t := range touched {
-		if path.Dir(t) == dir {
-			near = append(near, t)
-		}
-	}
-	if len(near) == 0 {
-		return false
-	}
-	p, ok := pkgs[dir]
-	if !ok {
-		p.read, p.err = pkgOf(source{root, head}, dir)
-		pkgs[dir] = p
-	}
-	if p.err != nil {
-		return true
-	}
-	for _, t := range near {
-		for _, e := range entries {
-			if p.read.funcs[t][e.Fn] != nil {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// maxRangeCommits bounds the commits seenInRange reads; past it every entry stays.
-const maxRangeCommits = 300
-
-// seenInRange keeps of the entries of file f those a push can remove. The base's
-// guards are judged on the base itself, so an entry stands for a guard BEYOND the
-// ones the base holds: it is kept only when some commit of base..head held more
-// guards of that function and condition than the base does AND the head holds fewer
-// than that commit did (committed in the push, dropped by a later commit of it). A
-// guard no commit of the push ever held is a draft swept and reverted before any
-// commit; one the head still holds is an addition, whatever body an earlier commit
-// gave it: the push neither adds nor removes the first, and removes none of the second.
-// While a key may lose a guard, EVERY entry of it is kept, not as many as may be lost:
-// which entry stands for the dropped guard is the body comparison's to say, and keeping
-// all of them sends more entries to it, so none is excused by a count (round 7).
-// The condition alone counts, not the body: a commit that held the guard with
-// another body held it, and the removal is judged on the body after. Any doubt (git
-// failing, a file that does not parse, too many commits) keeps every entry.
-func seenInRange(root, base, head, f string, extra []ledgerEntry) []ledgerEntry {
-	if len(extra) == 0 {
-		return extra
-	}
-	headRev, to := head, head // headRev "" is the working tree, which the range ends at HEAD
-	if to == "" {
-		to = "HEAD"
-	}
-	out, err := gitOut(root, "rev-list", "--max-count="+strconv.Itoa(maxRangeCommits+1), base+".."+to)
-	if err != nil {
-		return extra
-	}
-	commits := strings.Fields(string(out))
-	if len(commits) > maxRangeCommits {
-		return extra
-	}
-	counts := func(rev string) (map[[2]string]int, error) {
-		var src []byte
-		var err error
-		if rev == "" { // the working tree
-			src, err = readSource(filepath.Join(root, filepath.FromSlash(f)))
-		} else {
-			src, err = gitOut(root, "show", rev+":"+f)
-		}
-		if err != nil {
-			return nil, nil // the file is absent from this revision
-		}
-		fns, err := funcsOf(".", f, src)
-		if err != nil {
-			return nil, err
-		}
-		n := map[[2]string]int{}
-		for fn, refs := range fns {
-			for _, r := range refs.refs {
-				n[[2]string{fn, r.cond}]++
-			}
-		}
-		return n, nil
-	}
-	held, err := counts(base)
-	if err != nil {
-		return extra
-	}
-	atHead, err := counts(headRev)
-	if err != nil {
-		return extra
-	}
-	peak := map[[2]string]int{} // the most guards of a key any commit of the range held
-	for _, c := range commits {
-		n, err := counts(c)
-		if err != nil {
-			return extra
-		}
-		for k, v := range n {
-			peak[k] = max(peak[k], v)
-		}
-	}
-	// What a push can remove of a key: the guards beyond the base's that a commit
-	// held (peak - base) and the head no longer holds (peak - head), whichever is
-	// fewer. A guard the base never held and the head still holds is an addition,
-	// whatever body an earlier commit gave it.
-	beyond := map[[2]string]int{}
-	for k, v := range peak {
-		beyond[k] = max(0, min(v-held[k], v-atHead[k]))
-	}
-	var res []ledgerEntry
-	for _, e := range extra {
-		k := [2]string{e.Fn, e.Cond}
-		if beyond[k] > 0 { // which of several entries stands for the dropped guard is the body's to say
-			res = append(res, e)
-		}
-	}
-	return res
-}
-
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -1187,39 +654,17 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	swept, err := v.ledger()
+	// What a sweep vouched for and the push committed, then dropped: by content alone.
+	swept, err := sweptRemovals(v.root, base, worktree)
 	if err != nil {
+		// ⛔ Not judged is refused: a ledger that cannot be read against the push
+		// vouches for nothing, and excuses nothing.
 		v.unread = append(v.unread, err.Error())
-	}
-	files := judgedFilesZ(string(list))
-	var touched []string // what the push changes at all, asked once and only if needed
-	asked := false
-	pkgs := map[string]pkgReadOf{}
-	for _, f := range slices.Sorted(maps.Keys(swept)) {
-		if slices.Contains(files, f) {
-			continue
-		}
-		// A file the push does not touch loses nothing: a guard the base holds is
-		// still there, and one the base lacks that some commit of the push held would
-		// be removed by a commit naming the file (seenInRange). Content decides, never
-		// a branch name.
-		if !asked {
-			asked = true
-			if touched, err = touchedFiles(v.root, base, worktree); err != nil {
-				v.failed = append(v.failed, "refusals removed: "+err.Error())
-				return
-			}
-		}
-		// A file the base does not hold has no guard to lose unless the push names it.
-		// A function the push moved to another file of the package is the file's own
-		// removal.
-		if slices.Contains(touched, f) || movedTo(v.root, head, f, touched, swept[f], pkgs) {
-			files = append(files, f)
-		}
+		return
 	}
 	var gone []removal
-	for _, f := range files {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, swept[f])
+	for _, f := range judgedFilesZ(string(list)) {
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
@@ -1231,6 +676,11 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 			v.failed = append(v.failed, f+": "+err.Error())
 		}
 		gone = append(gone, g...)
+	}
+	for _, r := range swept {
+		if !slices.Contains(gone, r) { // the base side already says it
+			gone = append(gone, r)
+		}
 	}
 	if len(gone) == 0 {
 		return

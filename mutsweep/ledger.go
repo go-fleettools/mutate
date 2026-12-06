@@ -1,127 +1,56 @@
 package main
 
-// # THE REFUSALS A REPOSITORY'S BRANCHES HAVE SWEPT
+// # THE REFUSALS A REPOSITORY'S SWEEPS HAVE ASKED ABOUT
+//
+// THE INVARIANT. It is the whole of what a ledger entry means; nothing below adds
+// a case to it.
+//
+//  1. A guard IS its content: its normalised condition and the tokens of its body
+//     (ref.id). File, function, line, branch name and the commit an entry was filed
+//     at are never part of it: they only say where a removal is printed.
+//  2. base is the merge base with the remote's default branch; the push is the
+//     commits of base..HEAD and, before its last commit exists, the working tree.
+//  3. An entry COUNTS only while a commit of base..HEAD holds more copies of its
+//     content than base does. Anything else (a draft never committed, another
+//     branch's guard, a commit reset away) vouches for nothing and removes nothing.
+//  4. A content that counts is GONE when the head holds fewer copies than the push
+//     held at its most. It is answered only by a guard the head gained since then,
+//     with the same condition or the same body, that a sweep of the head's own
+//     bytes holds (asked, nothing survived). Otherwise it is "refusal removed".
+//  5. What cannot be read (ledger, range, tree) is UNREAD, and UNREAD is refused.
+//
+// # WHY
 //
 // The deleted-refusal check (removed.go) compares a push with its BASE. A guard
 // written on the branch is in no base: an agent wrote `with == nil` in a new file,
-// the sweep said SURVIVED, and the guard was deleted before the push -- the
-// 12th recurrence of the standing rule (2026-12-01). The base-to-head diff never
-// held it.
+// the sweep said SURVIVED, and the guard was deleted before the push (the 12th
+// recurrence of the standing rule, 2026-12-01). So a sweep that files its records
+// also files, in a ledger under the user config directory (never inside the
+// repository, keyed by the git COMMON directory so every worktree finds it), the
+// condition and body of each refusal it asked about.
 //
-// So a sweep that files its records also files, in a ledger under the user config
-// directory (never inside the repository), each refusal it asked about: file,
-// function, condition, body, the HEAD it was seen at, the merge base it was seen
-// against, and the branch. The ledger is keyed by the repository's git COMMON
-// directory, so a second worktree, `checkout -b` and `branch -m` all find it. The
-// gate treats each entry that applies as one more refusal of the base: absent from
-// the head, and not answered by a Refusal-Removed trailer, it is a removal,
-// refused whatever the waiver.
+// Five rounds of review then showed that every rule about WHO an entry belongs to
+// (the branch's name, the commit it was seen at, its function, the shape of its new
+// body) has a neighbour that slips past it: `branch -m`, `checkout -b`, a detached
+// HEAD, `return e` for `return nil`. And each such rule also refused pushes that
+// removed nothing: a draft never committed, a body a later commit extended. The
+// invariant asks one question of the push's own trees, and no other.
 //
-// An entry applies to a push when its merge base is an ancestor of HEAD AND one of:
-// it was filed from the branch being pushed (so a rebase keeps it), its commit is
-// an ancestor of HEAD (so a new or renamed branch keeps it), or its commit is not
-// an object this repository knows.
+// The copies are counted over the Go files the push names (touchedFiles), as a
+// multiset: moving a guard between two of them, or renaming its function, changes
+// no count. A generated file and a file that does not parse hold no copy.
 //
-// ⛔ AN ENTRY THE BASE ALREADY HOLDS IS SKIPPED (overlay). The ledger is the
-// repository's, so it holds drafts of the working tree that another branch swept
-// while it sat on an old commit, and whose body never reached any history. Such a
-// draft names a commit that is an ancestor of HEAD, so it applied, and its body
-// was in no base, so it read as a refusal the push removed -- on a push that left
-// the function as the base has it (go-hamadryad/hamadryad, 2026-12-03). The test
-// is on CONTENT, never on a branch name (a name is spoofable: a tag of the same
-// name, a case-folding filesystem, `branch -m`): an entry whose file and function
-// the base tree already holds with the SAME condition AND body adds nothing,
-// because that guard is the base's own and the ordinary base-to-head diff judges it,
-// refusing its deletion: each base guard answers ONE entry. An entry sharing only
-// the CONDITION of a base guard is its own entry (a second `err != nil` the branch
-// added, swept with -only, is judged). An entry swept twice (same function,
-// condition and body) is one; entries are never merged for any other reason, and a
-// re-sweep never removes or replaces an earlier entry. Every other entry is judged
-// as before.
+// ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
-// An entry whose commit or base is not a 40- or 64-digit hex object name cannot be
-// asked about: the ledger is refused, naming the entry. A base that is no object of
-// this repository, on an entry filed from the branch being pushed, is refused too,
-// never dropped in silence. Reachability is answered by ONE `git rev-list HEAD` and
-// ONE `git cat-file --batch-check`, each bounded by gitBulkTimeout and by an output
-// limit, so the ledger's size costs no further git call. Git failing to answer is a
-// refusal that names the ledger, not a skipped entry.
-//
-// ⛔ A SWEEP READS THE WORKING TREE, so an entry may be a DRAFT: its body, or its whole
-// guard, is in no commit (go-filesystems-apfs, go-vcs/gitproto, 2026-12-04). Two rules
-// keep a draft from refusing a push that did not delete it (removed.go):
-//   - a ledger refusal is held when HEAD's function has a refusal whose condition,
-//     parsed, is the entry's or the entry's with more `&&` operands (a draft
-//     strengthened before its commit). Never a text that merely contains it
-//     (`cerr != nil` is not `err != nil`), never an `||`; each HEAD guard answers ONE
-//     entry, chosen by a maximum bipartite matching (entries x HEAD guards); a HEAD
-//     guard holds an entry only when its body is the entry's, or is the body that
-//     same guard had at the merge base (the push did not change it), or is SEEN to
-//     refuse (refusesBody: a panic of a non-nil value, t.Fatal*, log.Fatal*, os.Exit
-//     of a non-zero literal, or a return whose error-position result is a call with
-//     at least one argument). The rule is positive because a list of the spellings
-//     of "success" cannot be completed; it is a courtesy that relies on strictness:
-//     a bare identifier or selector never counts, so `return e`, `return none`,
-//     `return errors.Join()` and `return err` do not. The cost: a branch that
-//     rewrites a guard's body to `return err` needs a Refusal-Removed trailer. A condition made one no input
-//     satisfies (`x && false`, `x && !x`, `len(p) < 0`) is read as dead on the HEAD
-//     side only, as a courtesy and NOT a boundary: other never-true conditions (`n != n`,
-//     an `X` true only under `go test`) are not seen, and a base guard is never excused
-//     by it. A guard whose condition calls anything but len and cap is never read
-//     as dead. A draft strengthened or
-//     rewritten between two sweeps leaves TWO entries (their bodies differ, or their
-//     conditions do), and the one guard HEAD holds answers one of them: the other is
-//     refused, and a Refusal-Removed trailer says why. That false red is deliberate:
-//     merging two entries because they share a condition lets a deleted guard hide
-//     behind a re-sweep (go-fleettools/mutate#57, round 3);
-//   - an entry swept on THIS branch for a file the base holds is judged whether or
-//     not the push touches the file (a guard committed, swept and reset away on the
-//     same branch leaves no commit naming it, yet the force-push removes a guard
-//     that was seen); the cost is that a draft refused on a base file needs an
-//     honest Refusal-Removed trailer. For a file the base does not hold, the entry is
-//     judged when a commit of base..HEAD names it (a merge against its first
-//     parent; the index and working tree too in working-tree mode), or when a file
-//     the push names, in the same package directory, now defines the entry's
-//     function (a draft moved to another file);
-//   - no branch name decides anything (a name is the pusher's to choose: `checkout
-//     -b`, `branch -m`, a detached HEAD, a second name at the same commit): there is
-//     no sibling notion and no absorption outside the one-to-one matching, except
-//     by an IDENTICAL base guard (condition and body). A body edited in place of a
-//     base guard is not filed by a sweep (editedInPlace): the diff judges it.
-//
-// A guard swept and then deleted (or committed without it) on the branch that wrote
-// it is still refused. What is not: a ledger guard weakened with its condition kept or
-// strengthened (a base guard still is refused).
-//
-// A draft guard added to a function of an EXISTING file, swept and reverted before
-// any commit, is therefore refused too (it was withdrawn from the ledger's view of
-// this branch, see above): say why in a Refusal-Removed trailer.
-//
-// ⚠ A DELIBERATE LIMIT (B2): a draft function MOVED to another package directory, or
-// RENAMED, is not followed: the entry is judged in its own file's directory and under
-// its own function name, so the guard missing from the new place is read as gone only
-// where the old name still is judged, and not at all where no touched file of the
-// entry's directory defines it. Likewise an entry the base holds with the same
-// function, condition and body is the base's own, so a second IDENTICAL guard added
-// to a base function, swept with -only and deleted, is not told from the base's.
-//
-// ⚠ LIMITS:
-//
-//   - known and not closed (as on v0.21.3): identical guards of one function are one
-//     entry, so one of two can go; a helper's guard swept with its caller's also
-//     answers the caller's deleted entry; a file tagged out of every build keeps its
-//     guards on the removal side and is skipped on the sweep side.
-//   - a branch swept from a detached HEAD, or in a repository without an origin to
-//     take a base from, is not recorded.
-//   - a branch both rebased AND renamed loses its entries: its commits are no
-//     ancestor of HEAD any more and the name is new. Sweep again.
-//   - another branch of the same repository, that never held the commit, does not
-//     see the entries (that is the point of the commit test), so work moved by
-//     cherry-pick is not followed.
-//   - a sibling branch whose commits were pruned (deleted, or squash-merged and
-//     garbage-collected) leaves entries naming no object here, and those apply to
-//     every other branch: the content rule does not clear them unless the base holds
-//     the guard. Sweep the file again, or remove the marker and the ledger.
+//   - a guard swept and deleted WITHOUT ever being committed is not seen (3): the
+//     push's commits are what the push is. Commits reset away are not in it either.
+//   - content has no owner: a guard added and deleted inside one push is a removal
+//     as soon as ANY sweep of this repository asked about that content.
+//   - a deleted guard is answered by any gained guard that shares its condition or
+//     its body and that the sweep holds (4): which one "replaced" it is not known.
+//   - a guard whose condition AND body both changed is another guard: the old one
+//     is a removal, answered by a Refusal-Removed trailer.
+//   - a push of more than maxRange commits is UNREAD while the ledger holds entries.
 //   - two sessions sweeping the same repository at the same instant can lose one's
 //     entries (read, add, rename).
 //   - a ledger that cannot be READ is not a pass: it is a refusal of its own. A
@@ -132,7 +61,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -142,15 +70,14 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
-// ledgerEntry is one refusal a sweep asked about.
+// ledgerEntry is one refusal a sweep asked about. Cond and Body are what it is;
+// the rest is where and when it was seen, kept for a reader and never compared.
 type ledgerEntry struct {
 	File   string `json:"file"` // repo-relative, slash-separated
 	Fn     string `json:"fn"`
@@ -160,7 +87,8 @@ type ledgerEntry struct {
 	Base   string `json:"base"`   // the merge base then
 }
 
-// ledger is what the branches of one repository have swept, by branch.
+// ledger is what the sweeps of one repository have asked about. The branch a sweep
+// ran on names its entries for a reader; the gate reads them all alike.
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
@@ -309,7 +237,8 @@ func underADirectory(dir string) bool {
 	}
 }
 
-// addToLedger files the refusals a sweep of branch asked about.
+// addToLedger files the refusals a sweep asked about, under the name of the branch
+// it ran on.
 func addToLedger(root, branch string, add []ledgerEntry) error {
 	common, err := commonDir(root)
 	if err != nil {
@@ -338,18 +267,14 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }
 
-// noteBranch files what a sweep of the file at p asked about, in the ledger of the
-// repository, under the branch p's repository has checked out. Where there is no
-// branch to file it under or no origin to take a base from, there is nothing to
-// file, and that is no error.
+// noteBranch files what a sweep of the file at p asked about, in the ledger of p's
+// repository: every refusal asked, whatever is checked out. Where there is no
+// origin to take a base from, the gate judges no push either, so there is nothing
+// to file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
 	if err != nil {
-		return nil
-	}
-	branch := branchOf(root)
-	if branch == "" {
 		return nil
 	}
 	where, err := gitOut(dir, "rev-parse", "--show-prefix", "HEAD")
@@ -366,53 +291,16 @@ func noteBranch(p string, src []byte, swept []result) error {
 	for _, r := range swept {
 		asked[r.line] = true
 	}
-	// A condition edited in place is the base's refusal, which the base already
-	// holds: filing the edit too would let it stand in for the original.
-	was, _ := pkgOf(source{root, base}, path.Dir(file))
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
-		edited := editedInPlace(was.funcs[file][key], fns[key])
 		for _, r := range fns[key].refs {
-			if asked[r.line] && !edited(r) {
+			if asked[r.line] {
 				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
 			}
 		}
 	}
-	return addToLedger(root, branch, add)
+	return addToLedger(root, branchOf(root), add)
 }
-
-// editedInPlace says, for a refusal of now, whether it is a base refusal of the same
-// function with its condition changed and its body kept: a base refusal now has no
-// exact twin, and its body is this one's. Each base refusal is spent once.
-func editedInPlace(was, now *fnRefusals) func(ref) bool {
-	var had, lost []ref // none for a function the base did not have
-	if was != nil {
-		had = was.refs
-	}
-	for _, b := range had {
-		if !slices.ContainsFunc(now.refs, func(r ref) bool { return r.id() == b.id() }) {
-			lost = append(lost, b)
-		}
-	}
-	return func(r ref) bool {
-		if slices.ContainsFunc(had, func(b ref) bool { return b.id() == r.id() }) {
-			return false
-		}
-		if take(&lost, func(b ref) bool { return b.body == r.body }) {
-			return true
-		}
-		// A body edited in place is the base guard's, which the diff judges against
-		// HEAD (neutered): filing it would add an entry no base guard answers.
-		return take(&lost, func(b ref) bool { return b.cond == r.cond })
-	}
-}
-
-// gitBulkTimeout bounds each of the two git calls that answer for a ledger.
-var gitBulkTimeout = 30 * time.Second
-
-// maxBulkOutput bounds what either may print: a history larger than this is
-// refused, not truncated.
-var maxBulkOutput = 64 << 20
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
 type capped struct {
@@ -432,175 +320,271 @@ func (c *capped) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// gitBulk runs git in dir with stdin, within gitBulkTimeout and maxBulkOutput. A
-// variable so a test can make git fail.
-var gitBulk = func(dir, stdin string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitBulkTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	out := &capped{left: maxBulkOutput, cancel: cancel}
-	cmd.Stdin, cmd.Stdout = strings.NewReader(stdin), out
-	err := cmd.Run()
-	switch {
-	case out.over:
-		return nil, fmt.Errorf("git %s printed more than %d bytes", strings.Join(args, " "), maxBulkOutput)
-	case ctx.Err() != nil:
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), ctx.Err())
-	case err != nil:
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return out.buf.Bytes(), nil
+// maxRange bounds the commits of a push the ledger is read against: one tree
+// listing each. A longer push is UNREAD, never read in part.
+var maxRange = 2000
+
+// lsChunk is how many paths one `git ls-tree` is asked about.
+const lsChunk = 100
+
+// place is where one tree holds a guard, and what a sweep record needs to find it:
+// the key of its file's bytes and how many refusals that file holds.
+type place struct {
+	file, fn string
+	line     int
+	key      string
+	total    int
 }
 
-// reach is what a ledger's commits are to the repository.
-type reach struct {
-	known  map[string]bool // an object (a commit) of this repository
-	inHead map[string]bool // an ancestor of, or, HEAD
+// state is the guards the files of a push hold in one tree: content (ref.id) ->
+// where. Its length under an id is the number of copies (invariant 3 and 4).
+type state map[string][]place
+
+func (s state) add(more state) {
+	for id, at := range more {
+		s[id] = append(s[id], at...)
+	}
 }
 
-// validID says whether s is a full object name: 40 (sha-1) or 64 (sha-256) lower-case
-// hex digits. Nothing else is ever handed to git.
-func validID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
+// guardsOf is the state of one file's bytes. A generated file and one that does
+// not parse hold nothing: no sweep reads them.
+func guardsOf(f string, src []byte) state {
+	out := state{}
+	if isGenerated(src) {
+		return out
 	}
-	return strings.Trim(s, "0123456789abcdef") == ""
-}
-
-// reachOf answers, for every id, with two git calls whatever their number: which
-// are commits of this repository, and which are in the history of HEAD.
-func reachOf(root string, ids []string) (reach, error) {
-	r := reach{known: map[string]bool{}, inHead: map[string]bool{}}
-	var in strings.Builder
-	for _, id := range ids {
-		in.WriteString(id + "^{commit}\n")
-	}
-	out, err := gitBulk(root, in.String(), "cat-file", "--batch-check")
+	fns, err := funcsOf(path.Dir(f), path.Base(f), src)
 	if err != nil {
-		return r, err
+		return out
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != len(ids) {
-		return r, fmt.Errorf("git cat-file --batch-check answered %d lines to %d questions", len(lines), len(ids))
-	}
-	for i, line := range lines {
-		// "<id> commit <size>", or "<name> missing".
-		r.known[ids[i]] = strings.Fields(line + " - -")[1] == "commit"
-	}
-	out, err = gitBulk(root, "", "rev-list", "--end-of-options", "HEAD")
-	if err != nil {
-		return r, err
-	}
-	for _, id := range strings.Fields(string(out)) {
-		r.inHead[id] = true
-	}
-	return r, nil
-}
-
-// idsOf lists the distinct commits and bases of a ledger, or the first entry that
-// names one that is no full object name.
-func idsOf(l ledger) ([]string, error) {
-	seen := map[string]bool{}
-	var ids []string
-	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
-		for _, e := range l.Branches[branch] {
-			for _, id := range []string{e.Commit, e.Base} {
-				if !validID(id) {
-					return nil, fmt.Errorf("cannot read the ledger entry %s:%s (branch %s): %q is not a full object name", e.File, e.Fn, branch, id)
-				}
-				if !seen[id] {
-					seen[id] = true
-					ids = append(ids, id)
-				}
-			}
+	all, _ := guardsIn(path.Dir(f), path.Base(f), src, false) // the bytes funcsOf just parsed
+	key := contentKey(src)
+	for _, fn := range slices.Sorted(maps.Keys(fns)) {
+		for _, r := range fns[fn].refs {
+			out[r.id()] = append(out[r.id()], place{f, fn, r.line, key, len(all)})
 		}
 	}
-	return ids, nil
+	return out
 }
 
-// branchLedger is the entries of the repository's ledger that apply to the push
-// from root, by file: see the header for what applies.
-//
-// An entry that cannot be read, or git failing to answer, is an error that names
-// the ledger: the caller refuses the push, it never judges "nothing".
-func branchLedger(root string) (map[string][]ledgerEntry, error) {
-	out := map[string][]ledgerEntry{}
-	l, err := readLedger(root)
-	if err != nil {
-		return out, err
-	}
-	dir, name, _ := ledgerAt(l.Repo)
-	file := filepath.Join(dir, name)
-	ids, err := idsOf(l)
-	if err != nil {
-		return out, fmt.Errorf("branch ledger %s: %w", file, err)
-	}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	r, err := reachOf(root, ids)
-	if err != nil {
-		return out, fmt.Errorf("branch ledger %s cannot be judged: %w", file, err)
-	}
-	here := branchOf(root)
-	for _, branch := range slices.Sorted(maps.Keys(l.Branches)) {
-		for _, e := range l.Branches[branch] {
-			if branch == here && !r.known[e.Base] {
-				// ⛔ The pushed branch's own entry, against a base this repository does
-				// not hold: it is not "another history's", it is unjudgeable.
-				return out, fmt.Errorf("branch ledger %s: the base %s of %s:%s is no commit of this repository", file, e.Base, e.File, e.Fn)
+// trees reads the states of the files of one push, parsing each blob once.
+type trees struct {
+	root   string
+	files  []string
+	parsed map[string]state // blob id, NUL, path
+}
+
+// at is the state of the tree of rev.
+func (t *trees) at(rev string) (state, error) {
+	out := state{}
+	for chunk := range slices.Chunk(t.files, lsChunk) {
+		list, err := gitOut(t.root, append([]string{"ls-tree", "-z", rev, "--"}, chunk...)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(list), "\x00") {
+			// "<mode> <type> <id>\t<path>"
+			meta, name, _ := strings.Cut(line, "\t")
+			f := strings.Fields(meta)
+			if len(f) != 3 || f[1] != "blob" {
+				continue
 			}
-			// No branch name decides what is the push's (a name is the pusher's to
-			// choose): an entry applies when its base is in the push and its commit
-			// is unknown here or in the push.
-			if r.inHead[e.Base] && (branch == here || !r.known[e.Commit] || r.inHead[e.Commit]) {
-				out[e.File] = append(out[e.File], e)
+			k := f[2] + "\x00" + name
+			if _, done := t.parsed[k]; !done {
+				src, err := gitOut(t.root, "cat-file", "blob", f[2])
+				if err != nil {
+					return nil, err
+				}
+				t.parsed[k] = guardsOf(name, src)
 			}
+			out.add(t.parsed[k])
 		}
 	}
 	return out, nil
 }
 
-// overlay adds the ledger's refusals of file f to the base's, where it does not
-// have them: they are refusals the branch wrote and the base never saw. An entry is
-// the base's own, and adds nothing, only when the base holds the same guard in the
-// same function: condition AND body identical, one entry per base guard. Two
-// entries are never merged because they share a condition: a re-sweep removes and
-// replaces nothing (see the header).
-//
-// ⛔ Nothing else absorbs an entry: no branch name, no "sibling" notion. Every
-// other entry is a guard the push must still hold, one HEAD guard each.
-func overlay(base pkgFuncs, f string, extra []ledgerEntry) {
-	if base[f] == nil {
-		base[f] = map[string]*fnRefusals{}
-	}
-	// absorbs is how many entries of an identical guard each function's own base
-	// guards answer.
-	absorbs, filed := map[string]int{}, map[string]bool{}
-	for _, e := range extra {
-		fn := base[f][e.Fn]
-		if fn == nil {
-			fn = &fnRefusals{bare: e.Fn[strings.LastIndex(e.Fn, ".")+1:]}
-			base[f][e.Fn] = fn
+// worktree is the state of the working tree: the head of a push whose last commit
+// does not exist yet.
+func (t *trees) worktree() (state, error) {
+	out := state{}
+	for _, f := range t.files {
+		src, err := source{t.root, ""}.read(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a file the push deletes
 		}
-		// One sweep filed twice is one guard.
-		id := e.Fn + "\x00" + e.Cond + "\x00" + e.Body
-		if filed[id] {
+		if err != nil {
+			return nil, err
+		}
+		out.add(guardsOf(f, src))
+	}
+	return out, nil
+}
+
+// sweepHolds says whether a sweep of the very bytes p is in asked about p's line
+// and nothing survived there (invariant 4). A record that cannot be read holds
+// nothing.
+func sweepHolds(p place) bool {
+	rec, ok, err := lookupRecord(p.key)
+	return err == nil && ok && rec.covers(p.line, p.total) && !slices.ContainsFunc(rec.Needed, func(e entry) bool {
+		return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+	})
+}
+
+// dropped orders the places of was: first those now has no place for in the same
+// file and function, then the others.
+func dropped(was, now []place) []place {
+	left := map[string]int{}
+	for _, p := range now {
+		left[p.file+"\x00"+p.fn]++
+	}
+	var gone, kept []place
+	for _, p := range was {
+		if k := p.file + "\x00" + p.fn; left[k] > 0 {
+			left[k]--
+			kept = append(kept, p)
 			continue
 		}
-		filed[id] = true
-		if _, seen := absorbs[id]; !seen {
-			absorbs[id] = 0
-			for _, x := range fn.refs {
-				if !x.swept && x.id() == e.Cond+"\x00"+e.Body {
-					absorbs[id]++
-				}
+		gone = append(gone, p)
+	}
+	return append(gone, kept...)
+}
+
+// alone pairs each left with one right along its edges, as many as can be paired
+// at once (augmenting paths: a greedy pairing would leave one alone that a
+// different choice answers), and lists the lefts no right is left for.
+func alone(edges [][]int, rights int) []int {
+	owner := make([]int, rights) // right -> its left, plus one
+	var pair func(l int, seen []bool) bool
+	pair = func(l int, seen []bool) bool {
+		for _, r := range edges[l] {
+			if seen[r] {
+				continue
+			}
+			seen[r] = true
+			if owner[r] == 0 || pair(owner[r]-1, seen) {
+				owner[r] = l + 1
+				return true
 			}
 		}
-		if absorbs[id] > 0 {
-			absorbs[id]--
-			continue
-		}
-		fn.refs = append(fn.refs, ref{cond: e.Cond, body: e.Body, swept: true})
+		return false
 	}
+	var out []int
+	for l := range edges {
+		if !pair(l, make([]bool, rights)) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// sweptRemovals is the invariant at the top of this file, applied to the push
+// from root: the swept contents its commits held and its head no longer answers.
+// An error is what could not be read; the caller refuses on it.
+func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
+	l, err := readLedger(root)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, entries := range l.Branches {
+		for _, e := range entries {
+			ids = append(ids, e.Cond+"\x00"+e.Body)
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	files, err := touchedFiles(root, base, worktree)
+	if err != nil {
+		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
+	}
+	revs, err := gitOut(root, "rev-list", "--end-of-options", base+"..HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
+	}
+	commits := strings.Fields(string(revs)) // newest first
+	if len(commits) == 0 {
+		return nil, nil // no commit holds anything yet (invariant 3)
+	}
+	if len(commits) > maxRange {
+		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
+	}
+	t := &trees{root, files, map[string]state{}}
+	held := make([]state, 0, len(commits)+2) // base, then the commits newest first, then the head
+	for _, rev := range append([]string{base}, commits...) {
+		st, err := t.at(rev)
+		if err != nil {
+			return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
+		}
+		held = append(held, st)
+	}
+	was, head := held[0], held[1]
+	if worktree {
+		if head, err = t.worktree(); err != nil {
+			return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
+		}
+	}
+
+	// What is gone: one entry per copy, with the tree that held the most.
+	type lost struct {
+		cond, body string
+		most       state
+		at         place
+	}
+	var gone []lost
+	for _, id := range ids {
+		var most state
+		for _, st := range held[1:] {
+			if len(st[id]) > len(most[id]) {
+				most = st
+			}
+		}
+		n := len(most[id]) - max(len(head[id]), len(was[id]))
+		if n <= 0 {
+			continue // never committed by this push, or still there
+		}
+		cond, body, _ := strings.Cut(id, "\x00")
+		for _, p := range dropped(most[id], head[id])[:n] {
+			gone = append(gone, lost{cond, body, most, p})
+		}
+	}
+
+	// What answers: the guards the head gained, one slot per copy the sweep holds.
+	type slots struct{ first, n int }
+	answer, rights := map[string]slots{}, 0
+	edges := make([][]int, len(gone))
+	edited := make([]bool, len(gone))
+	now := slices.Sorted(maps.Keys(head))
+	for i, g := range gone {
+		for _, id := range now {
+			cond, body, _ := strings.Cut(id, "\x00")
+			gained := len(head[id]) - len(g.most[id])
+			if gained <= 0 || (cond != g.cond && body != g.body) {
+				continue
+			}
+			edited[i] = edited[i] || cond == g.cond
+			s, counted := answer[id]
+			if !counted {
+				s.first = rights
+				for _, p := range head[id] {
+					if sweepHolds(p) {
+						s.n++
+					}
+				}
+				rights += s.n
+				answer[id] = s
+			}
+			for k := range min(gained, s.n) {
+				edges[i] = append(edges[i], s.first+k)
+			}
+		}
+	}
+	var out []removal
+	for _, i := range alone(edges, rights) {
+		// Its condition is still asked, by a body no sweep holds: said as a change.
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i]})
+	}
+	return out, nil
 }

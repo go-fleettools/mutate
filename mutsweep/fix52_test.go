@@ -209,45 +209,4 @@ func TestUnderADirectory(t *testing.T) {
 	}
 }
 
-// Which entries apply: the merge base is an ancestor of HEAD, and the branch is
-// this one, or the commit is in HEAD's history, or it is no object here.
-func TestWhichLedgerEntriesApply(t *testing.T) {
-	work, base := ledgerRepo(t)
-	root := rootOf(t, work)
-	head := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	gitIn(t, work, "checkout", "-q", "-b", "side", "main")
-	if err := os.WriteFile(filepath.Join(work, "side.txt"), []byte("s\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, work, "add", "side.txt")
-	gitIn(t, work, "commit", "-qm", "side")
-	sideHead := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	gitIn(t, work, "checkout", "-q", "feature")
-	e := func(file, commit, b string) ledgerEntry {
-		return ledgerEntry{File: file, Fn: "F", Cond: "c", Body: "b", Commit: commit, Base: b}
-	}
-	for br, es := range map[string][]ledgerEntry{
-		"other":   {e("history.go", head, base), e("unknown.go", fakeID, base), e("foreign.go", sideHead, base), e("moved.go", head, fakeID)},
-		"feature": {e("mine.go", sideHead, base)}, // a rebased branch: its commits are gone, its name is not
-	} {
-		if err := addToLedger(root, br, es); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := branchLedger(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for file, want := range map[string]bool{
-		"g.go":       true,  // the reviewer's entry: its commit is no object here
-		"history.go": true,  // another branch's, in HEAD's history
-		"unknown.go": true,  // no such commit
-		"foreign.go": false, // another branch's, in a history HEAD does not hold
-		"moved.go":   false, // its merge base is not HEAD's ancestor
-		"mine.go":    true,  // this branch's, whatever became of its commit
-	} {
-		if (len(got[file]) == 1) != want {
-			t.Errorf("%s: applies = %v, want %v (got %v)", file, len(got[file]) == 1, want, got[file])
-		}
-	}
-}
+const fakeID = "0123456789abcdef0123456789abcdef01234567"
