@@ -24,14 +24,15 @@ package main
 // Three answers, never conflated:
 //
 //	selected    some tests cover the line: they alone run.
-//	uncovered   the file is in the profile and NO test executes the line: the
-//	            verdict is NOT COVERED, which is read like SURVIVED. It is never
-//	            "caught", and the command is never run against an empty
+//	uncovered   a profile block spans the line and NO test executes it: the full
+//	            command is run to confirm, and only a mutant it lets SURVIVE is
+//	            NOT COVERED, which is read like SURVIVED. One it catches keeps
+//	            that verdict. The command is never run against an empty
 //	            selection (an empty -run runs EVERYTHING, and `-run ^()$` runs
 //	            nothing and passes).
-//	unknown     the file is not in any profile (a package outside the command, a
-//	            build tag): nothing was measured, so that mutant runs the full
-//	            command.
+//	unknown     no profile block spans the line (a package outside the command, a
+//	            build tag, a //line directive that moved the blocks elsewhere):
+//	            nothing was measured, so that mutant runs the full command.
 //
 // ⛔ Anything that stops the collection from being complete -- a command that
 // is not a plain `go test`, a flag this does not understand, a test that fails
@@ -42,8 +43,14 @@ package main
 // What the coverage cannot see, said rather than implied: a test that kills a
 // mutant without executing the line (it reads the source text, it runs the
 // built binary as a subprocess, it depends on state a test run before it left
-// in the process), and a test that skips itself under coverage (that is seen:
-// -json reports the skip, and the collection falls back).
+// in the process), code that runs in TestMain after m.Run (the profile is
+// written inside m.Run), and a test that skips itself under coverage (that is
+// seen: -json reports the skip, and the collection falls back). A test that
+// RETURNS early under coverage is not seen, nor is the above: they are why a
+// line that reads NOT COVERED is confirmed by the full command before it is said.
+// A test that runs the built binary as a subprocess leaves no coverage of it,
+// so it selects nothing for the lines the binary executes; the confirmation
+// still catches the mutant, at the cost of one full run.
 //
 // ⛔ The selection can also OVER-claim. A test run alone, on a cold process,
 // can execute a refusal that the full suite, in its real order, never takes
@@ -61,10 +68,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -203,6 +212,16 @@ func covers(bs []block, line int) bool {
 	return false
 }
 
+// spans reports whether some block, of any count, holds the line.
+func spans(bs []block, line int) bool {
+	for _, b := range bs {
+		if b.start <= line && line <= b.end {
+			return true
+		}
+	}
+	return false
+}
+
 // skippedTest names the first test that `go test -json` reports as skipped, or
 // "". A package-level skip ("no tests to run") has no Test field and is not one.
 // A test that skips itself under coverage (the usual guard of an allocation
@@ -221,7 +240,9 @@ func skippedTest(out []byte) string {
 // testName is what `go test -list` may print as a name: a Go identifier that
 // begins like a test, an example or a fuzz target. `-list` also prints the test
 // binary's own stdout, so any other line (a pattern, a path) is not a name.
-var testName = regexp.MustCompile(`^(Test|Example|Fuzz)[A-Za-z0-9_]*$`)
+// The testing package accepts any Unicode letter, so does this: dropping a name
+// would leave a collection that calls itself complete while a test is missing.
+var testName = regexp.MustCompile(`^(Test|Example|Fuzz)[\p{L}\p{Nd}_]*$`)
 
 // listedTests reads the top-level names `go test -list` prints.
 func listedTests(out []byte) []string {
@@ -333,8 +354,69 @@ var (
 	evalSymlinks = filepath.EvalSymlinks
 	mkScratch    = func() (string, error) { return os.MkdirTemp("", "mutsweep-cover-") }
 	removeAll    = os.RemoveAll
-	readFile     = os.ReadFile
+	readFile     = readProfile
 )
+
+// removeOnSignal removes dir if the sweep is interrupted, which a defer does
+// not survive. The returned func ends the watch.
+func removeOnSignal(dir string) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			_ = removeAll(dir)
+			osExit(130)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
+}
+
+// openProfile opens without blocking, so that a FIFO that got in is refused.
+var openProfile = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+// maxProfile bounds a coverage profile, as maxCollectOutput bounds what a run
+// prints. A variable so that a test can state a small bound.
+var maxProfile = int64(maxCollectOutput)
+
+// readProfile reads a profile a test run left, and nothing else. The test
+// binary can replace the name after the go command opened it, so the name must
+// be a regular file, not a link (checked by name and again on the descriptor,
+// which must be the same file), opened without blocking so that a FIFO is
+// refused and not waited on, and read through a bound: longer is incomplete.
+func readProfile(path string) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	f, err := openProfile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	after, err := f.Stat()
+	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) {
+		return nil, fmt.Errorf("%s changed while it was opened", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxProfile+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxProfile {
+		return nil, fmt.Errorf("the profile is longer than %d bytes", maxProfile)
+	}
+	return b, nil
+}
 
 // profileNames maps each guard to the file name its profile lines carry:
 // module path, then the file's path from the module directory. "" when the
@@ -419,6 +501,7 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 		return nil, "no scratch directory for the profiles: " + err.Error()
 	}
 	defer removeAll(scratch)
+	defer removeOnSignal(scratch)()
 	prof := filepath.Join(scratch, "cover.out")
 	pkgs := strings.Join(tc.pkgs, ",")
 	sel := &selection{tc: tc, tests: map[guardKey][]string{}, profiled: map[guardKey]bool{}}
@@ -449,8 +532,11 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 			if names[i] == "" || done[keyOf(g)] {
 				continue
 			}
+			// A line is measured only when some block spans it. A file can be in
+			// the profile and still not hold the line: a //line directive files
+			// the blocks under another name and number.
 			bs, in := blocks[names[i]]
-			if !in {
+			if !in || !spans(bs, g.line) {
 				continue
 			}
 			done[keyOf(g)] = true // two sites on one line are one key
@@ -494,7 +580,16 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 	p, tests := sel.pick(g)
 	switch p {
 	case pickNone:
-		return result{guard: g, verdict: uncovered, note: notCoveredWhy, triage: notCoveredWhy}
+		// Coverage cannot see everything (a test that returns early under coverage,
+		// code after m.Run in TestMain), so NOT COVERED is never claimed unconfirmed:
+		// the full command answers, and only a mutant it lets SURVIVE is filed so.
+		r := one(cfg, g, cmd)
+		if r.verdict == survived {
+			r.verdict, r.note, r.triage = uncovered, notCoveredWhy, notCoveredWhy
+			return r
+		}
+		r.note = joinNote("no test covers this line by coverage, full command", r.note)
+		return r
 	case pickTests:
 		note := fmt.Sprintf("%d test(s) selected", len(tests))
 		if len(strings.Join(tests, "|")) > maxRunPattern {

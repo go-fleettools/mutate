@@ -93,8 +93,15 @@ one, `mutsweep` first runs every top-level test alone, once, under
 `-coverprofile` (with `-json`: a test that skips under coverage makes the
 collection incomplete), and keeps which tests cover which line. A mutant is then run
 with `-failfast -run '^(A|B)$'` over just those tests. A line no test executes is
-never run: it is reported `NOT COVERED`, counted among the survivors (and said apart), and listed among the lines
-to read, because nothing holds it. Any
+given a selection: the full command runs once on it, and only a mutant that survives is
+reported `NOT COVERED`, counted among the survivors (and said apart), and listed
+among the lines to read, because nothing holds it. Coverage cannot see a test
+that returns early under coverage (`if testing.CoverMode() != "" { return }`),
+code that runs in `TestMain` after `m.Run` (the profile is written inside it), or
+a test that runs the built binary as a subprocess; the confirmation keeps those
+from being reported as `NOT COVERED` when the full command catches them. A line
+that no profile block spans (a `//line` directive moved its blocks to another
+name) runs the full command. Any
 step that cannot be completed — the command is not a `go test`, it already has
 `-run`, a test fails alone, a profile is unreadable, a file is in no profile —
 falls back to the full command for the lines concerned, or for the whole sweep,

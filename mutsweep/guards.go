@@ -120,7 +120,9 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"sweep that quietly swept nothing reads as a clean one")
 	fs.BoolVar(&cfg.coverSelect, "cover-select", false, "when the command is a plain go test, run each test once alone under coverage\n"+
 		"and run a mutant against only the tests that execute its line, with -failfast; a line no\n"+
-		"test executes is reported NOT COVERED without running anything. A collection that cannot be\n"+
+		"test executes is run once with the full command and is NOT COVERED only if that survives\n"+
+		"(coverage misses a test that returns early under coverage, code after m.Run in TestMain, and\n"+
+		"a subprocess). A collection that cannot be\n"+
 		"complete says so and falls back to the full command. EXPLORATORY: no record is filed, because\n"+
 		"\"caught\" under selection can over-claim when tests depend on order (a test run alone can take a\n"+
 		"refusal the full suite never does). Off by default: a test whose coverage is not attributed to it\n"+

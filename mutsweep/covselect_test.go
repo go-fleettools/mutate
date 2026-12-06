@@ -194,7 +194,9 @@ func TestMutantAnswers(t *testing.T) {
 		// The selection's own unmutated run is judged elsewhere; here it is green.
 		verdicts: map[string]bool{"TestA|TestB": true},
 	}
-	if r := mutant(cfg, s, none, nil); r.verdict != uncovered || r.note != notCoveredWhy || r.triage != notCoveredWhy {
+	// Not covered is confirmed by the full command before it is said: here that
+	// run answers ENVIRONMENT, which is not "survived", so it is not NOT COVERED.
+	if r := mutant(cfg, s, none, nil); r.verdict == uncovered || !strings.HasPrefix(r.note, "no test covers this line by coverage, full command; ") {
 		t.Errorf("uncovered: %+v", r)
 	}
 	// The source files are absent, so every run answers ENVIRONMENT with its note
