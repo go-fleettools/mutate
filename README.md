@@ -775,22 +775,38 @@ is not gone when
 
 A refusal the branch itself wrote is in no base, so every sweep also files what it
 asked about in a ledger of the repository, and the push is judged against that
-too. There a refusal is identified **by its content, not its position**: its
-normalised condition and the tokens of its body. The file, the function, the
-line, the name of the branch and the commit the sweep ran at are no part of it.
+too. There a refusal is identified **by its content in its function**: its
+normalised condition and the tokens of its body, in the file and the function
+that hold it. The line, the name of the branch and the commit the sweep ran at
+are no part of it.
 
-* An entry **counts** only while a commit of the push (base..HEAD) holds more
-  copies of that content than the base does. A draft no commit held, a guard of
-  another unmerged branch of the same clone, and a commit the branch was rebuilt
-  without vouch for nothing and remove nothing.
-* A content that counts is **gone** when the head holds fewer copies of it than
-  the push held at its most, wherever they are.
+* An entry **counts** only while a tree the push held has, in one function, more
+  copies of that content than the base has there. The trees are those of the
+  commits of base..HEAD, and of the commits the sweeps ran at that an amend or a
+  reset took out of the push. A draft no commit held and a guard of another
+  unmerged branch of the same clone remove nothing.
+* A content that counts is **gone** from its function when the head holds fewer
+  copies of it there than the push held at its most. A copy elsewhere does not
+  stand for it: not in another function, not in a file the build leaves out
+  (`//go:build ignore`, a foreign `_GOOS` suffix, a tag nobody sets), not in a
+  file built on fewer platforms. A function that moves whole, under another name
+  or into another file built at least where the old one was, keeps its guards.
 * It is **answered** only by a guard the head gained since, with the same
   condition or the same body, that a sweep of the head's own bytes holds (a body
-  extended, a condition tightened, and swept again). Anything else is
+  extended, a condition tightened, and swept again), or, when the push edited a
+  guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
+
+What it costs: one `git ls-tree` per commit read and hundred files the push
+touches, one `git cat-file` per distinct blob, at most two more per commit taken
+out of the push. A read is bounded at 1000 git processes and 2000 commits; over
+either bound the push is **unread**, never judged in part and never left to the
+hook's timeout. The ledger is not pruned. Known limits: a commit amended away is
+read only while git still has it, no other ref reaches it and it descends from
+today's base; a file behind a custom build tag holds no copy; a function that
+moves and has a guard edited in the same commit is not followed.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test

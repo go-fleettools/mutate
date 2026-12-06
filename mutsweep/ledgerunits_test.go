@@ -133,13 +133,83 @@ func TestGuardsOfReadsOnlyWhatASweepReads(t *testing.T) {
 		t.Errorf("a generated file holds %v", got)
 	}
 	got := guardsOf("d/n.go", []byte(ciGuarded))
-	if len(got) != 1 {
+	// One, and the package level, which holds nothing here.
+	if level, named := got["d/n.go\x00(package level)"]; len(got) != 2 || !named || len(level) != 0 {
 		t.Fatalf("got %v", got)
 	}
-	for _, at := range got {
-		if len(at) != 1 || at[0].file != "d/n.go" || at[0].fn != "One" || at[0].line != 8 || at[0].total != 1 || at[0].key != contentKey([]byte(ciGuarded)) {
+	ids, named := got["d/n.go\x00One"]
+	if !named || len(ids) != 1 {
+		t.Fatalf("got %v", got)
+	}
+	for _, at := range ids {
+		if len(at) != 1 || at[0].file != "d/n.go" || at[0].fn != "One" || at[0].line != 8 || at[0].total != 1 || at[0].key != contentKey([]byte(ciGuarded)) || !slices.Equal(at[0].on, builtOn("n.go", nil)) {
 			t.Errorf("place %+v", at)
 		}
+	}
+	// A function that holds no guard is named all the same: it exists.
+	if got := guardsOf("n.go", []byte(ciNone)); len(got) != 2 || got["n.go\x00One"] == nil || len(got["n.go\x00One"]) != 0 {
+		t.Errorf("a function with no guard: %v", got)
+	}
+	if got := guardsOf("n.go", []byte("//go:build ignore\n\n"+ciGuarded)); len(got) != 0 {
+		t.Errorf("a file no platform builds holds %v", got)
+	}
+}
+
+// builtOn reads a file's name and its constraints as the go command does.
+func TestBuiltOnIsThePlatformsThatCompileTheFile(t *testing.T) {
+	at := func(goos, arch string, cgo bool) int {
+		i := (slices.Index(buildOS, goos)*len(buildArch) + slices.Index(buildArch, arch)) * 2
+		if cgo {
+			i++
+		}
+		return i
+	}
+	for name, tc := range map[string]struct {
+		file, src string
+		yes, no   []int
+	}{
+		"a plain file":            {"n.go", "package g\n", []int{at("linux", "amd64", false), at("plan9", "wasm", true)}, nil},
+		"an os in the name":       {"n_plan9.go", "package g\n", []int{at("plan9", "386", false)}, []int{at("linux", "386", false)}},
+		"an arch in the name":     {"n_arm64.go", "package g\n", []int{at("darwin", "arm64", true)}, []int{at("darwin", "amd64", true)}},
+		"both in the name":        {"n_linux_arm64.go", "package g\n", []int{at("linux", "arm64", false), at("android", "arm64", false)}, []int{at("linux", "amd64", false), at("darwin", "arm64", false)}},
+		"the name alone is none":  {"linux.go", "package g\n", []int{at("windows", "amd64", false)}, nil},
+		"a go:build line":         {"n.go", "//go:build linux && !cgo\n\npackage g\n", []int{at("linux", "arm", false)}, []int{at("linux", "arm", true), at("darwin", "arm", false)}},
+		"a +build line":           {"n.go", "// +build windows\n\npackage g\n", []int{at("windows", "amd64", false)}, []int{at("linux", "amd64", false)}},
+		"unix":                    {"n.go", "//go:build unix\n\npackage g\n", []int{at("ios", "arm64", false)}, []int{at("windows", "arm64", false), at("js", "wasm", false)}},
+		"an implied os":           {"n.go", "//go:build darwin || solaris\n\npackage g\n", []int{at("ios", "arm64", false), at("illumos", "amd64", false)}, []int{at("linux", "amd64", false)}},
+		"gc and a go version":     {"n.go", "//go:build gc && go1.21\n\npackage g\n", []int{at("linux", "amd64", false)}, nil},
+		"after the package":       {"n.go", "package g\n\n//go:build ignore\n", []int{at("linux", "amd64", false)}, nil},
+		"one that does not parse": {"n.go", "//go:build &&\n\npackage g\n", []int{at("linux", "amd64", false)}, nil},
+	} {
+		on := builtOn(tc.file, []byte(tc.src))
+		if len(on) != len(buildOS)*len(buildArch)*2 {
+			t.Fatalf("%s: %d platforms", name, len(on))
+		}
+		for _, i := range tc.yes {
+			if !on[i] {
+				t.Errorf("%s: not built on %d", name, i)
+			}
+		}
+		for _, i := range tc.no {
+			if on[i] {
+				t.Errorf("%s: built on %d", name, i)
+			}
+		}
+	}
+	for name, tc := range map[string][2]string{
+		"ignore":                      {"n.go", "//go:build ignore\n\npackage g\n"},
+		"two systems at once":         {"n.go", "//go:build linux && windows\n\npackage g\n"},
+		"a name against a constraint": {"n_linux.go", "//go:build windows\n\npackage g\n"},
+		"an underscore first":         {"_n.go", "package g\n"},
+		"a dot first":                 {".n.go", "package g\n"},
+	} {
+		if on := builtOn(tc[0], []byte(tc[1])); on != nil {
+			t.Errorf("%s: built somewhere", name)
+		}
+	}
+	all, linux := builtOn("n.go", nil), builtOn("n_linux.go", nil)
+	if !covers(all, linux) || covers(linux, all) || !covers(linux, linux) {
+		t.Error("covers: a file built everywhere covers one built on linux, and not the reverse")
 	}
 }
 
@@ -168,20 +238,9 @@ func TestSweepHoldsOnlyWhatWasAskedAndCaught(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := sweepHolds(place{"n.go", "F", 7, key, 2}); got != tc.want {
+		if got := sweepHolds(place{file: "n.go", fn: "F", line: 7, key: key, total: 2}); got != tc.want {
 			t.Errorf("%s: sweepHolds = %v, want %v", name, got, tc.want)
 		}
-	}
-}
-
-// The copies a function lost are named before those of a function that kept as many.
-func TestDroppedNamesTheFunctionThatLostItsCopyFirst(t *testing.T) {
-	aF, aG, bF := place{file: "a.go", fn: "F"}, place{file: "a.go", fn: "G"}, place{file: "b.go", fn: "F"}
-	if got := dropped([]place{aG, aF, aG, bF}, []place{aG}); !slices.Equal(got, []place{aF, aG, bF, aG}) {
-		t.Errorf("got %+v", got)
-	}
-	if got := dropped([]place{aF}, nil); !slices.Equal(got, []place{aF}) {
-		t.Errorf("got %+v", got)
 	}
 }
 
