@@ -157,6 +157,21 @@ func TestEvalOfAWordItCannotReadIsNotEvalOfTheRest(t *testing.T) {
 	}
 }
 
+// A parameter expansion may carry no word at all (`${x:-}`, `${x/a}`): that is
+// an empty word, read as one, and not a failure of the reader, which would
+// refuse a command line that names nothing.
+func TestAnExpansionThatCarriesNoWordIsRead(t *testing.T) {
+	for _, cmd := range []string{
+		`echo ${x:-}`,
+		`echo "${x#}"`,
+		`echo ${x/a}`,
+	} {
+		if got, unread := scanCommand(cmd, "/a"); len(unread) != 0 || len(got) != 0 {
+			t.Errorf("%q: refused %q, pushes %+v, want allowed", cmd, unread, got)
+		}
+	}
+}
+
 // Past the time given to judging, the pushes left are refused as not judged.
 func TestPushesNotJudgedInTimeAreRefused(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
