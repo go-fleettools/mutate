@@ -46,6 +46,37 @@ func ciClean(t *testing.T, file, src string) {
 	}
 }
 
+// ciFiled files every refusal of src at the commit checked out, as the ledger of
+// go-filesystems nfs holds them: an earlier mutsweep filed a body edited in place
+// of a base guard, which noteBranch no longer does, and the entries are still there.
+func ciFiled(t *testing.T, work, file, src string) {
+	t.Helper()
+	root, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := gitOut(work, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fns, err := funcsOf(".", path.Base(file), []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var add []ledgerEntry
+	for key, fn := range fns {
+		for _, r := range fn.refs {
+			add = append(add, ledgerEntry{file, key, r.cond, r.body, strings.TrimSpace(string(commit)), base})
+		}
+	}
+	if len(add) == 0 {
+		t.Fatalf("no refusal in %s", file)
+	}
+	if err := addToLedger(root, "feature", add); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func ciPut(t *testing.T, work, file, src string) {
 	t.Helper()
 	p := filepath.Join(work, filepath.FromSlash(file))
@@ -185,32 +216,40 @@ func TestASweptGuardOfAnotherUnmergedBranchIsNotThisPushsToRemove(t *testing.T) 
 	}
 }
 
-// go-filesystems nfs, transient-f1, e38ceeb, 2026-12-06: `c.FromArgs = true` set
-// before two refusals of procWrite and cleared after them; both blocks are the
-// base's, byte for byte, and both were reported removed.
+// go-filesystems nfs, transient-f1, 2026-12-06: the ledger held two entries of
+// procWrite whose bodies began with `c.FromArgs = true`, swept at 5f70ce7, a
+// commit of the branch as it stood on an older base. The branch was then rebuilt
+// on the moved main and that commit is no ancestor of the head. The commits pushed
+// keep both refusals as the base has them, byte for byte, and set the flag before
+// them and clear it after; both were reported removed.
 func TestAStatementInsertedBesideAnUnchangedRefusalRemovesNothing(t *testing.T) {
-	src := func(before, after string) string {
+	src := func(before, mark, after string) string {
 		return "package g\n\ntype call struct{ fromArgs bool }\n\nfunc fail(c *call, st int) {}\n\n" +
 			"func procWrite(c *call, data []byte, off uint64) int {\n" + before +
-			"\tif len(data) > 1024 {\n\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" +
+			"\tif len(data) > 1024 {\n" + mark + "\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" +
 			"\t// the sum has to be expressible\n" +
-			"\tif off > 1<<63-uint64(len(data)) {\n\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" + after +
+			"\tif off > 1<<63-uint64(len(data)) {\n" + mark + "\t\tfail(c, 22)\n\t\treturn 0\n\t}\n" + after +
 			"\treturn 1\n}\n"
 	}
-	base, head := src("", ""), src("\t// made from the arguments\n\tc.fromArgs = true\n", "\tc.fromArgs = false\n")
-	for _, when := range []string{"never swept", "the base swept on this branch", "the head swept"} {
+	base := src("", "", "")
+	draft := src("", "\t\tc.fromArgs = true\n", "")
+	head := src("\t// made from the arguments\n\tc.fromArgs = true\n", "", "\tc.fromArgs = false\n")
+	for _, when := range []string{"rebuilt on the same base", "rebuilt on a main that moved"} {
 		t.Run(when, func(t *testing.T) {
 			work := removalRepo(t, map[string]string{"w.go": base}, map[string]string{"h.go": "package g\n"})
-			if when == "the base swept on this branch" {
-				ciSweep(t, work, "w.go", base)
+			ciCommit(t, work, "w.go", draft)
+			ciFiled(t, work, "w.go", draft)
+			if when == "rebuilt on a main that moved" {
+				gitIn(t, work, "checkout", "-q", "main")
+				ciCommit(t, work, "m.go", "package g\n\nfunc M() int { return 3 }\n")
+				gitIn(t, work, "push", "-q", "origin", "main")
+				gitIn(t, work, "checkout", "-q", "feature")
 			}
+			gitIn(t, work, "reset", "-q", "--hard", "origin/main")
 			ciCommit(t, work, "w.go", head)
-			if when == "the head swept" {
-				ciSweep(t, work, "w.go", head)
-			}
 			ciWant(t, judged(t, work))
-			if _, _, why := hookOn(t, work, "gitpush"); strings.Contains(why, "refusal removed") {
-				t.Errorf("the hook still says:\n%s", why)
+			if code, _, why := hookOn(t, work, "gitpush"); code != 0 || strings.Contains(why, "refusal removed") {
+				t.Errorf("a push that keeps both refusals as the base has them is refused (exit %d):\n%s", code, why)
 			}
 		})
 	}

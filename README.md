@@ -773,6 +773,25 @@ is not gone when
   still has as many refusals of its own, and the edited line is what the sweep
   judges anyway.
 
+A refusal the branch itself wrote is in no base, so every sweep also files what it
+asked about in a ledger of the repository, and the push is judged against that
+too. There a refusal is identified **by its content, not its position**: its
+normalised condition and the tokens of its body. The file, the function, the
+line, the name of the branch and the commit the sweep ran at are no part of it.
+
+* An entry **counts** only while a commit of the push (base..HEAD) holds more
+  copies of that content than the base does. A draft no commit held, a guard of
+  another unmerged branch of the same clone, and a commit the branch was rebuilt
+  without vouch for nothing and remove nothing.
+* A content that counts is **gone** when the head holds fewer copies of it than
+  the push held at its most, wherever they are.
+* It is **answered** only by a guard the head gained since, with the same
+  condition or the same body, that a sweep of the head's own bytes holds (a body
+  extended, a condition tightened, and swept again). Anything else is
+  `refusal removed`.
+* A ledger, a commit or a file that cannot be read is **unread**, and unread is
+  refused, never judged as "nothing removed".
+
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
 that asserts both sides of it, add a seam so a test can force the path, or
