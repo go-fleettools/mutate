@@ -110,7 +110,19 @@ func TestDeletesOnlyReadsItsWordsDirectly(t *testing.T) {
 		"origin a :b":          false,
 		"origin :":             false,
 	} {
-		if got := deletesOnly(root, args); got != want {
+		// A guard removed from deletesOnly makes it index past its words and
+		// panic: recover, so that the failure is an assertion about the value and
+		// not a crash of the whole test binary.
+		got := func() (got bool) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("deletesOnly(%q) panicked: %v", args, r)
+					got = !want
+				}
+			}()
+			return deletesOnly(root, args)
+		}()
+		if got != want {
 			t.Errorf("deletesOnly(%q) = %v, want %v", args, got, want)
 		}
 	}
