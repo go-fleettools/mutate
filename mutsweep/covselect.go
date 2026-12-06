@@ -202,24 +202,31 @@ func parseProfile(b []byte) (map[string][]block, error) {
 	out := map[string][]block{}
 	var bad error
 	eachLine(rest, func(raw []byte) bool {
-		l := string(raw)
-		at := strings.LastIndexByte(l, ':')
-		if at <= 0 {
-			bad = fmt.Errorf("profile line %q has no file name", l)
+		file, b, err := profileLine(string(raw))
+		if err != nil {
+			bad = err
 			return false
 		}
-		var sl, sc, el, ec, stmts, count int
-		if n, err := fmt.Sscanf(l[at+1:], "%d.%d,%d.%d %d %d", &sl, &sc, &el, &ec, &stmts, &count); err != nil || n != 6 {
-			bad = fmt.Errorf("profile line %q is not a block", l)
-			return false
-		}
-		out[l[:at]] = append(out[l[:at]], block{sl, el, count})
+		out[file] = append(out[file], b)
 		return true
 	})
 	if bad != nil {
 		return nil, bad
 	}
 	return out, nil
+}
+
+// profileLine reads one block line of a cover profile.
+func profileLine(l string) (string, block, error) {
+	at := strings.LastIndexByte(l, ':')
+	if at <= 0 {
+		return "", block{}, fmt.Errorf("profile line %q has no file name", l)
+	}
+	var sl, sc, el, ec, stmts, count int
+	if n, err := fmt.Sscanf(l[at+1:], "%d.%d,%d.%d %d %d", &sl, &sc, &el, &ec, &stmts, &count); err != nil || n != 6 {
+		return "", block{}, fmt.Errorf("profile line %q is not a block", l)
+	}
+	return l[:at], block{sl, el, count}, nil
 }
 
 // covers reports whether some block with a non-zero count holds the line.
@@ -250,14 +257,22 @@ func spans(bs []block, line int) bool {
 func skippedTest(out []byte) string {
 	found := ""
 	eachLine(out, func(l []byte) bool {
-		var ev struct{ Action, Test string }
-		if json.Unmarshal(l, &ev) == nil && ev.Action == "skip" && ev.Test != "" {
-			found = ev.Test
+		if t := skipEvent(l); t != "" {
+			found = t
 			return false
 		}
 		return true
 	})
 	return found
+}
+
+// skipEvent names the test a `go test -json` line reports as skipped, or "".
+func skipEvent(l []byte) string {
+	var ev struct{ Action, Test string }
+	if json.Unmarshal(l, &ev) == nil && ev.Action == "skip" && ev.Test != "" {
+		return ev.Test
+	}
+	return ""
 }
 
 // eachLine calls f with each non-empty line of b, without copying b or
