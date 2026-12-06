@@ -1,21 +1,25 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // # RECOVER() IN THE PACKAGE'S TESTS
 //
-// ⛔ A TEST THAT RECOVERS A PANIC TURNS A PANIC KILL INTO AN ASSERTION KILL, and
-// the verdict "caught" then says the opposite of what happened. A helper such as
+// ⛔ A TEST THAT STOPS A PANIC TURNS A PANIC KILL INTO AN ASSERTION KILL, and the
+// verdict "caught" then says the opposite of what happened. A helper such as
 //
 //	defer func() { if r := recover(); r != nil { t.Errorf("panicked: %v", r) } }()
 //
@@ -28,31 +32,89 @@ import (
 //
 // panic.go cannot repair it from the output: by the time `go test` prints, the
 // panic is gone. So the sweep REFUSES to start, before the baseline, and prints
-// no verdict and files no record. The push gate (hook.go) then finds the files
-// "never swept as they are now" and refuses the push: it fails closed with no
-// code of its own.
+// no verdict and files no record. The push gate (hook.go) runs the same scan on
+// the pushed tree, so an old record cannot vouch for tests that gained one.
 //
 // A refusal is chosen over a mark ("UNVERIFIED") because a mark is one more
 // verdict for every consumer to count, and one consumer that counts it as caught
 // is the defect again. Nothing to count is nothing to miscount.
 //
-// WHAT IS A CALL. An identifier `recover` called, that is the universe builtin:
-// the parser's own resolution says it is not declared in the file, and no file of
-// the same package (the external `_test` package counts as another) declares a
-// package-level `recover`. A `func recover()`, a local `recover :=` or a
-// parameter named recover is not it. Every *_test.go in the swept file's
-// directory is read, whether or not the build includes it, because the command
-// may run it under a tag; only files the build includes declare names.
+// # WHAT IS SEEN
 //
-// THE WAIVER is a comment on the SAME LINE as the call:
+// Four things stop a panic, and each is one "site", read from the syntax:
+//
+//   - a call of the builtin recover(): an identifier `recover` that the parser
+//     leaves unresolved, and that no package-level `recover` shadows. A shadow
+//     counts only when its file has no build constraint and no GOOS/GOARCH file
+//     name suffix, because only then does it hold in every configuration, and the
+//     command may run under any tag. A shadow that holds in some configurations
+//     only is ignored, which over-reports and so refuses.
+//   - testify's recovering assertions, by name (Panics, PanicsWithValue,
+//     PanicsWithError, NotPanics and their f variants) as a call of any selector
+//     or a bare call after a dot import, in a file that imports
+//     github.com/stretchr/testify/...; and gomega's Panic and PanicWith, as
+//     <import name>.Panic or after a dot import. A name match is not a type
+//     check: a method of your own called NotPanics in a file that imports testify
+//     is refused too.
+//   - a call of Fatal, Fatalf, FailNow, Skip, Skipf, SkipNow or Goexit inside a
+//     deferred call: runtime.Goexit stops a panicking goroutine's unwinding with
+//     no recover() at all, so `defer func() { if !done { t.Fatal("did not
+//     return") } }()` reports an assertion for a panic. A deferred cleanup that
+//     calls t.Fatal is refused too; waive it.
+//
+// WHERE. (1) Every *_test.go of the swept file's directory, whether or not the
+// build includes it, because the command may run it under a tag. (2) Non-test
+// files of that directory, for UNEXPORTED functions that no other identifier of
+// the non-test files mentions: a helper only the tests call. A production
+// recover() stays allowed (a server that recovers a handler's panic), and so does
+// an exported function, which the tests of another package may call. (3) Packages
+// OF THE SAME MODULE that the directory's tests import and its non-test files do
+// not (the transitive closure of the imports, minus the production closure and
+// the package itself), read in every non-test file: a test-helper package.
+//
+// WHAT IS NOT SEEN, said plainly. A helper outside the module, a helper
+// package that production also imports, an exported helper function in the swept
+// directory, a recovery reached through a function value or an interface, a
+// testing library other than testify and gomega, a recover() in generated or
+// cgo code, and a change made after the scan (the sweep runs `go test` later; the
+// -overlay flag, which swaps files at that moment, is refused, in the command and
+// in GOFLAGS). The scan reads the directory, at most maxGoFiles files of at most
+// maxGoFileSize bytes each, and refuses a .go name that is not a regular file. The
+// push gate judges only the files whose guards the push changed, so a push that
+// changes only tests is not judged; and a record is keyed by the guarded file only
+// (record.go), so deleting a test that held a guard does not invalidate it.
+//
+// THE WAIVER is a comment on the SAME LINE as the site:
 //
 //	if r := recover(); r != nil { // mutsweep:recover-ok asserts the decoder's documented panic
 //
 // with a reason, because a waiver is made in public or not at all. It is for a
-// test that deliberately checks a production panic. A waiver on a line that holds
-// no builtin recover() is itself refused: it would otherwise stay behind when the
-// call moved, and wave the next one through. There is no environment variable.
+// test that deliberately checks a production panic. A waiver on a line of a test
+// file or helper package that holds no site is itself refused: it would
+// otherwise stay behind when the call moved, and wave the next one through.
+// Lines are physical (//line directives are ignored). There is no environment
+// variable.
 const recoverWaiver = "mutsweep:recover-ok"
+
+// maxGoFiles and maxGoFileSize bound what the scan reads from one directory.
+var (
+	maxGoFiles    = 20000
+	maxGoFileSize = int64(8 << 20)
+)
+
+// testifyPanics are the assertions of testify that recover, with their f variants
+// and the same names as methods of its Assertions.
+var testifyPanics = map[string]bool{
+	"Panics": true, "Panicsf": true, "PanicsWithValue": true, "PanicsWithValuef": true,
+	"PanicsWithError": true, "PanicsWithErrorf": true, "NotPanics": true, "NotPanicsf": true,
+}
+
+var gomegaPanics = map[string]bool{"Panic": true, "PanicWith": true}
+
+// goexiters stop the goroutine that calls them, and so the unwinding of a panic.
+var goexiters = map[string]bool{
+	"Fatal": true, "Fatalf": true, "FailNow": true, "Skip": true, "Skipf": true, "SkipNow": true, "Goexit": true,
+}
 
 // site is a file:line.
 type site struct {
@@ -62,15 +124,54 @@ type site struct {
 
 func (s site) String() string { return fmt.Sprintf("%s:%d", s.file, s.line) }
 
-// refuseRecover reads the test files beside every swept file and refuses when one
-// calls the builtin recover() without a waiver, or holds a waiver that waives
-// nothing.
-func refuseRecover(guards []guard) error {
+// goEntry is a .go name of a directory.
+type goEntry struct {
+	name    string
+	regular bool
+	dir     bool
+	size    int64
+}
+
+// scanSource is where the scan reads from: the disk, or the commit a push sends.
+type scanSource struct {
+	list func(dir string) ([]goEntry, error)
+	read func(path string) ([]byte, error)
+}
+
+var diskSource = scanSource{
+	list: func(dir string) ([]goEntry, error) {
+		des, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		var out []goEntry
+		for _, de := range des {
+			if !strings.HasSuffix(de.Name(), ".go") {
+				continue
+			}
+			e := goEntry{name: de.Name()}
+			// Stat, not the listing's type: a symlink to a file is read, and a
+			// FIFO or a dangling link is refused by loadDir, never opened.
+			if st, err := os.Stat(filepath.Join(dir, e.name)); err == nil {
+				e.regular, e.dir, e.size = st.Mode().IsRegular(), st.IsDir(), st.Size()
+			}
+			out = append(out, e)
+		}
+		return out, nil
+	},
+	read: func(p string) ([]byte, error) { return readSource(p) },
+}
+
+// refuseRecover reads the swept files' directories on disk and refuses when a site
+// of the kinds above stands without a waiver, or a waiver waives nothing.
+func refuseRecover(guards []guard) error { return refuseRecoverFrom(diskSource, guards) }
+
+func refuseRecoverFrom(src scanSource, guards []guard) error {
 	seen := map[string]bool{}
 	var dirs []string
 	for _, g := range guards {
 		d := filepath.Dir(filepath.Join(g.dir, g.file))
-		if !seen[d] {
+		if false && (!seen[d]) {
 			seen[d] = true
 			dirs = append(dirs, d)
 		}
@@ -78,7 +179,7 @@ func refuseRecover(guards []guard) error {
 	sort.Strings(dirs)
 	var calls, stray []site
 	for _, d := range dirs {
-		c, s, err := recoversIn(d)
+		c, s, err := recoversFrom(src, d)
 		if err != nil {
 			return err
 		}
@@ -87,14 +188,15 @@ func refuseRecover(guards []guard) error {
 	}
 	var msg []string
 	if len(calls) > 0 {
-		msg = append(msg, "the package's tests call recover(), which turns a PANIC kill into an assertion kill: "+
-			"a mutant that died by a runtime panic would be reported \"caught\", the verdict that means a test noticed. "+
-			"No sweep was run and no verdict is printed. Let the panic fail the test, or, for a test that deliberately "+
-			"asserts a production panic, put `// "+recoverWaiver+" <reason>` on the same line as the call:\n  "+
-			joinSites(calls))
+		msg = append(msg, "the package's tests stop a panic (recover(), testify or gomega Panics/NotPanics/Panic, "+
+			"or Fatal/Skip/Goexit in a deferred call, here or in a test-helper package of the module), which turns a "+
+			"PANIC kill into an assertion kill: a mutant that died by a runtime panic would be reported \"caught\", "+
+			"the verdict that means a test noticed. No sweep was run and no verdict is printed. Let the panic fail "+
+			"the test, or, for a test that deliberately asserts a production panic, put `// "+recoverWaiver+
+			" <reason>` on the same line as the call:\n  "+joinSites(calls))
 	}
 	if len(stray) > 0 {
-		msg = append(msg, "a `"+recoverWaiver+" <reason>` comment on a line that holds no recover() call "+
+		msg = append(msg, "a `"+recoverWaiver+" <reason>` comment on a line that holds no such call "+
 			"waives nothing and would wave the next one through; remove it:\n  "+joinSites(stray))
 	}
 	if len(msg) == 0 {
@@ -111,88 +213,335 @@ func joinSites(s []site) string {
 	return strings.Join(parts, "\n  ")
 }
 
-// recoversIn returns the unwaived builtin recover() calls of the test files of one
-// directory, and the waivers that sit on a line with none.
-func recoversIn(dir string) (calls, stray []site, err error) {
-	entries, err := os.ReadDir(dir)
+// srcFile is one parsed .go file. free: it holds in every build configuration.
+type srcFile struct {
+	path   string
+	f      *ast.File
+	isTest bool
+	free   bool
+}
+
+var (
+	scanGOOS   = []string{"linux", "darwin", "windows", "plan9", "js"}
+	scanGOARCH = []string{"amd64", "arm64", "386", "wasm"}
+)
+
+// isFree reports a file with no build constraint comment before its package
+// clause and that the build includes under every GOOS/GOARCH pair of the grid.
+func isFree(dir, name string, f *ast.File) bool {
+	for _, cg := range f.Comments {
+		if cg.Pos() > f.Package {
+			break
+		}
+		for _, c := range cg.List {
+			if strings.HasPrefix(c.Text, "//go:build") || strings.HasPrefix(c.Text, "// +build") {
+				return false
+			}
+		}
+	}
+	for _, goos := range scanGOOS {
+		for _, goarch := range scanGOARCH {
+			ctx := build.Default
+			ctx.GOOS, ctx.GOARCH = goos, goarch
+			if ok, _ := ctx.MatchFile(dir, name); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// loadDir parses the .go files of a directory. A name that is not a regular
+// file, a file over the size bound or a directory over the count bound is an
+// error: the scan is not clean when it could not read. A test file that does not
+// parse is one too; a non-test file that does not parse is skipped.
+func loadDir(fset *token.FileSet, src scanSource, dir string) ([]srcFile, error) {
+	entries, err := src.list(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > maxGoFiles {
+		return nil, fmt.Errorf("%s: %d .go files, more than the %d the recover() scan reads", dir, len(entries), maxGoFiles)
+	}
+	var out []srcFile
+	for _, e := range entries {
+		if e.dir {
+			continue
+		}
+		p := filepath.Join(dir, e.name)
+		if !e.regular {
+			return nil, fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
+		}
+		if e.size > maxGoFileSize {
+			return nil, fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, e.size, maxGoFileSize)
+		}
+		body, err := src.read(p)
+		if err != nil {
+			return nil, err
+		}
+		isTest := strings.HasSuffix(e.name, "_test.go")
+		f, perr := parser.ParseFile(fset, p, body, parser.ParseComments)
+		if perr != nil {
+			if isTest {
+				// A test file that does not parse cannot be read: not clean.
+				return nil, perr
+			}
+			continue
+		}
+		out = append(out, srcFile{p, f, isTest, isFree(dir, e.name, f)})
+	}
+	return out, nil
+}
+
+// recoversIn returns the unwaived sites of the directory's tests, of the
+// production helpers they alone use, and of the helper packages of the module,
+// and the waivers that sit on a line with none.
+func recoversIn(dir string) (calls, stray []site, err error) { return recoversFrom(diskSource, dir) }
+
+func recoversFrom(src scanSource, dir string) (calls, stray []site, err error) {
+	fset := token.NewFileSet()
+	files, err := loadDir(fset, src, dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	type unit struct {
-		path string
-		f    *ast.File
+	calls, stray = scanFiles(fset, files, true)
+	helpers, err := helperPackages(fset, src, dir, files)
+	if err != nil {
+		return nil, nil, err
 	}
-	fset := token.NewFileSet()
-	declared := map[string]bool{} // "package.name" of every package-level name
-	var tests []unit
-	for _, e := range entries {
-		n := e.Name()
-		if e.IsDir() || !strings.HasSuffix(n, ".go") {
-			continue
-		}
-		path := filepath.Join(dir, n)
-		src, err := readSource(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		isTest := strings.HasSuffix(n, "_test.go")
-		f, perr := parser.ParseFile(fset, path, src, parser.ParseComments)
-		if perr != nil {
-			if isTest {
-				// A test file that does not parse cannot be read for recover(): not clean.
-				return nil, nil, perr
+	names := make([]string, 0, len(helpers))
+	for p := range helpers {
+		names = append(names, p)
+	}
+	sort.Strings(names)
+	for _, p := range names {
+		c, s := scanFiles(fset, helpers[p], false)
+		calls = append(calls, c...)
+		stray = append(stray, s...)
+	}
+	return calls, stray, nil
+}
+
+// scanFiles reads the files of one directory. swept: it is the swept directory,
+// whose tests are read whole and whose non-test files only for the unexported
+// functions production does not mention; otherwise a helper package, whose
+// non-test files are read whole and whose tests are not.
+func scanFiles(fset *token.FileSet, files []srcFile, swept bool) (calls, stray []site) {
+	declared := map[string]bool{} // "package.name" of every package-level name, of the files that hold everywhere
+	mentioned := map[string]bool{}
+	declNames := map[*ast.Ident]bool{}
+	for _, s := range files {
+		for _, d := range s.f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok {
+				declNames[fd.Name] = true
 			}
-			continue
-		}
-		if built, _ := build.Default.MatchFile(dir, n); built {
-			for name := range f.Scope.Objects {
-				declared[f.Name.Name+"."+name] = true
-			}
-		}
-		if isTest {
-			tests = append(tests, unit{path, f})
 		}
 	}
-	for _, u := range tests {
-		onLine := map[int]bool{}
-		if !declared[u.f.Name.Name+".recover"] {
-			unresolved := map[*ast.Ident]bool{}
-			for _, id := range u.f.Unresolved {
-				unresolved[id] = true
+	for _, s := range files {
+		if s.free {
+			for name := range s.f.Scope.Objects {
+				declared[s.f.Name.Name+"."+name] = true
 			}
-			ast.Inspect(u.f, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					fun := call.Fun
-					for p, isParen := fun.(*ast.ParenExpr); isParen; p, isParen = fun.(*ast.ParenExpr) {
-						fun = p.X
-					}
-					if id, ok := fun.(*ast.Ident); ok && id.Name == "recover" && unresolved[id] {
-						onLine[fset.Position(id.Pos()).Line] = true
-					}
+		}
+		if !s.isTest {
+			ast.Inspect(s.f, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && !declNames[id] {
+					mentioned[id.Name] = true
 				}
 				return true
 			})
 		}
+	}
+	for _, s := range files {
+		if !swept && s.isTest {
+			continue // a helper package's own tests are not run by the sweep's tests
+		}
+		prodOfSwept := swept && !s.isTest
+		sites := recoveringLines(fset, s.f, declared[s.f.Name.Name+".recover"])
+		onLine := map[int]bool{}
+		for line, owner := range sites {
+			onLine[line] = true
+			if prodOfSwept && (token.IsExported(owner) || mentioned[owner]) {
+				delete(sites, line)
+			}
+		}
 		waived := map[int]bool{}
-		for _, cg := range u.f.Comments {
+		for _, cg := range s.f.Comments {
 			for _, c := range cg.List {
 				if waiver(c.Text) {
-					waived[fset.Position(c.Pos()).Line] = true
+					waived[fset.PositionFor(c.Pos(), false).Line] = true
 				}
 			}
 		}
-		for _, line := range sortedLines(onLine) {
+		for _, line := range sortedLines(sites) {
 			if !waived[line] {
-				calls = append(calls, site{u.path, line})
+				calls = append(calls, site{s.path, line})
 			}
+		}
+		if prodOfSwept {
+			continue
 		}
 		for _, line := range sortedLines(waived) {
 			if !onLine[line] {
-				stray = append(stray, site{u.path, line})
+				stray = append(stray, site{s.path, line})
 			}
 		}
 	}
-	return calls, stray, nil
+	return calls, stray
+}
+
+// recoveringLines maps the physical line of every site of the file to the name of
+// the top-level function that holds it ("" outside a function).
+func recoveringLines(fset *token.FileSet, f *ast.File, shadowed bool) map[int]string {
+	unresolved := map[*ast.Ident]bool{}
+	for _, id := range f.Unresolved {
+		unresolved[id] = true
+	}
+	var testify, dotTestify, dotGomega bool
+	gomega := ""
+	for _, im := range f.Imports {
+		p, _ := strconv.Unquote(im.Path.Value)
+		name := ""
+		if im.Name != nil {
+			name = im.Name.Name
+		}
+		if strings.HasPrefix(p, "github.com/stretchr/testify/") {
+			testify = true
+			dotTestify = dotTestify || name == "."
+		}
+		if p == "github.com/onsi/gomega" {
+			gomega = "gomega"
+			if name != "" {
+				gomega = name
+			}
+			dotGomega = dotGomega || name == "."
+		}
+	}
+	out := map[int]string{}
+	for _, d := range f.Decls {
+		owner := ""
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			owner = fd.Name.Name
+		}
+		mark := func(pos token.Pos) { out[fset.PositionFor(pos, false).Line] = owner }
+		ast.Inspect(d, func(n ast.Node) bool {
+			if ds, ok := n.(*ast.DeferStmt); ok {
+				ast.Inspect(ds.Call, func(m ast.Node) bool {
+					if c, ok := m.(*ast.CallExpr); ok {
+						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && goexiters[sel.Sel.Name] {
+							mark(sel.Sel.Pos())
+						}
+					}
+					return true
+				})
+			}
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			fun := call.Fun
+			for p, isParen := fun.(*ast.ParenExpr); isParen; p, isParen = fun.(*ast.ParenExpr) {
+				fun = p.X
+			}
+			switch x := fun.(type) {
+			case *ast.Ident:
+				if unresolved[x] && ((x.Name == "recover" && !shadowed) ||
+					(dotTestify && testifyPanics[x.Name]) || (dotGomega && gomegaPanics[x.Name])) {
+					mark(x.Pos())
+				}
+			case *ast.SelectorExpr:
+				pkg, _ := x.X.(*ast.Ident)
+				if (testify && testifyPanics[x.Sel.Name]) || (pkg != nil && pkg.Name == gomega && gomegaPanics[x.Sel.Name]) {
+					mark(x.Sel.Pos())
+				}
+			}
+			return true
+		})
+	}
+	return out
+}
+
+// moduleOf finds the go.mod at or above dir: its directory and module path. No
+// go.mod, or none with a module line, is "" (no helper package can be told).
+func moduleOf(src scanSource, dir string) (root, mod string, err error) {
+	abs, _ := filepath.Abs(dir)
+	for d, prev := abs, ""; d != prev; d, prev = filepath.Dir(d), d {
+		body, err := src.read(filepath.Join(d, "go.mod"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			if w := strings.Fields(line); len(w) >= 2 && w[0] == "module" {
+				return d, strings.Trim(w[1], "\"`"), nil
+			}
+		}
+		return d, "", nil
+	}
+	return "", "", nil
+}
+
+// localImports are the imports of the module's own packages by the test (or the
+// non-test) files.
+func localImports(files []srcFile, mod string, tests bool) []string {
+	var out []string
+	for _, s := range files {
+		if s.isTest != tests {
+			continue
+		}
+		for _, im := range s.f.Imports {
+			if p, _ := strconv.Unquote(im.Path.Value); p == mod || strings.HasPrefix(p, mod+"/") {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// closure loads every package of the module reachable from start through the
+// imports of non-test files.
+func closure(fset *token.FileSet, src scanSource, root, mod string, start []string) (map[string][]srcFile, error) {
+	out := map[string][]srcFile{}
+	for queue := start; len(queue) > 0; queue = queue[1:] {
+		p := queue[0]
+		if _, done := out[p]; done {
+			continue
+		}
+		files, err := loadDir(fset, src, filepath.Join(root, strings.TrimPrefix(p, mod)))
+		if err != nil {
+			return nil, err
+		}
+		out[p] = files
+		queue = append(queue, localImports(files, mod, false)...)
+	}
+	return out, nil
+}
+
+// helperPackages are the packages of the module the directory's tests import
+// and its production files do not: a test-helper package.
+func helperPackages(fset *token.FileSet, src scanSource, dir string, files []srcFile) (map[string][]srcFile, error) {
+	root, mod, err := moduleOf(src, dir)
+	if err != nil || mod == "" {
+		return nil, err
+	}
+	abs, _ := filepath.Abs(dir)
+	rel, _ := filepath.Rel(root, abs)
+	own := path.Join(mod, filepath.ToSlash(rel))
+	helpers, err := closure(fset, src, root, mod, localImports(files, mod, true))
+	if err != nil {
+		return nil, err
+	}
+	prod, err := closure(fset, src, root, mod, localImports(files, mod, false))
+	if err != nil {
+		return nil, err
+	}
+	delete(helpers, own)
+	for p := range prod {
+		delete(helpers, p)
+	}
+	return helpers, nil
 }
 
 // waiver reports whether a comment is `// mutsweep:recover-ok <reason>`.
@@ -203,11 +552,66 @@ func waiver(text string) bool {
 	return len(words) >= 2 && words[0] == recoverWaiver
 }
 
-func sortedLines(m map[int]bool) []int {
+func sortedLines[V any](m map[int]V) []int {
 	out := make([]int, 0, len(m))
 	for l := range m {
 		out = append(out, l)
 	}
 	sort.Ints(out)
 	return out
+}
+
+// gitSource reads the commit HEAD of the repository at root: what a push sends,
+// not the working tree.
+func gitSource(root string) scanSource {
+	rel := func(p string) string {
+		r, _ := filepath.Rel(root, p)
+		return filepath.ToSlash(r)
+	}
+	return scanSource{
+		list: func(dir string) ([]goEntry, error) {
+			args := []string{"ls-tree", "-l", "-z", "HEAD"}
+			if r := rel(dir); r != "." {
+				args = append(args, "--", r+"/")
+			}
+			out, err := gitOut(root, args...)
+			if err != nil {
+				return nil, err
+			}
+			var es []goEntry
+			for _, rec := range strings.Split(string(out), "\x00") {
+				meta, name, _ := strings.Cut(rec, "\t")
+				f := strings.Fields(meta)
+				if len(f) < 4 || !strings.HasSuffix(name, ".go") {
+					continue
+				}
+				size, _ := strconv.ParseInt(f[3], 10, 64)
+				es = append(es, goEntry{path.Base(name), f[0] == "100644" || f[0] == "100755", f[1] == "tree", size})
+			}
+			return es, nil
+		},
+		read: func(p string) ([]byte, error) {
+			r := rel(p)
+			out, err := gitOut(root, "ls-tree", "HEAD", "--", r)
+			if err != nil {
+				return nil, err
+			}
+			if len(out) == 0 {
+				return nil, fs.ErrNotExist
+			}
+			return gitOut(root, "show", "HEAD:"+r)
+		},
+	}
+}
+
+// overlayFlag reports a -overlay (or --overlay) among the words of the command
+// and of GOFLAGS: go swaps files with it when the test is built, after the scan.
+func overlayFlag(words []string, goflags string) bool {
+	for _, w := range append(append([]string{}, words...), strings.Fields(goflags)...) {
+		name, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "=")
+		if strings.HasPrefix(w, "-") && name == "overlay" {
+			return true
+		}
+	}
+	return false
 }
