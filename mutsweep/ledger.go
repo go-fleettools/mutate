@@ -57,12 +57,17 @@ package main
 // the platforms that built it (follow). A generated file, a file that does not
 // parse and a file no platform builds hold no copy (builtOn).
 //
-// THE COST. One `git ls-tree` per tree read and lsChunk files, one `git cat-file`
-// per distinct blob; two reflogs and a `rev-list` per hundred of their commits;
-// and a `diff` and a `merge-base` per dropped commit: (commits + dropped commits)
-// x ceil(files/100) + blobs + 2 x dropped commits + 3. It is bounded by maxWork
-// processes, far under the hook's timeout; a push over the bound is UNREAD. The
-// ledger is never pruned: an old entry costs a map key and no git process.
+// THE COST. One `git ls-tree` per commit of the push and lsChunk files, one `git
+// cat-file` per distinct blob; two reflogs. The DROPPED commits are read in bulk,
+// whatever their number, because every rebase of a branch drops all its commits
+// once more (the third review of #57: 24 commits rebased ten times were UNREAD):
+// a `rev-list` and a `log` per hundred of them, and ONE `cat-file --batch-check`
+// for all their files (drops). Only a dropped commit that holds a swept guard the
+// head and the base both lack costs more: a `merge-base` per commit its line of
+// dropped commits started from, and the upstream commits that touched that file
+// since (upstream). It is bounded by maxWork processes and maxLook lookups, far
+// under the hook's timeout; a push over a bound is UNREAD. The ledger is never
+// pruned: an old entry costs a map key and no git process.
 //
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
@@ -78,8 +83,16 @@ package main
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
 //     swept guards count, and are answered by a Refusal-Removed trailer.
-//   - a branch amended so often that its dropped commits take over maxWork git
-//     processes is UNREAD until its reflog expires.
+//   - a branch whose dropped commits, times the files they changed, take over
+//     maxLook lookups is UNREAD until its reflog expires: two thousand dropped
+//     commits of a hundred files. A file whose name holds a line break cannot be
+//     looked up in a dropped commit: UNREAD as well.
+//   - a dropped commit is read over the files the dropped commits CHANGED: a file
+//     none of them touched is as the upstream commit they started from left it.
+//   - a copy a dropped commit holds, and that UPSTREAM held in the same function at
+//     the commit it started from or since, is upstream's: a branch squash-merged,
+//     then reset to a main that deleted the guard, removed nothing. A branch that
+//     re-adds such a guard in a commit of its push holds it again.
 //   - a build constraint is evaluated for every GOOS/GOARCH pair, with and without
 //     cgo, under the gc toolchain, every go1.N set and NO custom tag: a file behind
 //     a custom tag holds no copy, a guard moved there is a removal, and a guard
@@ -103,6 +116,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -113,6 +127,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -508,12 +523,176 @@ func guardsOf(f string, src []byte) state {
 // seconds. A read that would take more is UNREAD, never done in part.
 var maxWork = 1000
 
+// maxLook bounds the files looked up in the dropped commits of one read, all by
+// one process: a few microseconds each.
+var maxLook = 200000
+
 // trees reads the states of the files of one push, parsing each blob once.
 type trees struct {
-	root   string
-	files  []string
-	parsed map[string]state // blob id, NUL, path
-	work   int              // the git processes started
+	root    string
+	files   []string
+	parsed  map[string]state    // blob id, NUL, path
+	work    int                 // the git processes started
+	parents map[string][]string // of each commit neither the head nor the base reaches
+	from    map[string]string   // commit -> its merge base with the base
+	ups     map[string][]state  // start, NUL, file -> what upstream held there since
+}
+
+// gitFed is gitOut for a git that reads what it is asked on its standard input:
+// one process for any number of questions. A variable, as gitOut is.
+var gitFed = func(dir, in string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Stdin = strings.NewReader(in)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	out := &capped{left: maxGitOut, cancel: cancel}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %v (over %d bytes of output: %t): %s", strings.Join(args, " "), err, maxGitOut, out.over, strings.TrimSpace(errBuf.String()))
+	}
+	return out.buf.Bytes(), nil
+}
+
+// drops is the states of the trees of the dropped commits revs, all looked up by
+// ONE git process: its cost in processes does not grow with the rebases a branch
+// went through. Each commit is asked for its tree first, so that a commit git
+// cannot read is an error and never a commit that holds nothing.
+func (t *trees) drops(revs []string) ([]state, error) {
+	if len(revs) == 0 {
+		return nil, nil
+	}
+	if len(revs)*len(t.files) > maxLook {
+		return nil, fmt.Errorf("its %d dropped commits and their %d files take over %d lookups", len(revs), len(t.files), maxLook)
+	}
+	var ask strings.Builder
+	for _, rev := range revs {
+		ask.WriteString(rev + "^{tree}\n")
+		for _, f := range t.files {
+			if strings.Contains(f, "\n") {
+				return nil, fmt.Errorf("%q has a line break in its name and cannot be looked up in a dropped commit", f)
+			}
+			ask.WriteString(rev + ":" + f + "\n")
+		}
+	}
+	if t.work++; t.work > maxWork {
+		return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	out, err := gitFed(t.root, ask.String(), "cat-file", "--batch-check=%(objecttype) %(objectname)")
+	if err != nil {
+		return nil, err
+	}
+	per := len(t.files) + 1
+	got := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(got) != len(revs)*per {
+		return nil, fmt.Errorf("git answered %d of the %d lookups in the dropped commits", len(got), len(revs)*per)
+	}
+	sts := make([]state, 0, len(revs))
+	for i, rev := range revs {
+		row := got[i*per : (i+1)*per]
+		if !strings.HasPrefix(row[0], "tree ") {
+			return nil, fmt.Errorf("the dropped commit %s has no tree git can read: %s", rev, row[0])
+		}
+		st := state{}
+		for j, f := range t.files {
+			kind, id, _ := strings.Cut(row[j+1], " ")
+			if kind != "blob" {
+				// Not in that commit, or a directory or a submodule of that name.
+				if row[j+1] != rev+":"+f+" missing" && kind != "tree" && kind != "commit" {
+					return nil, fmt.Errorf("git answered %q for %s in the dropped commit %s", row[j+1], f, rev)
+				}
+				continue
+			}
+			k := id + "\x00" + f
+			if _, done := t.parsed[k]; !done {
+				src, err := t.git("cat-file", "blob", id)
+				if err != nil {
+					return nil, err
+				}
+				t.parsed[k] = guardsOf(f, src)
+			}
+			st.add(t.parsed[k])
+		}
+		sts = append(sts, st)
+	}
+	return sts, nil
+}
+
+// start is the commit of the base's history that the dropped commit rev started
+// from: its merge base with base, or "" when they share no commit. It is asked
+// once per line of dropped commits: every commit a rebase picked leaves upstream
+// at the same commit, which is all it has in common with the base.
+func (t *trees) start(rev, base string) (string, error) {
+	edge, seen := map[string]bool{}, map[string]bool{rev: true}
+	for todo := []string{rev}; len(todo) > 0; {
+		c := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, p := range t.parents[c] {
+			if _, loose := t.parents[p]; !loose {
+				edge[p] = true
+			} else if !seen[p] {
+				seen[p] = true
+				todo = append(todo, p)
+			}
+		}
+	}
+	of := rev
+	if len(edge) == 1 {
+		of = slices.Collect(maps.Keys(edge))[0]
+	}
+	if from, known := t.from[of]; known {
+		return from, nil
+	}
+	out, err := t.git("merge-base", of, base)
+	if t.work > maxWork {
+		return "", err
+	}
+	// No common commit is no start: all the commit holds counts.
+	t.from[of] = ""
+	if err == nil {
+		t.from[of] = strings.TrimSpace(string(out))
+	}
+	return t.from[of], nil
+}
+
+// upstream is the most copies of the content id that the function fn held in the
+// base's OWN history since the dropped commit rev started from it: at that start,
+// and at each upstream commit that touched the file since. Such a copy is not the
+// branch's: the dropped commit took it from upstream, or upstream took it in (a
+// squash-merge) and deleted it by a change of its own. The base's history is not
+// the pusher's to write, and a dropped commit that started from the base of today
+// has none: an amend, or a reset to the base, is answered by nothing here.
+func (t *trees) upstream(rev, base, fn, id string) (int, error) {
+	from, err := t.start(rev, base)
+	if err != nil {
+		return 0, err
+	}
+	if from == "" || from == base {
+		return 0, nil
+	}
+	file, _, _ := strings.Cut(fn, "\x00")
+	k := from + "\x00" + file
+	if _, done := t.ups[k]; !done {
+		since, err := t.git("rev-list", "--end-of-options", from+".."+base, "--", literal(file))
+		if err != nil {
+			return 0, err
+		}
+		sts := []state{}
+		for _, c := range append([]string{from}, strings.Fields(string(since))...) {
+			st, err := t.at(c)
+			if err != nil {
+				return 0, err
+			}
+			sts = append(sts, st)
+		}
+		t.ups[k] = sts
+	}
+	most := 0
+	for _, st := range t.ups[k] {
+		most = max(most, len(st[fn][id]))
+	}
+	return most, nil
 }
 
 // git is gitOut, counted against maxWork.
@@ -688,16 +867,22 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 	slices.Sort(tips)
 	tips = slices.Compact(tips)
 	var out []string
+	t.parents = map[string][]string{}
 	for chunk := range slices.Chunk(tips, lsChunk) {
-		// What neither the head nor the base reaches. A commit git no longer has is
-		// not listed.
-		loose, err := t.git(append(append([]string{"rev-list", "--ignore-missing"}, chunk...), "--not", "HEAD", base)...)
+		// What neither the head nor the base reaches, each with its parents (start
+		// walks them). A commit git no longer has is not listed.
+		loose, err := t.git(append(append([]string{"rev-list", "--parents", "--ignore-missing"}, chunk...), "--not", "HEAD", base)...)
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range strings.Fields(string(loose)) {
-			if slices.Contains(chunk, c) { // not an ancestor of one, where the branch never stood
-				out = append(out, c)
+		for _, line := range strings.Split(string(loose), "\n") {
+			c := strings.Fields(line)
+			if len(c) == 0 {
+				continue
+			}
+			t.parents[c[0]] = c[1:]
+			if slices.Contains(chunk, c[0]) { // not an ancestor of one, where the branch never stood
+				out = append(out, c[0])
 			}
 		}
 	}
@@ -765,7 +950,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}}
+	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
@@ -775,10 +960,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return unread(err)
 	}
-	for _, rev := range loose {
-		// A dropped commit names files the push may no longer name: whatever it
-		// holds that the head does not is in a file that differs between the two.
-		names, err := t.git("diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "HEAD", rev, "--", "*.go")
+	for chunk := range slices.Chunk(loose, lsChunk) {
+		// The dropped commits name files the push may no longer name: those they
+		// changed, and their ancestors the push does not reach, against EACH parent
+		// (-m) and against nothing for a commit without one (--root). A file none of
+		// them changed is, in a dropped commit, as a commit the head or the base
+		// reaches left it: no doing of the commits dropped.
+		names, err := t.git(append(append([]string{"log", "-z", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--full-history", "-m", "--root"}, chunk...), "--not", "HEAD", base, "--", "*.go")...)
 		if err != nil {
 			return unread(err)
 		}
@@ -805,26 +993,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	follow(chrono)
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
-	// floors[i] is what held[i] started from, where that is not the base of today:
-	// a dropped commit made before a rebase started from the base of ITS day, and a
-	// guard upstream has deleted since is no removal of this push.
-	floors := make([]state, len(held), len(held)+len(loose))
-	for _, rev := range loose {
-		var floor state
-		if from, err := t.git("merge-base", rev, base); err == nil && strings.TrimSpace(string(from)) != base {
-			// No common commit is no floor: all it holds counts. An error of the
-			// bound is said by the read of its tree, just below.
-			if floor, err = t.at(strings.TrimSpace(string(from))); err != nil {
-				return unread(err)
-			}
-		}
-		st, err := t.at(rev)
-		if err != nil {
-			return unread(err)
-		}
-		held = append(held[:len(held):len(held)], st)
-		floors = append(floors, floor)
+	dropped, err := t.drops(loose)
+	if err != nil {
+		return unread(err)
 	}
+	held = append(held[:len(held):len(held)], dropped...)
 
 	// What is gone: one entry per copy a function lost, with the tree that held the
 	// most. A copy the head holds in a file built on fewer platforms is not held.
@@ -855,7 +1028,18 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						here++
 					}
 				}
-				if n := len(top) - max(here, len(was[fn][id]), len(floors[i][fn][id])); n > lacks {
+				n := len(top) - max(here, len(was[fn][id]))
+				if n > lacks && i >= len(commits) {
+					// A dropped commit made before a rebase started from the base of ITS
+					// day: what upstream held there, or took in and deleted since, is no
+					// removal of this push. Asked only of a commit that lacks something.
+					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
+					if err != nil {
+						return unread(err)
+					}
+					n = min(n, len(top)-up)
+				}
+				if n > lacks {
 					most, lacks, when = st, n, i
 				}
 			}

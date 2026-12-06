@@ -39,11 +39,8 @@ func TestADroppedCommitThatCannotBeReadIsUnread(t *testing.T) {
 		"which of them the push dropped": func(a []string, _ string) bool {
 			return a[0] == "rev-list" && slices.Contains(a, "--ignore-missing")
 		},
-		"the files a dropped commit names": func(a []string, _ string) bool {
-			return a[0] == "diff" && slices.Contains(a, "--no-ext-diff") && slices.Contains(a, "--name-only")
-		},
-		"the tree of a dropped commit": func(a []string, dropped string) bool {
-			return a[0] == "ls-tree" && slices.Contains(a, dropped)
+		"the files the dropped commits name": func(a []string, dropped string) bool {
+			return a[0] == "log" && slices.Contains(a, "-m") && slices.Contains(a, "--root") && slices.Contains(a, dropped)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -191,7 +188,11 @@ func TestAGuardOfTheBranchDroppedAfterARebaseIsRefused(t *testing.T) {
 
 // ⛔ The tree a dropped commit started from, when it cannot be read: UNREAD.
 func TestTheStartOfADroppedCommitThatCannotBeReadIsUnread(t *testing.T) {
-	_, root, base, old := rfRebased(t)
+	// rfRebased no longer asks: its dropped commit did not change o.go, which is
+	// then as the base's history left it. A commit that held the guard itself asks.
+	work, root, base := dbSquashed(t)
+	ciWant(t, rfJudge(root, base))
+	old := strings.TrimSpace(gitIn(t, work, "rev-parse", base+"~2"))
 	cuRefuse(t, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, old) })
 	v := rfJudge(root, base)
 	if len(v.unread) != 1 || v.unread[0] != "branch ledger not read against the push: git said no" || len(v.removed) != 0 {
