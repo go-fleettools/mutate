@@ -187,6 +187,21 @@ func TestR3FifoGoModIsRefusedNotOpened(t *testing.T) {
 	}
 }
 
+// The git source has no size check of its own on read: the listing's size is
+// the only bound on what a push scan pulls out of a commit.
+func TestR3OversizeGoFileInACommitIsRefused(t *testing.T) {
+	work := newPushRepo(t)
+	was := maxGoFileSize
+	maxGoFileSize = 8
+	t.Cleanup(func() { maxGoFileSize = was })
+	write(t, work, "big.go", "package x\n\nvar _ = 1\n")
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "big")
+	if _, _, err := recoversFrom(gitSource(work), work); err == nil || !strings.Contains(err.Error(), "bytes, more than") {
+		t.Fatalf("an oversize file of a commit was read: %v", err)
+	}
+}
+
 func TestR3OversizeGoModIsRefused(t *testing.T) {
 	was := maxGoFileSize
 	maxGoFileSize = 4
