@@ -153,6 +153,38 @@ func TestAVariantSweptAndRewrittenBeforeItsCommitIsNotRemoved(t *testing.T) {
 	}
 }
 
+// go-fleettools fleettools, osvm-volume-image, 2026-12-06: 34 `refusal removed` for
+// cmd/buildscan/goroot.go, cmd/ghissue/verdictgate.go and cmd/osvm/quotacheck.go,
+// files of OTHER unmerged branches of the same clone that this push never held.
+func TestASweptGuardOfAnotherUnmergedBranchIsNotThisPushsToRemove(t *testing.T) {
+	for _, when := range []string{"swept before its commit", "swept once committed", "swept once committed, on a detached HEAD"} {
+		t.Run(when, func(t *testing.T) {
+			work := ciRepo(t)
+			if strings.HasSuffix(when, "detached HEAD") {
+				gitIn(t, work, "checkout", "-q", "--detach")
+			} else {
+				gitIn(t, work, "checkout", "-q", "-b", "other")
+			}
+			ciPut(t, work, "q.go", ciTwo)
+			if when == "swept before its commit" {
+				ciSweep(t, work, "q.go", ciTwo)
+				ciCommit(t, work, "q.go", ciTwo)
+			} else {
+				ciCommit(t, work, "q.go", ciTwo)
+				ciSweep(t, work, "q.go", ciTwo)
+			}
+			gitIn(t, work, "checkout", "-q", "feature")
+			if _, err := os.Stat(filepath.Join(work, "q.go")); err == nil {
+				t.Fatal("q.go is on the pushed branch: the fixture tests nothing")
+			}
+			ciWant(t, judged(t, work))
+			if _, _, why := hookOn(t, work, "gitpush"); strings.Contains(why, "refusal removed") {
+				t.Errorf("the hook still says:\n%s", why)
+			}
+		})
+	}
+}
+
 // Rounds 1 and 5: the name of the branch, or having none, is no part of a guard.
 func TestADeletedSweptGuardIsRefusedUnderAnyBranchName(t *testing.T) {
 	for name, move := range map[string][]string{
