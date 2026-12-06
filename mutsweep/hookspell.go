@@ -41,6 +41,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -320,7 +322,7 @@ func spelled(pieces []string) bool {
 	const tok = "gitpush"
 	var have [len(tok)]bool // have[k]: the first k letters end an earlier piece
 	for _, raw := range pieces {
-		c := plainMeta.Replace(raw)
+		c := asciiFold(plainMeta.Replace(raw))
 		if hasToken(c, tok) {
 			return true
 		}
@@ -353,17 +355,97 @@ func globSpells(form string) bool {
 	if !strings.ContainsAny(form, "*?[") {
 		return false
 	}
-	pat := strings.ToLower(globQuoted.Replace(form))
-	pat = strings.TrimPrefix(pat[strings.LastIndexByte(pat, '/')+1:], "=")
-	if strings.Trim(pat, "*?") == "" {
-		return false
-	}
+	pat := strings.ToLower(asciiFold(globQuoted.Replace(form)))
+	pat = widenPattern(strings.TrimPrefix(pat[strings.LastIndexByte(pat, '/')+1:], "="))
+	return strings.Trim(pat, "*?") != "" && patternMatches(pat)
+}
+
+// patternMatches reports whether a pattern widenPattern has read matches the
+// name of the push program.
+func patternMatches(pat string) bool {
 	for _, name := range []string{"gitpush", "gitpush.exe"} {
 		if m, err := filepath.Match(pat, name); err == nil && m {
 			return true
 		}
 	}
 	return false
+}
+
+// widenPattern rewrites one path component of a shell pattern into a pattern
+// filepath.Match reads the way the shell does, and that matches AT LEAST what
+// the shell's matches. zshexpn(1), FILENAME GENERATION, Glob Operators, has
+// forms filepath.Match reads otherwise or not at all: `[!…]` and `[^…]`
+// negate, `[[:alpha:]]` is a class, `]` may stand first in the brackets, and
+// under EXTENDED_GLOB `x#` repeats, `^x` negates and `x~y` excludes. None of
+// it is re-implemented: what is not a letter, a digit, `*`, `?`, a backslash
+// pair or brackets around letters and digits alone is replaced by `*` as far
+// as its reach can go, so a pattern the reader is not sure of can spell the
+// name.
+//
+//   - brackets holding anything else: `*` from the `[` to the LAST `]` of the
+//     component, wherever the shell ends them; with no `]` the text is left
+//     for filepath.Match to refuse, as the shell does;
+//   - `#`: `*` for everything before it, which it may repeat;
+//   - `^`: `*` for everything after it;
+//   - `~` past the first character: the exclusion is dropped.
+func widenPattern(pat string) string {
+	var b strings.Builder
+	for i := 0; i < len(pat); i++ {
+		switch c := pat[i]; {
+		case c == '\\' && i+1 < len(pat):
+			b.WriteString(pat[i : i+2])
+			i++
+		case c == '#':
+			b.Reset()
+			b.WriteByte('*')
+		case c == '^':
+			b.WriteByte('*')
+			return b.String()
+		case c == '~' && i > 0:
+			return b.String()
+		case c == '[':
+			last := strings.LastIndexByte(pat, ']')
+			if last < i {
+				b.WriteString(pat[i:])
+				return b.String()
+			}
+			end := i + strings.IndexByte(pat[i:], ']')
+			if end > i+1 && !strings.ContainsFunc(pat[i+1:end], notLetterOrDigit) {
+				b.WriteString(pat[i : end+1])
+				i = end
+			} else {
+				b.WriteByte('*')
+				i = last
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// notLetterOrDigit reports a character that is not an ASCII letter or digit.
+func notLetterOrDigit(r rune) bool {
+	return (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+}
+
+// asciiFold replaces every character that Unicode simple case folding makes
+// equal to an ASCII one by that one, in whichever case the fold reaches first:
+// U+017F LATIN SMALL LETTER LONG S becomes `S` and U+212A KELVIN SIGN `K`. A
+// case-insensitive volume (APFS by default) resolves `gitpuſh` to gitpush, so
+// a name is compared after this, and without regard to case.
+func asciiFold(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf {
+			return r
+		}
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < utf8.RuneSelf {
+				return f
+			}
+		}
+		return r
+	}, s)
 }
 
 // spelledAt lists, in order, the offsets of the words of a script that spell

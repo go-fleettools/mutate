@@ -253,6 +253,167 @@ func TestInvariantLeavesOrdinaryCommandsAlone(t *testing.T) {
 	}
 }
 
+// A pattern is widened, never narrowed: what filepath.Match would read
+// otherwise than the shell becomes `*` as far as it can reach.
+func TestWidenPatternNeverNarrows(t *testing.T) {
+	for in, want := range map[string]string{
+		"gitpush":           "gitpush",
+		"g?t*":              "g?t*",
+		"gitpus[h]":         "gitpus[h]",
+		"gitpus[hH9]x":      "gitpus[hH9]x",
+		"gitpus[!x]":        "gitpus*",
+		"gitpus[^x]":        "gitpus*",
+		"gitpus[[:alpha:]]": "gitpus*",
+		"gitpus[a-z]":       "gitpus*",
+		"gitpus[]h]":        "gitpus*",
+		`gitpus[\h]`:        "gitpus*",
+		"gitpus[h.]":        "gitpus*",
+		"gitpus[h}]":        "gitpus*",
+		"gitpus[h/]":        "gitpus*",
+		"gitpus[h:]":        "gitpus*",
+		"gitpus[h@]":        "gitpus*",
+		"gitpus[h[]":        "gitpus*",
+		"gitpus[h`]":        "gitpus*",
+		"gitpus[h{]":        "gitpus*",
+		"g[!x]tp[u]sh":      "g*sh", // to the LAST bracket
+		"g[i]tpus[!x]":      "g[i]tpus*",
+		"gitpus[h":          "gitpus[h",
+		"gitpus]h[":         "gitpus]h[",
+		"[":                 "[",
+		`gitpus\[!x]`:       `gitpus\[!x]`,
+		`gitpus\`:           `gitpus\`,
+		`\#x`:               `\#x`,
+		"gitpus(h)#":        "*",
+		"x#gitpush":         "*gitpush",
+		"a#b#c":             "*c",
+		"gitp^x":            "gitp*",
+		"^x":                "*",
+		"gitpus?~x*":        "gitpus?",
+		"~gitpus?":          "~gitpus?",
+	} {
+		if got := widenPattern(in); got != want {
+			t.Errorf("widenPattern(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// What zsh expands to the push program spells it, in the forms filepath.Match
+// reads otherwise; a pattern that cannot reach the name does not.
+func TestGlobSpellsWhatTheShellWouldExpand(t *testing.T) {
+	for form, want := range map[string]bool{
+		"gitpus[!x]":                   true,
+		"gitpus[^x]":                   true,
+		"gitpus[[:alpha:]]":            true,
+		"~/.local/bin/gitpus[!x]":      true,
+		"gitpus[g-i]":                  true,
+		"GITPUS[!x]":                   true,
+		"gitpuſ[!x]":                   true, // long s
+		"gitpuſ?":                      true,
+		"gitpus[!x].exe":               true,
+		"=gitpus[!x]":                  true,
+		"g[!x]t?ush":                   true,
+		"gitpus[h]#":                   false, // all wildcard once widened
+		"gitp^x*":                      true,
+		"gitpus?~*x":                   true,
+		"tmp[!x]":                      false,
+		"tmp[0-9]":                     false,
+		"[!x]":                         false, // writes none of it: the stated limit
+		"*[!x]*":                       false,
+		"gitpus[!x]/x*":                false,
+		"gitpus[h":                     false,
+		"gitpushed[!x]":                false,
+		"gitpus[!x]\x05":               false, // a quoted star is a star
+		"notes-gitpus[!x].md":          false,
+		"gitpus" + gapByte + "[!x]":    true,
+		"gitpus[!x]" + gapByte + "zzz": false,
+	} {
+		if got := globSpells(form); got != want {
+			t.Errorf("globSpells(%q) = %v, want %v", form, got, want)
+		}
+	}
+}
+
+// A case-insensitive volume folds more than ASCII case: the name is compared
+// after Unicode simple folding.
+func TestTheNameIsComparedAfterUnicodeFolding(t *testing.T) {
+	for in, want := range map[string]string{
+		"gitpush": "gitpush",
+		"gitpuſh": "gitpuSh", // the fold lands on the capital: the name is compared in any case
+		"GITPUſH": "GITPUSH",
+		"Kelvin":  "Kelvin", // U+212A KELVIN SIGN
+		"café":    "café",
+		"Σσ":      "Σσ",
+		"ſſ":      "SS",
+		"aſbé":    "aSbé",
+	} {
+		if got := asciiFold(in); got != want {
+			t.Errorf("asciiFold(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for s, want := range map[string]bool{
+		"gitpuſh origin main":        true,
+		"x gitpuſh":                  true,
+		"/bin/GITPUſH":               true,
+		"gitpuſhed":                  false,
+		"agitpuſh":                   false,
+		"gitpuſ":                     false,
+		"gitpuſhé":                   true, // a letter outside ASCII is a boundary
+		"égitpush":                   true,
+		"Kitpush":                    false,
+		"notes about puſhing to git": false,
+	} {
+		if got := hasToken(s, "gitpush"); got != want {
+			t.Errorf("hasToken(%q) = %v, want %v", s, got, want)
+		}
+		if got := mentions(s); got != want {
+			t.Errorf("mentions(%q) = %v, want %v", s, got, want)
+		}
+	}
+	for _, c := range []struct {
+		pieces string
+		want   bool
+	}{
+		{"git|puſh", true}, {"gitpu|ſh", true}, {"gitpuſ|h", true},
+		{"gitpuſh", true}, {"gitpuſ|hed", false}, {"gitpuſ|", false},
+	} {
+		if got := spelled(strings.Split(c.pieces, "|")); got != c.want {
+			t.Errorf("spelled(%q) = %v, want %v", c.pieces, got, c.want)
+		}
+	}
+}
+
+// A command word with a character outside ASCII is refused, whatever it
+// names; an argument is not a command word.
+func TestACommandWordOutsideASCIIIsRefused(t *testing.T) {
+	const why = "a command word with a character outside ASCII"
+	for _, cmd := range []string{
+		"gitpuſh origin main",
+		"~/.local/bin/gitpuſh origin main",
+		"env X=1 gitpuſh origin main",
+		"café --version",
+		"./outil-été",
+		"'café' x",
+		`$'café' x`,
+	} {
+		u := unreadPushes(cmd)
+		if len(u) != 1 || !strings.HasPrefix(u[0], why) {
+			t.Errorf("%q: refusals = %q, want %q alone", cmd, u, why)
+		}
+	}
+	for _, cmd := range []string{
+		"echo café",
+		"ls ./été",
+		"git commit -m 'résumé'",
+		"cat notes-été.md > copie-été.md",
+		"X=é go version",
+		"grep -n ſ file.txt",
+	} {
+		if p, u := scanCommand(cmd, "/a"); len(p) != 0 || len(u) != 0 {
+			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)
+		}
+	}
+}
+
 func TestSpelledJoinsPiecesAcrossGaps(t *testing.T) {
 	for _, c := range []struct {
 		pieces string // gaps written |

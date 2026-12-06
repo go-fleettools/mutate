@@ -791,8 +791,14 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		}
 		return
 	}
+	if strings.ContainsFunc(name.text, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		// A case-insensitive volume folds more than ASCII case into one name
+		// (`gitpuſh` runs gitpush), and the reader does not carry its tables.
+		s.unread(st, "a command word with a character outside ASCII, which the disk may fold into another name")
+		return
+	}
 	base := cmdBase(name.text)
-	if m, _ := filepath.Match(base, "gitpush"); m && base != "gitpush" { // a glob has a metacharacter
+	if base != "gitpush" && patternMatches(widenPattern(base)) { // a glob has a metacharacter
 		s.unread(st, "a glob that matches gitpush")
 		return
 	}
@@ -1576,6 +1582,7 @@ func isWordChar(b byte) bool {
 // hasToken reports whether s holds tok, in any case, not glued to a name
 // character.
 func hasToken(s, tok string) bool {
+	s = asciiFold(s)
 	for i := 0; i+len(tok) <= len(s); i++ {
 		end := i + len(tok)
 		if strings.EqualFold(s[i:end], tok) && (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
