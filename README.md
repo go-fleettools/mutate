@@ -802,13 +802,23 @@ are no part of it.
   refused, never judged as "nothing removed".
 
 What it costs: one `git ls-tree` per commit read and hundred files the push
-touches, one `git cat-file` per distinct blob, two reflogs, and at most two more
-per commit taken out of the push. A read is bounded at 1000 git processes, 2000
-commits and 2000 reflog entries; over a bound the push is **unread**, never
-judged in part and never left to the hook's timeout. The ledger is not pruned.
-Known limits: a commit amended away is read only while the reflog names it and
-git still has it (`git reflog expire`, `git gc`, or deleting the branch and
-making it again end that), and a HEAD with no reflog is unread; a branch made
+touches, one `git cat-file` per distinct blob, the reflogs, and three reads of
+refs. The commits taken out of the push are read in bulk, whatever their number
+(a rebase drops every commit of a branch once more): two git processes per
+hundred of them and one for all their files. A read is bounded at 1000 git
+processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
+commits; over a bound the push is **unread**, never judged in part and never
+left to the hook's timeout. The ledger is not pruned.
+Known limits: a commit amended away is read only while git still has it and one
+of three reflogs names it: HEAD's, back to its last checkout from another
+commit; the checked-out branch's; and that of each local branch standing on a
+commit of the push. Nothing else is read, so it is no longer seen after `git
+reflog expire` or `git gc`, once the branch that was at it is deleted or stands
+outside the push, or when reflogs were switched off while it was made; this
+guards against a mistake and a shortcut, not against someone who arranges the
+refs of a clone. A HEAD with no reflog is unread. What the remote's default
+branch reaches is upstream's: a rebase onto it that is undone removed nothing.
+A branch made
 by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in
 the same commit is not followed.

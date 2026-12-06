@@ -16,7 +16,7 @@ package main
 //     copies of its content than base has there. The trees are those of the commits
 //     of base..HEAD, and of the commits THIS BRANCH was at, by its reflog, that an
 //     amend, a reset or a rebase took out of the push (droppedCommits), each read
-//     over what it started from. Which commit an entry was swept at, and which refs
+//     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
 //     reach a commit, are never asked. Anything else (a draft never committed,
 //     another branch's guard) removes nothing.
 //  4. A content that counts is GONE from its function when the head holds fewer
@@ -58,7 +58,7 @@ package main
 // parse and a file no platform builds hold no copy (builtOn).
 //
 // THE COST. One `git ls-tree` per commit of the push and lsChunk files, one `git
-// cat-file` per distinct blob; two reflogs. The DROPPED commits are read in bulk,
+// cat-file` per distinct blob; the reflogs, and three reads of refs. The DROPPED commits are read in bulk,
 // whatever their number, because every rebase of a branch drops all its commits
 // once more (the third review of #57: 24 commits rebased ten times were UNREAD):
 // a `rev-list` and a `log` per hundred of them, and ONE `cat-file --batch-check`
@@ -72,10 +72,19 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
-//   - a commit amended or reset away is read only while the reflog names it and
-//     git has it: `git reflog expire` and `git gc` end that (ninety and thirty
-//     days by default), and so does deleting the branch and making it again.
-//     A HEAD with no reflog at all is UNREAD.
+//   - a commit amended or reset away is read only while git has it and one of
+//     THREE reflogs names it: HEAD's, back to its last checkout from another
+//     commit; the checked-out branch's; and that of each local branch standing on
+//     a commit of the push (the same work under another name). Nothing else is
+//     read. So it is no longer seen once `git reflog expire` or `git gc` ran
+//     (ninety and thirty days by default), once the branch that was at it is
+//     deleted or stands outside the push, or when reflogs were switched off
+//     (core.logAllRefUpdates) while it was made. A HEAD with no reflog at all is
+//     UNREAD. This is a guard against a mistake and a shortcut, not against
+//     someone who arranges the refs of a clone.
+//   - what the remote's default branch reaches is upstream's (defaultTip): a branch
+//     rebased onto it or reset to it, and then put back, held nothing of its own
+//     there.
 //   - the reflog is read back to the checkout that brought HEAD here from another
 //     commit: a commit made on a detached HEAD, left for another commit, and then
 //     taken up by a new branch (`reset --hard`, `cherry-pick`) is not followed.
@@ -533,7 +542,8 @@ type trees struct {
 	files   []string
 	parsed  map[string]state    // blob id, NUL, path
 	work    int                 // the git processes started
-	parents map[string][]string // of each commit neither the head nor the base reaches
+	tip     string              // the commit of the remote's default branch
+	parents map[string][]string // of each commit the head, the base and tip do not reach
 	from    map[string]string   // commit -> its merge base with the base
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
 }
@@ -620,7 +630,8 @@ func (t *trees) drops(revs []string) ([]state, error) {
 }
 
 // start is the commit of the base's history that the dropped commit rev started
-// from: its merge base with base, or "" when they share no commit. It is asked
+// from: its merge base with upstream's tip, or "" when they share no commit (or
+// git cannot say: everything the commit holds then counts). It is asked
 // once per line of dropped commits: every commit a rebase picked leaves upstream
 // at the same commit, which is all it has in common with the base.
 func (t *trees) start(rev, base string) (string, error) {
@@ -644,7 +655,7 @@ func (t *trees) start(rev, base string) (string, error) {
 	if from, known := t.from[of]; known {
 		return from, nil
 	}
-	out, err := t.git("merge-base", of, base)
+	out, err := t.git("merge-base", of, t.tip)
 	if t.work > maxWork {
 		return "", err
 	}
@@ -829,6 +840,12 @@ var maxReflog = 2000
 //     the same line of work under another name, and is read through.
 //   - the checked-out branch's own, whole: it was at those commits whatever HEAD
 //     did in between.
+//   - that of each local branch standing on a commit of the push, whole: a branch
+//     made there from elsewhere carries the same work under another name.
+//
+// A commit the remote's default branch reaches is upstream's, never a dropped one:
+// a rebase onto it that was undone leaves only the commits the rebase made, read
+// over the files THEY changed.
 //
 // A HEAD without a reflog, or with more than maxReflog entries before such a
 // checkout, is UNREAD: what the branch held is not known.
@@ -853,25 +870,43 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 			break
 		}
 	}
-	if b := branchOf(t.root); b != "" {
-		own, err := t.git("log", "-g", "--format=%H", "-n", n, "refs/heads/"+b)
+	// ⛔ The FULL name of the checked-out branch, which a tag of the same name does
+	// not change, and an error is an error: only "HEAD" is a detached HEAD.
+	at, err := gitOut(t.root, "rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	on, err := gitOut(t.root, "for-each-ref", "--format=%(refname)", "--merged", "HEAD", "--no-merged", base, "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	branches := strings.Fields(string(on))
+	if ref := strings.TrimSpace(string(at)); strings.HasPrefix(ref, "refs/heads/") {
+		branches = append(branches, ref)
+	}
+	slices.Sort(branches)
+	for _, ref := range slices.Compact(branches) {
+		own, err := t.git("log", "-g", "--format=%H", "-n", n, ref)
 		was := strings.Fields(string(own))
 		if err != nil {
 			return nil, err
 		}
 		if len(was) > maxReflog {
-			return nil, fmt.Errorf("the reflog of %s holds over %d entries", b, maxReflog)
+			return nil, fmt.Errorf("the reflog of %s holds over %d entries", strings.TrimPrefix(ref, "refs/heads/"), maxReflog)
 		}
 		tips = append(tips, was...)
+	}
+	if t.tip, err = defaultTip(t.root); err != nil {
+		return nil, err
 	}
 	slices.Sort(tips)
 	tips = slices.Compact(tips)
 	var out []string
 	t.parents = map[string][]string{}
 	for chunk := range slices.Chunk(tips, lsChunk) {
-		// What neither the head nor the base reaches, each with its parents (start
-		// walks them). A commit git no longer has is not listed.
-		loose, err := t.git(append(append([]string{"rev-list", "--parents", "--ignore-missing"}, chunk...), "--not", "HEAD", base)...)
+		// What neither the head, the base nor upstream reaches, each with its parents
+		// (start walks them). A commit git no longer has is not listed.
+		loose, err := t.git(append(append([]string{"rev-list", "--parents", "--ignore-missing"}, chunk...), "--not", "HEAD", base, t.tip)...)
 		if err != nil {
 			return nil, err
 		}
@@ -887,6 +922,17 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// defaultTip is the commit the remote's default branch is at, by the refs baseOf
+// reads: what it reaches is upstream's, whatever this branch did on top of it.
+func defaultTip(root string) (string, error) {
+	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
+		if out, err := gitOut(root, "rev-parse", "-q", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
+			return strings.TrimSpace(string(out)), nil
+		}
+	}
+	return "", errors.New("no origin/HEAD, origin/main or origin/master to say what upstream holds")
 }
 
 // literal is the pathspec that names the file f and nothing else: no magic, no
@@ -966,7 +1012,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		// (-m) and against nothing for a commit without one (--root). A file none of
 		// them changed is, in a dropped commit, as a commit the head or the base
 		// reaches left it: no doing of the commits dropped.
-		names, err := t.git(append(append([]string{"log", "-z", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--full-history", "-m", "--root"}, chunk...), "--not", "HEAD", base, "--", "*.go")...)
+		names, err := t.git(append(append([]string{"log", "-z", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--full-history", "-m", "--root"}, chunk...), "--not", "HEAD", base, t.tip, "--", "*.go")...)
 		if err != nil {
 			return unread(err)
 		}
