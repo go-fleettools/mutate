@@ -477,7 +477,7 @@ func endsGoroutine(root ast.Node, funcs map[string][]*ast.FuncDecl, seen map[*as
 	ast.Inspect(root, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
 		if !ok || found {
-			return !found
+			return true // once found, the walk is a no-op: pruning is not needed
 		}
 		name := ""
 		switch f := c.Fun.(type) {
@@ -498,7 +498,7 @@ func endsGoroutine(root ast.Node, funcs map[string][]*ast.FuncDecl, seen map[*as
 				}
 			}
 		}
-		return !found
+		return true
 	})
 	return found
 }
