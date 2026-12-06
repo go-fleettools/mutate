@@ -386,6 +386,9 @@ func TestASweptGuardWhoseBodyWasRewrittenIsRefusedWhateverTheBody(t *testing.T) 
 		"if with == nil {\n\t}",
 		"if e := error(nil); with == nil {\n\t\treturn e\n\t}",
 		"if with == nil || with != nil {\n\t\treturn none\n\t}",
+		// The body kept and the condition neutered, or folded into a conjunction.
+		"if false && with == nil {\n\t\treturn errors.New(\"nil\")\n\t}",
+		"if with == nil && none != nil {\n\t\treturn errors.New(\"nil\")\n\t}",
 	} {
 		t.Run(guard, func(t *testing.T) {
 			work := ciRepo(t)
