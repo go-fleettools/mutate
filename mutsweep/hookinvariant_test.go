@@ -475,9 +475,17 @@ func TestSpellsWordReadsWhatTheShellDecodes(t *testing.T) {
 			t.Errorf("spellsWord(%s) = %v, want %v", src, got, want)
 		}
 	}
-	if spellsWord(nil, false) {
-		t.Error("no word spells nothing")
-	}
+	// no word at all is an empty word: read, and not a failure of the reader
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("spellsWord(nil) failed (%v), want false", r)
+			}
+		}()
+		if spellsWord(nil, false) {
+			t.Error("no word spells nothing")
+		}
+	}()
 }
 
 // Nearly every word of every command holds nothing to decode: reading it again
