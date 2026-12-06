@@ -236,6 +236,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	scan      *recScan            // the recover() scan of the commit: one listing and one read budget for the push
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -406,7 +407,10 @@ func judgeFile(v *verdictOf, base, f string) {
 	// The recover() scan, on the commit the push sends: a record made while the
 	// tests were clean must not vouch for tests that now stop a panic. A scan that
 	// cannot read refuses, like the sweep.
-	if err := refuseRecoverFrom(gitSource(v.root), []guard{{dir: d, file: name}}); err != nil {
+	if v.scan == nil {
+		v.scan = newScanner(gitSource(v.root))
+	}
+	if err := v.scan.refuse([]guard{{dir: d, file: name}}, nil); err != nil {
 		v.refused[f] = append(v.refused[f], err.Error())
 		return
 	}

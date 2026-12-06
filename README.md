@@ -443,17 +443,28 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
 
 - It reads, with `go/ast`, four kinds of site: a call of the builtin `recover()`;
   testify's `Panics`, `PanicsWithValue`, `PanicsWithError`, `NotPanics` (and `f`
-  variants) in a file that imports testify, and gomega's `Panic`/`PanicWith`; and
-  `Fatal`, `Fatalf`, `FailNow`, `Skip*`, `Goexit` inside a **deferred** call
-  (`runtime.Goexit` ends a panicking goroutine with no `recover()`). The testify
-  and `Fatal` kinds match by name, not by type, so they over-report.
-- Where: every `*_test.go` of the swept files' directory (internal and external
-  `_test` packages alike, built or not, because a tag that is on in CI makes it
-  live); the functions of that directory's non-test files that no test mentions
-  and non-test code mentions outside their own declaration (a helper any test
-  calls is a site); and every non-test file
-  of a package **of the same module** that the tests import and production does
-  not. A `recover()` in production code stays allowed.
+  variants) in a file that imports testify, and gomega's `Panic`/`PanicWith`; a
+  `defer`, or a `Cleanup` call, whose function **reaches** something that ends
+  the goroutine or the process (`Fatal*`, `FailNow`, `Skip*`, `Goexit`, `Exit`,
+  anything of testify's `require`, or a third-party function whose source is not
+  read); and a fail-now method value (`f := t.Fatal`). Reach is followed by name
+  through the functions, methods, package variables and local bindings of the
+  module (`fail := func() { t.FailNow() }; defer fail()`), not by a list of
+  spellings. The kinds match by name, so they over-report; a selector the type
+  checker resolves to a struct **field** (a field named `Skip`) is not a site.
+- Where: every `*_test.go` of the swept files' directory **and of every package
+  of the module that can reach the swept one and that the command runs**
+  (internal and external `_test` packages alike, built or not, because a tag that
+  is on in CI makes it live); the functions of those directories' non-test files
+  that a test mentions, or that non-test code does not mention outside their own
+  declaration; and every non-test file of a package **of the same module** that
+  the tests import and production does not. Only a file with no build condition
+  makes a package "production". A `recover()` in production code stays allowed.
+- It refuses rather than guess: a `.go` file of the module that does not parse
+  (test or not, any package), a `go.mod` that is not a regular file or whose
+  `module` directive (line or block form) it cannot read, a `-run-in` directory
+  in another module, more than 20000 files or 8 MiB per file in one directory,
+  or more than 100000 files and directories or 256 MiB in all.
 - A package-level `recover` never exempts a call (whether it holds depends on the
   build, which the scan cannot read; waive the rare legitimate case); a local or a
   parameter named `recover` shadows it, a method `x.recover()` is not a call.
@@ -463,21 +474,37 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   guards the push changed, and refuses; a push that changes only tests is not
   judged. The command must be `[env K=V...] go test ...` or `offload test
   [offload flags] ...`; any other (a shell, a Makefile) is refused because it may
-  set build flags this tool cannot read. `-overlay` in the command or `GOFLAGS`
-  (read with `go env GOFLAGS`) is refused (it swaps files after the scan); for
-  offload, forwarding `GOFLAGS` is refused, and the remote GOFLAGS is pinned empty
-  by offload's agent. A package-level `recover` never exempts a call. The scan refuses a `.go` name that is not a regular file and reads at
-  most 20000 files of 8 MiB per directory.
+  set build flags this tool cannot read. The command is read by an **allowlist**:
+  the `go test` flags this tool knows (`-v`, `-race`, `-short`, `-failfast`,
+  `-cover*`, `-count`, `-run`, `-skip`, `-timeout`, `-tags`, `-p`, `-parallel`,
+  `-cpu`, `-shuffle`, `-bench*`, `-vet`, `-mod`, `-buildvcs`, `-trimpath`,
+  `-fullpath`, `-msan`, `-asan`, `-modcacherw`, `-a`), in the command and in
+  `GOFLAGS` (the variable itself and `go env GOFLAGS`), and the package patterns
+  `.`, `./dir`, `./dir/...`. Every other flag is refused: `-overlay`, `-modfile`
+  and `-C` change the sources, `-toolexec` and `-exec` the programs, `-c`, `-o`
+  and `-list` whether tests run, `-json` the lines the verdict is read from;
+  flags of the test binary go after `-args`. A `GO*` variable set by the command
+  outside a short list (`GOMAXPROCS`, `GOGC`, `GODEBUG`, `GOOS`, `GOARCH`...) is
+  refused too, `GOTRACEBACK` first: `none` removes the goroutine trace that tells
+  a panic from an assertion. The sweep also sets `GOTRACEBACK=single` for the
+  runs it starts, and reads a panic printed with no trace as a panic. For
+  offload, forwarding `GOFLAGS` is refused, and the remote GOFLAGS is pinned
+  empty by offload's agent. The scan refuses a `.go` name that is not a regular
+  file.
 - The waiver is a comment **on the same line as the site** (physical line,
   `//line` directives are ignored): `// mutsweep:recover-ok <reason>`. The reason
   is required (a bare `mutsweep:recover-ok` waives nothing), `/* */` is not read,
   and a waiver on a line of a test or helper package with no site is itself
   refused, so a waiver cannot outlive the call it excused. There is no environment
   variable and no flag that skips the check.
-- **Not seen**: a helper outside the module, a helper package production also
-  imports, an exported helper function in the swept directory, a recovery through
-  a function value, another test library, or a site added to the tests after a
-  sweep: a record is keyed by the guarded file's bytes alone (see `-hook`).
+- **Not seen**: a helper outside the module (`replace` and workspace directives
+  are not followed), a helper package production also imports, a function value
+  received as a parameter, held in a struct field or behind an interface, a
+  method of a type declared outside the module, a test that re-executes its own
+  binary, cgo, the files of the remote host of `offload test`, or a site added to
+  the tests after a sweep: a record is keyed by the guarded file's bytes alone
+  (see `-hook`). This is a lint: a verdict no test could erase would need the
+  mutant to leave a marker, which mutsweep does not instrument.
 
 #### Known false alarms (safe direction)
 

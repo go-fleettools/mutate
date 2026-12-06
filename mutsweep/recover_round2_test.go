@@ -249,15 +249,15 @@ func TestRecoverFindsHelperPackages(t *testing.T) {
 }
 
 func TestRecoverModuleLookup(t *testing.T) {
-	// No module line: nothing to tell helper packages by, the own directory is read.
+	// No module line: nothing to tell helper packages by, so the scan does not
+	// answer (it used to read the own directory alone and call that clean).
 	calls, _, err := scanTree(t, map[string]string{
 		"go.mod": "go 1.27\n", "p/p.go": lib,
 		"p/p_test.go": "package x\n\nimport \"example.com/m/h\"\n\nvar _ = h.G\n",
 	}, "p")
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "no module path") || calls != nil {
+		t.Fatalf("go.mod without a module line: calls %v err %v, want a refusal", calls, err)
 	}
-	wantSites(t, "go.mod without a module line", calls, nil)
 
 	// Any error but "absent" on the way up is an error.
 	src := scanSource{

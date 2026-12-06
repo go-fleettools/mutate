@@ -160,6 +160,15 @@ func supportsEcho(bin string) error {
 	return nil
 }
 
+// childEnv is the environment of the baseline and of every mutant: the marker
+// that stops a sweep from starting inside a sweep, and GOTRACEBACK=single LAST,
+// so that an inherited GOTRACEBACK=none cannot remove the goroutine trace
+// panic.go tells a panic from an assertion by (runtime/extern.go: none "omits
+// the goroutine stack traces entirely", single is the default).
+func childEnv() []string {
+	return append(os.Environ(), active+"=1", "GOTRACEBACK=single")
+}
+
 // baseline runs the command once with nothing mutated, which is the measurement
 // every verdict is relative to and which this tool did without until
 // 2026-10-11.
@@ -192,7 +201,7 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 	c.Dir = runIn
 	// The same marker every mutant's command carries: a baseline that reached
 	// this tool again would start a sweep of its own.
-	c.Env = append(os.Environ(), active+"=1")
+	c.Env = childEnv()
 	ownGroup(c)
 
 	start := time.Now()
@@ -327,7 +336,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 
 	start := time.Now()
 	c := exec.Command(cfg.mutate, argv...)
-	c.Env = append(os.Environ(), active+"=1")
+	c.Env = childEnv()
 	// The package under test is where the command has to run: `go test ./...`
 	// means nothing from the sweeping tool's own directory, and the first
 	// version of this reported every mutant "caught" in zero seconds because

@@ -187,7 +187,7 @@ func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]boo
 		if assertionLine.MatchString(l.text) {
 			continue
 		}
-		if !traceFollows(lines[i+1:]) {
+		if !traceFollows(lines[i+1:]) && !untraced(l.text, lines[i+1:]) {
 			continue
 		}
 		found = true
@@ -217,6 +217,22 @@ func traceFollows(rest []outLine) bool {
 		}
 	}
 	return false
+}
+
+// untraced is a panic the runtime printed with no goroutine trace, which is
+// what GOTRACEBACK=none leaves (runtime/extern.go: it "omits the goroutine stack
+// traces entirely"). The sweep sets GOTRACEBACK=single for its children, but a
+// test, or a remote runner, can still silence it. Two marks of the runtime
+// remain: `panic:` at column 0 with the `[recovered` note the testing package's
+// re-panic adds, or with the `[signal ` line of a fault right after it.
+func untraced(text string, rest []outLine) bool {
+	if !strings.HasPrefix(text, "panic:") {
+		return false
+	}
+	if strings.Contains(text, "[recovered") {
+		return true
+	}
+	return len(rest) > 0 && strings.HasPrefix(rest[0].text, "[signal ")
 }
 
 // event is the part of a test2json event this reads.

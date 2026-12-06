@@ -76,9 +76,6 @@ func TestRecoverInATestIsFound(t *testing.T) {
 			"x_test.go":    "package x\n\nfunc g() { _ = recover() }\n"}, []string{"x_test.go:3"}, nil},
 		{"a test file the build leaves out is still read", map[string]string{"x.go": lib,
 			"x_test.go": "//go:build ignore\n\npackage x\n\nfunc g() { _ = recover() }\n"}, []string{"x_test.go:5"}, nil},
-		{"a broken non-test file is skipped, not fatal", map[string]string{
-			"x.go":      "package x\n\nfunc F( {\n",
-			"x_test.go": "package x\n\nfunc g() { _ = recover() }\n"}, []string{"x_test.go:3"}, nil},
 		{"waived", map[string]string{"x.go": lib,
 			"x_test.go": "package x\n\nfunc g() { _ = recover() } // mutsweep:recover-ok asserts the documented panic\n"}, nil, nil},
 		{"waived with //-no-space", map[string]string{"x.go": lib,

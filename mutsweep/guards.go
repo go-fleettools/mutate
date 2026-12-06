@@ -127,9 +127,10 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 	fs := flag.NewFlagSet("mutsweep", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var cfg config
-	fs.StringVar(&cfg.dir, "dir", ".", "the directory holding the files to sweep. Its *_test.go files (and the test-helper\n"+
-		"packages of the module they import) must not stop a panic: recover(), testify or\n"+
-		"gomega Panics/NotPanics/Panic, Fatal/Skip/Goexit in a deferred call. It turns a panic\n"+
+	fs.StringVar(&cfg.dir, "dir", ".", "the directory holding the files to sweep. Its *_test.go files, those of the\n"+
+		"module's packages that reach it and that the command runs, and the test-helper\n"+
+		"packages they import must not stop a panic: recover(), testify or gomega\n"+
+		"Panics/NotPanics/Panic, a defer or t.Cleanup that reaches Fatal/Skip/Goexit/os.Exit. It turns a panic\n"+
 		"kill into an assertion kill, so \"caught\" could not be trusted: the sweep is refused,\n"+
 		"naming file:line, unless the line carries the comment // mutsweep:recover-ok <reason>")
 	fs.StringVar(&cfg.runIn, "run-in", "", "where to run the command; default is -dir.\n"+

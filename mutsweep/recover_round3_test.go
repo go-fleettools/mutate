@@ -60,8 +60,10 @@ func TestR3FailNowMethodValue(t *testing.T) {
 	c := r3Scan(t, map[string]string{"x_test.go": "package x\n\nimport \"testing\"\n\n" +
 		"func TestAt(t *testing.T) {\n\tdone, fail := false, t.Fatalf\n" +
 		"\tdefer func() {\n\t\tif !done {\n\t\t\tfail(\"At did not return\")\n\t\t}\n\t}()\n\tAt(nil, 3)\n\tdone = true\n}\n"})
-	if len(c) != 1 || c[0].line != 6 {
-		t.Fatalf("sites %v, want the method value at line 6", c)
+	// Two true sites: the method value (line 6), which may be called from
+	// anywhere, and the defer whose body reaches it (line 7).
+	if len(c) != 2 || c[0].line != 6 || c[1].line != 7 {
+		t.Fatalf("sites %v, want the method value at line 6 and the defer at line 7", c)
 	}
 }
 
