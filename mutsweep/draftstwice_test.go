@@ -60,3 +60,138 @@ func TestADraftOfANewGuardACommitHeldIsStillRefused(t *testing.T) {
 		t.Errorf("exit %d\nstdout %s\nstderr %s", code, msg, why)
 	}
 }
+
+// go-authn oidc, 2026-12-06 (reported by the same session), branch
+// fix/jwt-strictness: three commits wrote the unreadable-exp refusal of
+// verifier.go:Verifier.check three ways, around a base guard `if !ok` that the
+// push leaves as it was. v0.22.0 refused the push for `if !ok`, `if tok.Has("exp")`
+// and `if !ok && tok.Has("exp")`, while the push only ADDS refusals there: each
+// form the head no longer spells is answered by the one that took its place.
+// The same push did drop two `err != nil` guards of jose.go:checkHeaderNames, and
+// that one stays refused.
+
+func oidcCheck(body string) string {
+	return "package g\n\nimport \"errors\"\n\ntype token struct{}\n\nfunc (token) Expiry() (int, bool) { return 0, false }\n\n" +
+		"func (token) Has(string) bool { return false }\n\ntype Verifier struct{}\n\n" +
+		"func (v *Verifier) check(tok token) error {\n" + body + "\t_ = exp\n\treturn nil\n}\n"
+}
+
+func oidcHeader(tail string) string {
+	return "package g\n\nfunc next() (string, error) { return \"\", nil }\n\n" +
+		"func checkHeaderNames(n int) error {\n\tfor range n {\n\t\t_, err := next()\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n" +
+		tail + "\t}\n\treturn nil\n}\n"
+}
+
+var (
+	oidcNoExpiry  = "\tif !ok {\n\t\treturn errors.New(\"no expiry\")\n\t}\n"
+	oidcCheckBase = oidcCheck("\texp, ok := tok.Expiry()\n" + oidcNoExpiry)
+	// The first commit: the new refusal nested in the base guard.
+	oidcCheckOne = oidcCheck("\texp, ok := tok.Expiry()\n\tif !ok {\n\t\tif tok.Has(\"exp\") {\n\t\t\treturn errors.New(\"exp is not a date\")\n\t\t}\n" +
+		"\t\treturn errors.New(\"no expiry\")\n\t}\n")
+	// The third: beside it, the base guard back to its bytes.
+	oidcCheckTwo = oidcCheck("\texp, ok := tok.Expiry()\n\tif !ok && tok.Has(\"exp\") {\n\t\treturn errors.New(\"exp is not a date\")\n\t}\n" + oidcNoExpiry)
+	// The head: before it, under an inner `!ok` of its own.
+	oidcCheckThree = oidcCheck("\tif tok.Has(\"exp\") {\n\t\tif _, ok := tok.Expiry(); !ok {\n\t\t\treturn errors.New(\"exp is not a date\")\n\t\t}\n\t}\n" +
+		"\texp, ok := tok.Expiry()\n" + oidcNoExpiry)
+
+	// Both spellings at once: two refusals, not one written twice.
+	oidcCheckBoth = oidcCheck("\texp, ok := tok.Expiry()\n\tif !ok && tok.Has(\"exp\") {\n\t\treturn errors.New(\"exp is not a date\")\n\t}\n" +
+		"\tif !ok {\n\t\tif tok.Has(\"exp\") {\n\t\t\treturn errors.New(\"exp is not a date\")\n\t\t}\n\t\treturn errors.New(\"no expiry\")\n\t}\n")
+
+	oidcHeaderTwice = oidcHeader("\t\tif _, err := next(); err != nil {\n\t\t\treturn err\n\t\t}\n")
+	oidcHeaderOnce  = oidcHeader("\t\tnext()\n")
+)
+
+// End to end: the three committed forms, each swept, around the base's own guard.
+func TestARefusalWrittenThreeWaysAroundABaseGuardRemovesNothing(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"verifier.go": oidcCheckBase}, map[string]string{"h.go": "package g\n"})
+	for _, form := range []string{oidcCheckOne, oidcCheckTwo, oidcCheckThree} {
+		ciPut(t, work, "verifier.go", form)
+		ciSweep(t, work, "verifier.go", form)
+		if form == oidcCheckThree {
+			ciClean(t, "verifier.go", form)
+		}
+		ciCommit(t, work, "verifier.go", form)
+	}
+	ciWant(t, judged(t, work))
+	code, msg, why := hookOn(t, work, "gitpush -u origin feature")
+	if code != 0 || strings.Contains(why, "refusal removed") {
+		t.Errorf("exit %d\nstdout %s\nstderr %s", code, msg, why)
+	}
+}
+
+// oidcHeld is a clone whose commits held each of forms, swept, in that order.
+func oidcHeld(t *testing.T, forms ...string) string {
+	t.Helper()
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"verifier.go": oidcCheckBase}, map[string]string{"h.go": "package g\n"})
+	for _, form := range forms {
+		ciPut(t, work, "verifier.go", form)
+		ciSweep(t, work, "verifier.go", form)
+		ciCommit(t, work, "verifier.go", form)
+	}
+	return work
+}
+
+const (
+	oidcNested = "verifier.go:Verifier.check  if tok.Has(\"exp\")"
+	oidcBeside = "verifier.go:Verifier.check  if !ok && tok.Has(\"exp\")"
+)
+
+// Written two ways and then dropped: the last spelling answers for the first, and
+// nothing answers for the last. Never the two answering for each other.
+func TestARefusalWrittenTwoWaysThenDroppedIsRefusedOnce(t *testing.T) {
+	work := oidcHeld(t, oidcCheckOne, oidcCheckTwo)
+	ciCommit(t, work, "verifier.go", oidcCheckBase)
+	ciWant(t, judged(t, work), oidcBeside)
+}
+
+// A later commit that still holds the first spelling beside the second took
+// nothing over: dropping both is two removals.
+func TestTwoRefusalsHeldTogetherThenDroppedAreTwoRemovals(t *testing.T) {
+	work := oidcHeld(t, oidcCheckOne, oidcCheckBoth)
+	ciCommit(t, work, "verifier.go", oidcCheckBase)
+	ciWant(t, judged(t, work), oidcBeside, oidcNested)
+}
+
+// A later commit that swaps the refusal for an unrelated one took nothing over
+// either: neither its condition nor its body is the one that went.
+func TestAnUnrelatedRefusalTakesNothingOver(t *testing.T) {
+	other := oidcCheck("\texp, ok := tok.Expiry()\n" + oidcNoExpiry + "\tif exp < 0 {\n\t\treturn errors.Join(nil)\n\t}\n")
+	work := oidcHeld(t, oidcCheckOne, other)
+	ciCommit(t, work, "verifier.go", oidcCheckBase)
+	ciWant(t, judged(t, work), "verifier.go:Verifier.check  if exp < 0", oidcNested)
+}
+
+// A commit the branch dropped has no place in the order of the push: it takes
+// nothing over, and both spellings are asked for.
+func TestADroppedCommitTakesNothingOver(t *testing.T) {
+	work := oidcHeld(t, oidcCheckOne, oidcCheckTwo)
+	ciPut(t, work, "verifier.go", oidcCheckBase)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--amend", "-m", "edit verifier.go")
+	ciWant(t, judged(t, work), oidcBeside, oidcNested)
+}
+
+// The other side, as that push stood: a commit also held two `err != nil` guards
+// of checkHeaderNames and the next one dropped one. That is the one refusal said.
+func TestTheSamePushThatDropsAGuardElsewhereIsRefusedForThatOne(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"verifier.go": oidcCheckBase}, map[string]string{"h.go": "package g\n"})
+	ciPut(t, work, "jose.go", oidcHeaderTwice)
+	ciSweep(t, work, "jose.go", oidcHeaderTwice)
+	ciCommit(t, work, "jose.go", oidcHeaderTwice)
+	for _, form := range []string{oidcCheckOne, oidcCheckTwo, oidcCheckThree} {
+		ciPut(t, work, "verifier.go", form)
+		ciSweep(t, work, "verifier.go", form)
+		ciCommit(t, work, "verifier.go", form)
+	}
+	ciClean(t, "verifier.go", oidcCheckThree)
+	ciCommit(t, work, "jose.go", oidcHeaderOnce)
+	ciWant(t, judged(t, work), "jose.go:checkHeaderNames  if err != nil")
+	code, msg, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush -u origin feature")
+	if code != 2 || !strings.Contains(why, "jose.go:checkHeaderNames") || strings.Contains(why, "verifier.go") {
+		t.Errorf("exit %d\nstdout %s\nstderr %s", code, msg, why)
+	}
+}

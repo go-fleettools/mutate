@@ -832,6 +832,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		fn, cond, body string
 		most           state
 		at             place
+		when           int // the index of most in held
 	}
 	var gone []lost
 	every := state{}
@@ -846,7 +847,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			// The tree that held the most copies over what it started from and what
 			// the head still holds on its platforms.
 			var most state
-			lacks := 0
+			lacks, when := 0, 0
 			for i, st := range held {
 				top, here := st[fn][id], 0
 				for _, p := range head[fn][id] {
@@ -855,16 +856,41 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					}
 				}
 				if n := len(top) - max(here, len(was[fn][id]), len(floors[i][fn][id])); n > lacks {
-					most, lacks = st, n
+					most, lacks, when = st, n, i
 				}
 			}
 			cond, body, _ := strings.Cut(id, "\x00")
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
-				gone = append(gone, lost{fn, cond, body, most, most[fn][id][k]})
+				gone = append(gone, lost{fn, cond, body, most, most[fn][id][k], when})
 			}
 		}
 	}
+
+	// One refusal the commits of the push spelled several ways is ONE refusal to
+	// answer: a copy a LATER commit of the push took over -- that commit lost it and
+	// gained, under the same condition or the same body, a copy that is gone too --
+	// is answered by whatever answers that later one. Each takes over one copy, and
+	// only along the commits of the push, whose order is known: a dropped commit
+	// answers for itself.
+	over := make([][]int, len(gone))
+	for i, g := range gone {
+		for j, h := range gone {
+			if g.when >= h.when || h.when >= len(commits) || (g.cond != h.cond && g.body != h.body) {
+				continue
+			}
+			// The later commit holds more of its own than any before it, or it would
+			// not be the one named: what is left to ask is that it lost this one.
+			if gid := g.cond + "\x00" + g.body; len(h.most[g.fn][gid]) < len(g.most[g.fn][gid]) {
+				over[i] = append(over[i], j)
+			}
+		}
+	}
+	last := make([]lost, 0, len(gone))
+	for _, i := range alone(over, len(gone)) {
+		last = append(last, gone[i])
+	}
+	gone = last
 
 	// What answers: the guards a function of the head gained, one slot per copy the
 	// sweep of the head's bytes holds. A copy no sweep holds answers nothing, but
