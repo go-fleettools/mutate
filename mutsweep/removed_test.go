@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -593,18 +594,38 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		fail func(args []string) bool // which git call fails
 		want string
 	}{
-		{"the file list", removing, func(a []string) bool { return len(a) > 3 && a[0] == "diff" && a[3] == "--diff-filter=MD" },
+		{"the file list", removing, func(a []string) bool { return a[0] == "diff" && slices.Contains(a, "--diff-filter=MD") },
 			"NOT JUDGED refusals removed: "},
+		{"the list of what the push touches", func(t *testing.T) string {
+			work := removing(t)
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := addToLedger(rootOf(t, work), "other", []ledgerEntry{{"x.go", "F", "c", "b", fakeID, base}}); err != nil {
+				t.Fatal(err)
+			}
+			return work
+		}, func(a []string) bool {
+			// Only the touched-files call: the trailers' log would otherwise fail
+			// too and say the same words.
+			return a[0] == "log" && slices.Contains(a, "--name-only")
+		},
+			// ⛔ UNREAD, which no waiver reaches: the ledger was not read against the push.
+			"NOT JUDGED branch ledger not read against the push: "},
 		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
 			"NOT JUDGED g.go: "},
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },
 			"NOT JUDGED g.go: "},
 		// judgeFile shows HEAD:g.go first; the second is the package's.
-		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && a[2] == "HEAD" },
+		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, "HEAD") },
 			"NOT JUDGED g.go: "},
 		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
 			"NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
+			"NOT JUDGED refusals removed: "},
+		// The trailers were read; only the messages' text, for a stray trailer, fails.
+		{"the messages", removing, func(a []string) bool { return a[0] == "log" && slices.Contains(a, "--format=%B") },
 			"NOT JUDGED refusals removed: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,7 +638,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			})
 			v := judged(t, work)
 			found := false
-			for _, u := range v.failed {
+			for _, u := range slices.Concat(v.failed, v.unread) {
 				found = found || strings.HasPrefix(u, strings.TrimPrefix(tc.want, "NOT JUDGED ")) && strings.Contains(u, "git said no")
 			}
 			if !found {

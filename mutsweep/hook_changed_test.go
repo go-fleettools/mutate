@@ -105,6 +105,19 @@ func TestADiffThatCannotBeTakenIsNotJudgedSilently(t *testing.T) {
 	}
 }
 
+// A file the head cannot give is NOT JUDGED, and the reason named is the read
+// that failed: judged on an empty source it would hold no guard, and pass as a
+// file whose push changed no refusal.
+func TestAFileTheHeadCannotGiveIsNotJudgedSilently(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	v := verdictOf{root: work, refused: map[string][]string{}, only: map[string][]string{}}
+	judgeFile(&v, "main", "absent.go")
+	if len(v.unjudged) != 1 || !strings.HasPrefix(v.unjudged[0], "absent.go: ") || !strings.Contains(v.unjudged[0], "git show") {
+		t.Fatalf("a file HEAD does not hold was not reported as unjudged by its read: unjudged %q, refused %v", v.unjudged, v.refused)
+	}
+}
+
 func TestNewSideReadsTheHeadHalfOfAHunkHeader(t *testing.T) {
 	for _, c := range []struct {
 		header       string
