@@ -94,6 +94,20 @@ func TestR3ShadowInACgoFileDoesNotHideTheBuiltin(t *testing.T) {
 	}
 }
 
+// R2: nor does a shadow in a file with a build constraint, old or new style.
+func TestR3ShadowInAConstrainedFileDoesNotHideTheBuiltin(t *testing.T) {
+	for _, head := range []string{"//go:build linux\n\n", "// +build linux\n\n"} {
+		c := r3Scan(t, map[string]string{
+			"x_test.go": "package x\n\nimport \"testing\"\n\nfunc TestAt(t *testing.T) {\n" +
+				"\tdefer func() {\n\t\tif r := recover(); r != nil {\n\t\t\tt.Errorf(\"panicked: %v\", r)\n\t\t}\n\t}()\n\tAt(nil, 3)\n}\n",
+			"shadow.go": head + "package x\n\nfunc recover() any { return nil }\n",
+		})
+		if len(c) != 1 {
+			t.Fatalf("%q: sites %v", head, c)
+		}
+	}
+}
+
 // R3: a helper that names itself, and an exported helper, are exempt only when
 // no test file uses them.
 func TestR3SelfMentioningHelperIsNotUsedByProduction(t *testing.T) {
