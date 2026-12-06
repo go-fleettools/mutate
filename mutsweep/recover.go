@@ -93,7 +93,7 @@ func refuseRecover(guards []guard) error {
 			"asserts a production panic, put `// "+recoverWaiver+" <reason>` on the same line as the call:\n  "+
 			joinSites(calls))
 	}
-	if false && (len(stray) > 0) {
+	if len(stray) > 0 {
 		msg = append(msg, "a `"+recoverWaiver+" <reason>` comment on a line that holds no recover() call "+
 			"waives nothing and would wave the next one through; remove it:\n  "+joinSites(stray))
 	}
@@ -123,7 +123,7 @@ func recoversIn(dir string) (calls, stray []site, err error) {
 		f    *ast.File
 	}
 	fset := token.NewFileSet()
-	declared := map[string]map[string]bool{} // package name -> its package-level names
+	declared := map[string]bool{} // "package.name" of every package-level name
 	var tests []unit
 	for _, e := range entries {
 		n := e.Name()
@@ -145,13 +145,8 @@ func recoversIn(dir string) (calls, stray []site, err error) {
 			continue
 		}
 		if built, _ := build.Default.MatchFile(dir, n); built {
-			names := declared[f.Name.Name]
-			if names == nil {
-				names = map[string]bool{}
-				declared[f.Name.Name] = names
-			}
 			for name := range f.Scope.Objects {
-				names[name] = true
+				declared[f.Name.Name+"."+name] = true
 			}
 		}
 		if isTest {
@@ -160,26 +155,20 @@ func recoversIn(dir string) (calls, stray []site, err error) {
 	}
 	for _, u := range tests {
 		onLine := map[int]bool{}
-		if !declared[u.f.Name.Name]["recover"] {
+		if !declared[u.f.Name.Name+".recover"] {
 			unresolved := map[*ast.Ident]bool{}
 			for _, id := range u.f.Unresolved {
 				unresolved[id] = true
 			}
 			ast.Inspect(u.f, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				fun := call.Fun
-				for {
-					p, ok := fun.(*ast.ParenExpr)
-					if !ok {
-						break
+				if call, ok := n.(*ast.CallExpr); ok {
+					fun := call.Fun
+					for p, isParen := fun.(*ast.ParenExpr); isParen; p, isParen = fun.(*ast.ParenExpr) {
+						fun = p.X
 					}
-					fun = p.X
-				}
-				if id, ok := fun.(*ast.Ident); ok && id.Name == "recover" && unresolved[id] {
-					onLine[fset.Position(id.Pos()).Line] = true
+					if id, ok := fun.(*ast.Ident); ok && id.Name == "recover" && unresolved[id] {
+						onLine[fset.Position(id.Pos()).Line] = true
+					}
 				}
 				return true
 			})
@@ -208,10 +197,8 @@ func recoversIn(dir string) (calls, stray []site, err error) {
 
 // waiver reports whether a comment is `// mutsweep:recover-ok <reason>`.
 func waiver(text string) bool {
-	rest, ok := strings.CutPrefix(text, "//")
-	if !ok {
-		return false // a /* */ comment is never a waiver
-	}
+	// A /* */ comment keeps its "/*" as the first word, so it is never a waiver.
+	rest, _ := strings.CutPrefix(text, "//")
 	words := strings.Fields(rest)
 	return len(words) >= 2 && words[0] == recoverWaiver
 }
