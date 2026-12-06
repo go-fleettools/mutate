@@ -709,11 +709,13 @@ func offloadRefusal(words []string) string {
 		}
 		i++
 		if !hasVal {
-			if i >= len(words) {
+			// The value is the next word, if there is one: ranging over the rest
+			// reads it without an index that could run past the end.
+			for _, v := range words[i:] {
+				val = v
+				i++
 				break
 			}
-			val = words[i]
-			i++
 		}
 		if (name == "env" && strings.HasPrefix(val, "GOFLAGS=")) || (name == "pass" && val == "GOFLAGS") {
 			return "forwarding GOFLAGS through offload is refused: it can carry -overlay, which swaps files after the recover() scan"
