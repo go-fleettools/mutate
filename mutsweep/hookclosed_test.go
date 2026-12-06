@@ -296,7 +296,11 @@ func TestHookClosedChild(t *testing.T) {
 }
 
 // Shapes that nest without a bracket, each at 900 KB, are answered in bounded
-// time with a refusal.
+// time with a refusal. Measured in process on the ternary shape (load ~88):
+// 100k, 200k, 400k, 800k bytes give 554751, 1109429, 2218805, 4437556
+// allocations (exactly linear) and, under -race, 1.4 s, 2.2 s, 4.6 s, 8.6 s
+// per run, about 8 times the plain run; the macOS -race runner took 15.3 s
+// for the child process with its start-up.
 func TestCostShapesAreRefusedInBoundedTime(t *testing.T) {
 	if testing.Short() {
 		t.Skip("child processes")
@@ -322,7 +326,7 @@ func TestCostShapesAreRefusedInBoundedTime(t *testing.T) {
 		if err := os.WriteFile(p, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		c := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHookClosedChild$")
 		c.Env = append(os.Environ(), "HOOKCLOSED_PAYLOAD="+p)
 		start := time.Now()
@@ -332,7 +336,9 @@ func TestCostShapesAreRefusedInBoundedTime(t *testing.T) {
 		if code != 102 {
 			t.Errorf("%s: child exit %d, want 102 (refused)", name, code)
 		}
-		if el := time.Since(start); el > 15*time.Second {
+		// The cost is linear (see the bound's note above the test): a quadratic
+		// shape at this size takes minutes, far past this.
+		if el := time.Since(start); el > 40*time.Second {
 			t.Errorf("%s: %v", name, el)
 		}
 	}
