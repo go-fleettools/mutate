@@ -297,6 +297,9 @@ func TestSpellsWordReadsWhatTheShellDecodes(t *testing.T) {
 		"'git\\\npush'": true,
 		// a raw control byte is no stand-in for a quoted `*`: it reads as a blank
 		"'g\x05h'": false, "\"g\x05h\"": false, "'gitp\x01ush,x\x02'": false,
+		// the word as THIS shell reads it, a quoted brace being a character:
+		// the name is one of the two words, and no second reading finds it
+		`{gitpush,'}'}`: true, `{g'i'tpush,"}"}`: true,
 	} {
 		f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader("x "+src), "")
 		if err != nil {
@@ -309,6 +312,17 @@ func TestSpellsWordReadsWhatTheShellDecodes(t *testing.T) {
 	}
 	if spellsWord(nil, false) {
 		t.Error("no word spells nothing")
+	}
+}
+
+// Nearly every word of every command holds nothing to decode: reading it again
+// must not copy it.
+func TestLoosenDoesNotCopyAPlainWord(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { _ = loosen("plain-word", false) }); n != 0 {
+		t.Errorf("loosen copies a word with nothing to decode: %v allocation(s)", n)
+	}
+	if got := loosen("plain-word", true); got != "plain-word" {
+		t.Errorf("loosen = %q", got)
 	}
 }
 
