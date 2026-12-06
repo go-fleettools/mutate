@@ -243,34 +243,49 @@ func TestReviewedPushesGetTheBareVerdict(t *testing.T) {
 }
 
 // The hook runs before every Bash call on the machine: a command of 100 KB, in
-// any of the shapes the reviewers tried, is answered in under 60 ms.
+// any of the shapes the reviewers tried, is answered in a time that is LINEAR
+// in its size, and under 300 ms on the slowest host the suite runs on.
+//
+// The bound was 60 ms of wall time. A host a quarter the speed of the laptop it
+// was measured on (offload-ccdps, 2026-12-06: 175 ms for `newlines`, the three
+// other shapes under 60) fails that with a cost just as linear, so the shape is
+// now measured as what it is: the whole command against its first half. Twice
+// the time is linear, four times is quadratic, and the bound sits between.
 func TestAHugeCommandIsAnsweredFast(t *testing.T) {
 	if raceSlowdown > 1 { // a bound scaled by 20 cannot catch a regression smaller than 20x
 		t.Skip("timing bound: measured by the plain build")
 	}
 	var b strings.Builder
 	for b.Len() < 100*1024 {
-		fmt.Fprintf(&b, "echo 'line %d with some text gitpush.md' && ls -la /x/y | grep foo; ", b.Len())
+		fmt.Fprintf(&b, "echo 'line %06d with some text gitpush.md' && ls -la /x/y | grep foo; ", b.Len())
 	}
-	for name, c := range map[string]string{
-		"segments": b.String(),
-		"oneword":  strings.Repeat("a", 100*1024),
-		"quotes":   strings.Repeat(`"x" `, 25*1024),
-		"newlines": strings.Repeat("x\n", 50*1024),
-	} {
-		best := time.Hour
+	seg := b.String()
+	half := strings.LastIndex(seg[:len(seg)/2+1], "echo ")
+	best := func(name, c string) time.Duration {
+		d := time.Hour
 		for i := 0; i < 15; i++ { // best of many: a loaded machine only slows a round down
-			code, _, _, d := review58Run(c, "/")
+			code, _, _, one := review58Run(c, "/")
 			if code != 0 {
 				t.Fatalf("%s: exit %d", name, code)
 			}
-			best = min(best, d)
+			d = min(d, one)
 		}
-		t.Logf("%s: %d bytes, best of 15: %v", name, len(c), best)
-		// A CI runner measured 26 ms for `newlines` (5 ms on a quiet laptop): the
-		// bound tells a linear cost from a quadratic one, so it leaves room.
-		if best > 60*time.Millisecond*raceSlowdown {
-			t.Errorf("%s: %v, want under 60ms", name, best)
+		return d
+	}
+	for name, c := range map[string][2]string{
+		"segments": {seg, seg[:half]},
+		"oneword":  {strings.Repeat("a", 100*1024), strings.Repeat("a", 50*1024)},
+		"quotes":   {strings.Repeat(`"x" `, 25*1024), strings.Repeat(`"x" `, 25*512)},
+		"newlines": {strings.Repeat("x\n", 50*1024), strings.Repeat("x\n", 25*1024)},
+	} {
+		whole, part := best(name, c[0]), best(name, c[1])
+		t.Logf("%s: %d bytes, best of 15: %v (half of it: %v)", name, len(c[0]), whole, part)
+		if whole > 300*time.Millisecond {
+			t.Errorf("%s: %v, want under 300ms", name, whole)
+		}
+		// under a millisecond the fixed cost of a run hides the shape
+		if part > time.Millisecond && whole > 3*part {
+			t.Errorf("%s: %v for the whole, %v for half of it: the cost is not linear", name, whole, part)
 		}
 	}
 }

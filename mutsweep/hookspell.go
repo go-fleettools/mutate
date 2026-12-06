@@ -154,6 +154,14 @@ func (f *flat) gap(p syntax.WordPart, nested bool) {
 // spellsWord reports whether a word spells gitpush: see the top of this file.
 // data is true for a here-document body.
 func spellsWord(w *syntax.Word, data bool) bool {
+	// Nearly every word of every command is one literal with nothing to decode:
+	// every reading below is then the text itself, and the hook runs before
+	// every command of the machine.
+	if w != nil && len(w.Parts) == 1 {
+		if l, isLit := w.Parts[0].(*syntax.Lit); isLit && !strings.ContainsAny(l.Value, decodable) {
+			return hasToken(l.Value, "gitpush")
+		}
+	}
 	f := flat{data: data}
 	f.word(w, false)
 	if reads(f.b.String()) {
@@ -179,6 +187,11 @@ func spellsWord(w *syntax.Word, data bool) bool {
 	}
 	return false
 }
+
+// decodable holds every character that some reading of a literal treats as
+// more than itself: a quote or an escape, an expansion, a brace, a glob, and
+// the control bytes that are stand-ins here.
+const decodable = "\\'\"$`{}*?[\x00\x01\x02\x03\x04\x05\x06\x07\x08"
 
 // maxLoosen bounds the decodings of one word: text still changing after them
 // spells the name.

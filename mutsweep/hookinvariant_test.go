@@ -324,6 +324,18 @@ func TestLoosenDoesNotCopyAPlainWord(t *testing.T) {
 	if got := loosen("plain-word", true); got != "plain-word" {
 		t.Errorf("loosen = %q", got)
 	}
+	// and a word that is one such literal is answered without flattening it
+	for src, want := range map[string]bool{"plain-word": false, "bin/gitpush": true, "gitpush.md": false} {
+		w := &syntax.Word{Parts: []syntax.WordPart{&syntax.Lit{Value: src}}}
+		for _, data := range []bool{false, true} {
+			if n := testing.AllocsPerRun(100, func() { _ = spellsWord(w, data) }); n != 0 {
+				t.Errorf("spellsWord(%q, %v): %v allocation(s)", src, data, n)
+			}
+			if got := spellsWord(w, data); got != want {
+				t.Errorf("spellsWord(%q, %v) = %v, want %v", src, data, got, want)
+			}
+		}
+	}
 }
 
 func TestUnescapeRemovesALineContinuation(t *testing.T) {

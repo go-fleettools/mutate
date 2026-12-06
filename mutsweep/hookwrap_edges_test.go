@@ -78,14 +78,21 @@ func TestAPlainWordIsNotWalked(t *testing.T) {
 	}
 }
 
-// git -C "" is the current directory, which here is a work tree: the hook still
-// cannot say where the push goes.
+// git -C "" is the current directory: the hook still cannot say where the push
+// goes. The work tree is one this test makes, because the suite also runs on a
+// copy of the sources that has no repository around it (offload test).
 func TestAnEmptyDirectoryIsNoWorkTree(t *testing.T) {
 	if isWorkTree("") {
 		t.Error("isWorkTree(\"\") is true")
 	}
-	if !isWorkTree(".") {
-		t.Error("isWorkTree(\".\") is false inside the repository")
+	root := t.TempDir()
+	if isWorkTree(root) {
+		t.Error("a directory outside any repository is a work tree")
+	}
+	work := filepath.Join(root, "work")
+	gitIn(t, root, "init", "-b", "main", work)
+	if !isWorkTree(work) {
+		t.Error("isWorkTree is false inside a repository")
 	}
 }
 
