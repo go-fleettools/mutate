@@ -289,7 +289,7 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 		r.mto = "this is not go"
 		var panicked any
 		got := func() string {
-			defer func() { panicked = recover() }()
+			defer func() { panicked = recover() }() // mutsweep:recover-ok asserts triage's run never panics
 			return run(dir, r)
 		}()
 		if panicked != nil || !strings.Contains(got, "the mutant: does not build") {
