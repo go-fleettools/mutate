@@ -84,6 +84,9 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		prefix  = "a variable that makes a program run, set for a command not known to run nothing, in a script that names gitpush"
 		decl    = "a variable that makes a program run, declared in a script that names gitpush"
 		word    = "a variable that makes a program run, or an expansion kept in a variable, declared in a script that names gitpush"
+		keeper  = "an expansion, or a variable that makes a program run, kept by a builtin that stores (set, read, getopts, mapfile), in a script that names gitpush"
+		params  = "a loop over the positional parameters, in a script that names gitpush"
+		filled  = "a variable that makes a program run, filled by a loop, in a script that names gitpush"
 	)
 	for cmd, want := range map[string]string{
 		`export CC=$_; make`:                       kept,
@@ -119,6 +122,22 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`env -S "sh" <<< $_`:                       input,
 		`$tool <<< $_`:                             input,
 		`CC=x <<< $_`:                              input,
+		// round 3 (R3-A): the positional parameters keep a value too, a loop
+		// with no word list reads them, and read, a loop, select, getopts and
+		// mapfile fill a variable without assigning it
+		`set -- "$_"; make`:                                     keeper,
+		`builtin set -- $(cat f); make`:                         keeper,
+		`set -- x; for CC; do export CC; make; done`:            params,
+		`select CC; do make; done`:                              params,
+		`for GIT_CONFIG_KEY_0 in core.fsmonitor; do make; done`: filled,
+		`select PAGER in a b; do make; done`:                    filled,
+		`read GIT_CONFIG_KEY_0 < f; make`:                       keeper,
+		`read "$v" < f; make`:                                   keeper,
+		`getopts a PAGER; make`:                                 keeper,
+		`mapfile -t GIT_X < f; make`:                            keeper,
+		`readarray LD_PRELOAD < f; make`:                        keeper,
+		`declare -n r=PAGER; make`:                              decl,
+		`\typeset -n r=GIT_EDITOR; make`:                        word,
 	} {
 		u := unreadPushes(data + cmd)
 		if len(u) == 0 || !strings.HasPrefix(u[0], want) {
@@ -134,6 +153,10 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		// an inert reader leaves what it is fed unrun; a prefix dies with a
 		// command that runs nothing
 		`cat <<< "$_"`, "cat <<E\n$(date) notes\nE", `GIT_DIR=/x true`, `PAGER=cat cat f`, `make 2<< E` + "\nplain\nE",
+		// the builtins that store keep their literals and their ordinary targets
+		`set -e; make`, `set -- a b; make`, `read -r line < f; make`, `getopts ab: o; make`, `mapfile -t lines < f; make`,
+		`shift; make`, `for f in a b; do make; done`, `select f in a b; do make; done`, `export p=q; make`,
+		`while read -r l; do echo "$l"; done < f`,
 	} {
 		if p, u := scanCommand(data+cmd, "/a"); len(p) != 0 || len(u) != 0 {
 			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)

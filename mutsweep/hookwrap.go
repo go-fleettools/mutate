@@ -38,14 +38,19 @@ package main
 //     what GIT_EDITOR, GIT_PAGER, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF name;
 //   - an expansion that is KEPT is refused, whatever command follows: in a
 //     variable (assigned, declared, set in front of a command), in the word
-//     list of a loop, in a here-document or here-string fed to anything but a
+//     list of a loop, in the positional parameters (`set -- "$_"`, and a loop
+//     with no word list, `for CC; do`, which reads them), in an argument of a
+//     builtin that stores (read, getopts, mapfile), in a here-document or
+//     here-string fed to anything but a
 //     command known to leave its input unrun (`cat`). The value reaches a
 //     program through the environment, not as an argument (`export
 //     GIT_CONFIG_VALUE_0=$_; make`, `CC=$_ make`), and the programs that run
 //     what a variable holds cannot be listed (round 2 of the review of #58).
 //     `$?`, `$#`, `$$`, `$!`, `${#v}` and `$((…))` are numbers and stay;
 //   - a variable known to make a program run (GIT_*, PAGER, EDITOR, LD_*, …)
-//     that is assigned or declared is refused. Two exceptions, both with a
+//     that is assigned, declared, named as the target of a nameref, or filled
+//     by a loop, `select`, `read`, `getopts` or `mapfile` (round 3: under
+//     `set -a` those are exported too) is refused. Two exceptions, both with a
 //     literal value that does not name gitpush: the GIT_* variables in front
 //     of the gitpush word (the push is judged with them), and a variable set
 //     in front of a command known to run nothing (`GIT_DIR=x true`, `ls`),
@@ -502,6 +507,9 @@ func (s *cmdReader) keeping(f *syntax.File) {
 			if slices.ContainsFunc(v.Items, func(w *syntax.Word) bool { return carries(w) }) {
 				s.unread(v, "an expansion kept in the word list of a loop"+why)
 			}
+			if !v.InPos.IsValid() { // `for CC; do`: the loop reads "$@"
+				s.unread(v, "a loop over the positional parameters"+why)
+			}
 		case *syntax.Stmt:
 			if !inertCall(v) && slices.ContainsFunc(v.Redirs, feeds) {
 				s.unread(v, "an expansion fed to the input of a command not known to leave it unrun"+why)
@@ -714,6 +722,9 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 			s.unread(wi, "a loop over words naming gitpush")
 		}
 		if wi, ok := x.Loop.(*syntax.WordIter); ok {
+			if s.mention && runsProgram(wi.Name.Value) { // `for PAGER in …`, `select GIT_EDITOR in …`
+				s.unread(wi, "a variable that makes a program run, filled by a loop, in a script that names gitpush")
+			}
 			c.mark("for", wi.Name.Value)
 		}
 		s.branch(x.Do, c)
@@ -738,7 +749,7 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 			s.unread(st, "a variable declared with a value naming gitpush")
 		}
 		for _, a := range x.Args {
-			if name, _, _ := strings.Cut(declText(a), "="); s.mention && runsProgram(name) {
+			if s.mention && declaresProgram(declText(a)) {
 				s.unread(st, "a variable that makes a program run, declared in a script that names gitpush")
 			}
 			s.substs(a, c)
@@ -982,6 +993,13 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.unread(st, "an expansion handed to a command not known to leave its arguments unrun, in a script that names gitpush")
 		return
 	}
+	if s.mention && keepers[base] && slices.ContainsFunc(u.argv[1:], keeps) {
+		// `set -- "$_"` keeps the value in the positional parameters, `read
+		// GIT_CONFIG_KEY_0` fills a variable git reads: both are quiet builtins,
+		// which the rule on expansions above leaves alone.
+		s.unread(st, "an expansion, or a variable that makes a program run, kept by a builtin that stores (set, read, getopts, mapfile), in a script that names gitpush")
+		return
+	}
 	s.effects(st, base, u, c)
 	if base != "gitpush" && s.res.autoCD(c.dir, name.text) {
 		c.unknown = true // zsh AUTO_CD: a bare directory used as a command is `cd` into it
@@ -1008,7 +1026,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		}
 		for _, w := range u.argv[1:] {
 			t, _ := wordText(w)
-			if name, _, _ := strings.Cut(t, "="); s.mention && (runsProgram(name) || carries(w)) {
+			if s.mention && (declaresProgram(t) || carries(w)) {
 				s.unread(st, "a variable that makes a program run, or an expansion kept in a variable, declared in a script that names gitpush")
 			}
 			c.export(t)
@@ -1215,6 +1233,25 @@ func outputOption(base string, argv []*syntax.Word) bool {
 // quietBuiltins run no program and write no file: they only change the shell.
 var quietBuiltins = toSet("cd", "pushd", "popd", "chdir", "export", "declare", "typeset", "local",
 	"readonly", "unset", "set", "read", "true", "false", ":", "test", "[", "exit", "return", "shift", "wait")
+
+// keepers are the builtins that store what their arguments give them: `set` in
+// the positional parameters, the others in the variables they name.
+var keepers = toSet("set", "read", "getopts", "mapfile", "readarray")
+
+// keeps reports an argument of a keeper that keeps a text or fills a variable
+// that makes a program run: an expansion (`set -- "$_"`, `read "$v"`), or the
+// name of such a variable (`read GIT_CONFIG_KEY_0`, `getopts a PAGER`).
+func keeps(w *syntax.Word) bool {
+	return carries(w) || runsProgram(lit(w))
+}
+
+// declaresProgram reports a declaration (`NAME`, `NAME=value`) of a variable
+// that makes a program run, or of a nameref to one (`declare -n r=PAGER`, after
+// which `r=x` assigns PAGER).
+func declaresProgram(decl string) bool {
+	name, value, _ := strings.Cut(decl, "=")
+	return runsProgram(name) || runsProgram(value)
+}
 
 // allexport reports a `set` argument that exports every variable.
 func allexport(w *syntax.Word) bool {
