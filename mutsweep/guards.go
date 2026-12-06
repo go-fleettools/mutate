@@ -23,10 +23,15 @@ type config struct {
 	files   []string
 	only    []target
 	timeout time.Duration
-	mutate  string
-	tally   bool   // count per file and stop, running nothing
-	mode    string // what to do to each refusal: modeDelete (the default) or modeBoundary
-	sites   string // which sites to visit: sitesRefusals (the default) or sitesAll
+	// coverSelect runs each mutant against the tests whose coverage holds its
+	// line (covselect.go). Off by default: the whole command runs for every mutant.
+	coverSelect bool
+	// wall is the sweep's wall time, set once it is over, for the record.
+	wall   time.Duration
+	mutate string
+	tally  bool   // count per file and stop, running nothing
+	mode   string // what to do to each refusal: modeDelete (the default) or modeBoundary
+	sites  string // which sites to visit: sitesRefusals (the default) or sitesAll
 	// minFreeMB: refuse to start, and stop, when the disk has less free than this.
 	// 0 (the zero value, so a hand-built config) turns the check off.
 	minFreeMB int
@@ -113,6 +118,15 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"been written for them: one run of the command per target, rather than one per\n"+
 		"refusal in the package. A target matching no refusal is an error, because a\n"+
 		"sweep that quietly swept nothing reads as a clean one")
+	fs.BoolVar(&cfg.coverSelect, "cover-select", false, "when the command is a plain go test, run each test once alone under coverage\n"+
+		"and run a mutant against only the tests that execute its line, with -failfast; a line no\n"+
+		"test executes is run once with the full command and is NOT COVERED only if that survives\n"+
+		"(coverage misses a test that returns early under coverage, code after m.Run in TestMain, and\n"+
+		"a subprocess). A collection that cannot be\n"+
+		"complete says so and falls back to the full command. EXPLORATORY: no record is filed, because\n"+
+		"\"caught\" under selection can over-claim when tests depend on order (a test run alone can take a\n"+
+		"refusal the full suite never does). Off by default: a test whose coverage is not attributed to it\n"+
+		"(one that runs a built binary) would make a covered line read NOT COVERED")
 	fs.DurationVar(&cfg.timeout, "timeout", 5*time.Minute, "how long one mutant may run before it is called HUNG")
 	fs.IntVar(&cfg.minFreeMB, "min-free-mb", 1024, "stop, before each mutant, when the file system of the run directory or\n"+
 		"of the temporary directory has fewer than this many MiB free (0 turns it off).\n"+

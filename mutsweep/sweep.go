@@ -69,6 +69,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
+	began := time.Now()
 	base, code := baseline(cfg, cmd, stderr)
 	if code != 0 {
 		return code
@@ -87,6 +88,18 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	}
 	snap := takeSnapshot(cfg, guards)
 
+	// Which tests each refusal runs against. Nothing is mutated while it is
+	// collected, and a collection that cannot be complete is said, never hidden.
+	var sel *selection
+	if !cfg.coverSelect {
+		fmt.Fprintln(stdout, "mutsweep: coverage selection is OFF (-cover-select turns it on): every mutant runs the full command")
+	} else {
+		var why string
+		if sel, why = collectCoverage(cfg, cmd, guards, stdout); sel == nil {
+			fmt.Fprintf(stderr, "mutsweep: coverage selection UNAVAILABLE (%s): every mutant runs the full command\n", why)
+		}
+	}
+
 	results := make([]result, 0, len(guards))
 	tri := newTriager(cfg)
 	defer tri.close()
@@ -96,7 +109,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		if err := checkFreeSpace(cfg); err != nil {
 			r = result{guard: g, verdict: envFail, note: err.Error()}
 		} else {
-			r = one(cfg, g, cmd)
+			r = mutant(cfg, sel, g, cmd)
 		}
 		fmt.Fprintf(stdout, "[%d/%d] %-12s %s:%d  %s  %s\n",
 			i+1, len(guards), r.verdict, g.file, g.line, trim(g.cond, 60), r.note)
@@ -110,11 +123,17 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		}
 		results = append(results, r)
 	}
+	cfg.wall = time.Since(began)
+	fmt.Fprintf(stdout, "mutsweep: sweep wall time %v\n", cfg.wall.Round(time.Millisecond))
 	code = report(results, cfg.timeout, stdout, stderr)
 	// Only a DELETE-mode sweep is filed: the push gate asks whether each refusal
 	// was deleted with the suite watching, and a boundary sweep answers a
 	// different question about the same lines.
-	if !cfg.boundary() {
+	if cfg.coverSelect {
+		// "caught" under selection can over-claim when tests depend on order, so
+		// this sweep is never evidence for the push gate.
+		fmt.Fprintln(stdout, "mutsweep: a -cover-select sweep is EXPLORATORY: no record filed (\"caught\" can over-claim when tests depend on order); re-run without -cover-select to file one")
+	} else if !cfg.boundary() {
 		if err := writeRecords(cfg, results, stderr); err != nil {
 			// Said, and made to fail: a sweep whose record is missing is one
 			// the gate will refuse, and a clean exit here would send the reader
@@ -390,7 +409,10 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 		counts[r.verdict]++
 	}
 	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung\n",
-		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung])
+		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived]+counts[uncovered], counts[hung])
+	if n := counts[uncovered]; n > 0 {
+		fmt.Fprintf(stdout, "%d of the survived are NOT COVERED: no test executes the line, which reads like a survivor\n", n)
+	}
 	if n := counts[unrun]; n > 0 {
 		fmt.Fprintf(stderr, "::error::%d of them never ran: the mutate command could not be started\n", n)
 	}
@@ -399,7 +421,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	// of several hundred is a line nobody sees.
 	var needed []result
 	for _, r := range rs {
-		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
+		if needsReading(r.verdict) {
 			needed = append(needed, r)
 		}
 	}
@@ -489,8 +511,35 @@ func trim(s string, n int) string {
 // exec.CommandContext would kill the direct child alone, leaving the `go test`
 // that mutate spawned to hold its temporary directory and outlive the sweep.
 func runBounded(ctx context.Context, c *exec.Cmd) ([]byte, error) {
-	var buf bytes.Buffer
-	c.Stdout, c.Stderr = &buf, &buf
+	return runBoundedMax(ctx, c, 0)
+}
+
+// capWriter keeps the first max bytes and drops the rest, saying it did.
+type capWriter struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := w.max - w.buf.Len(); n > room {
+		w.over = true
+		p = p[:room]
+	}
+	w.buf.Write(p)
+	return n, nil
+}
+
+// runBoundedMax is runBounded with the output held to max bytes (0 = no bound):
+// a command that prints more is not held in memory, and ends with errOutputCap.
+func runBoundedMax(ctx context.Context, c *exec.Cmd, max int) ([]byte, error) {
+	w := &capWriter{max: max}
+	if max <= 0 {
+		w.max = int(^uint(0) >> 1)
+	}
+	buf := &w.buf
+	c.Stdout, c.Stderr = w, w
 	if err := c.Start(); err != nil {
 		return buf.Bytes(), err
 	}
@@ -498,6 +547,9 @@ func runBounded(ctx context.Context, c *exec.Cmd) ([]byte, error) {
 	go func() { done <- c.Wait() }()
 	select {
 	case err := <-done:
+		if err == nil && w.over {
+			err = errOutputCap
+		}
 		return buf.Bytes(), err
 	case <-ctx.Done():
 		killTree(c)

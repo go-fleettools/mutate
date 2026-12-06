@@ -80,6 +80,35 @@ files it was given. The cost is one run of the command per target — about fift
 seconds each here, plus whatever a `HUNG` one waits out — against a whole sweep's
 half hour.
 
+**With `-cover-select`, each mutant runs only the tests that execute its line.**
+Off by default: a test whose coverage is not attributed to it (one that runs a
+built binary as a subprocess) would make a covered line read `NOT COVERED`. The
+default flips once an A/B sweep, same verdicts and wall time, is measured at a
+1-minute load of 8 or less. **A `-cover-select` sweep is exploratory and never
+gate evidence: it files no record.** A test run alone, on a cold process, can take
+a refusal that the full suite, in its real order, never does (a cache an earlier
+test filled), so "caught" under selection can over-claim when tests depend on
+order. Re-run without the flag to file a record. When the command is a `go test`
+one, `mutsweep` first runs every top-level test alone, once, under
+`-coverprofile` (with `-json`: a test that skips under coverage makes the
+collection incomplete), and keeps which tests cover which line. A mutant is then run
+with `-failfast -run '^(A|B)$'` over just those tests. A line no test executes is
+given a selection: the full command runs once on it, and only a mutant that survives is
+reported `NOT COVERED`, counted among the survivors (and said apart), and listed
+among the lines to read, because nothing holds it. Coverage cannot see a test
+that returns early under coverage (`if testing.CoverMode() != "" { return }`),
+code that runs in `TestMain` after `m.Run` (the profile is written inside it), or
+a test that runs the built binary as a subprocess; the confirmation keeps those
+from being reported as `NOT COVERED` when the full command catches them. A line
+that no profile block spans (a `//line` directive moved its blocks to another
+name) runs the full command. Any
+step that cannot be completed — the command is not a `go test`, it already has
+`-run`, a test fails alone, a profile is unreadable, a file is in no profile —
+falls back to the full command for the lines concerned, or for the whole sweep,
+and says so on stderr. The report
+also prints the sweep's wall time, and the record keeps it with each mutant's
+time (`sweep_ms`, `mutants`), which older readers ignore.
+
 **A target that matches no refusal is an error naming the target.** An `-only`
 list is written from a report and goes stale two ways — the file is edited after
 the report, or the line is mistyped — and both otherwise end as a sweep of
