@@ -115,7 +115,12 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	}
 
 	c := exec.Command(cmd[0], cmd[1:]...)
-	out, runErr := c.CombinedOutput()
+	// The output is bounded: a suite that floods under a mutant must not take
+	// mutate down (and read as a crash). The head and the tail are kept.
+	buf := &exitset.Capped{Head: outputHead, Tail: outputTail}
+	c.Stdout, c.Stderr = buf, buf
+	runErr := c.Run()
+	out := buf.Bytes()
 	if err := m.restore(); err != nil {
 		// 4: the file still holds the mutation, whatever the command said.
 		return exitRestore
@@ -144,7 +149,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	// at all — and in a grep for FAIL the two look the same. Told apart
 	// here, because a compile error means the mutation was the wrong
 	// shape and has to be rewritten, not that the suite is sound.
-	if looksLikeBuildFailure(string(out)) {
+	if runErr != nil && looksLikeBuildFailure(string(out)) {
 		fmt.Fprintf(stderr, "mutate: %s DID NOT COMPILE — rewrite the mutation, this proves nothing\n", m.label())
 		fmt.Fprint(stderr, indent(string(out)))
 		return 2
@@ -153,8 +158,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	// ⛔ Status 1 from `go test` is a verdict only with a failed test or a panic
 	// to show for it: a test binary killed by SIGKILL exits 1 too.
 	if runErr != nil && noEvidence(cmd, out) {
-		return unreadAnswer(fmt.Sprintf("exited with status %d but its output shows no failed test and no panic "+
-			"(a killed test binary, a TestMain that exits)", exitCode(runErr)))
+		return unreadAnswer(fmt.Sprintf("exited with status %d but its output shows no failed test, no panic, no fatal error "+
+			"and no package FAIL line without a signal (a killed test binary)", exitCode(runErr)))
 	}
 
 	passed := runErr == nil
@@ -266,6 +271,12 @@ func (m *mutation) apply() error {
 	return nil
 }
 
+// How much of the command's output is kept: the first and the last MiB.
+const (
+	outputHead = 1 << 20
+	outputTail = 1 << 20
+)
+
 // Exit codes that say the MACHINE failed, apart from 1 (the suite survived) and
 // 2 (the mutation or the command line is wrong). mutsweep reads them.
 const (
@@ -295,6 +306,19 @@ func unreadReason(cmd []string, runErr error, out []byte, caught, unread exitset
 	if exitset.Sub(cmd) == "run" && code == 1 {
 		if child, ok := exitset.ChildStatus(out); ok {
 			code = child
+			// ⛔ A wrapper's own `exit status 1` is a verdict of the wrapper, not of a
+			// test: a build error or a crash of the wrapper exits 1 too. Like
+			// `go test`, it needs the output of a failed run to be a failure.
+			if code == 1 && !exitset.ShowsFailure(out) {
+				return "exited with status 1 behind go run, and its output shows no failed test, no panic, " +
+					"no fatal error and no package FAIL line without a signal"
+			}
+		} else if !looksLikeBuildFailure(string(out)) {
+			// ⛔ go run exits 1 for a child ended by a signal too, and then prints
+			// `signal: killed`, not `exit status N`. No status line, no build
+			// failure of the wrapper (the next step reads that): no verdict.
+			return "exited with status 1 behind go run, which printed no `exit status N` line for its child " +
+				"(a child ended by a signal, or a failure that is not its own)"
 		}
 	}
 	if exitset.Classify(code, caught, unread) == exitset.Unread {

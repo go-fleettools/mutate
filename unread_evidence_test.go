@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,11 +84,28 @@ func TestGoTestStatusOneNeedsEvidence(t *testing.T) {
 			t.Errorf("a panicking test: exit %d: %q", code, errb)
 		}
 	})
-	t.Run("exit1-without-evidence", func(t *testing.T) {
+	// Code that exits 1 on its own (log.Fatal, os.Exit(1)) prints neither a
+	// `--- FAIL` nor a panic, only the package FAIL line of a run that happened.
+	t.Run("exit1-package-fail-is-a-failure", func(t *testing.T) {
 		dir, file := goModule(t, "package x\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif F(-1) != true {\n\t\tos.Exit(1)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestF(t *testing.T) {}\n")
+		if code, errb := mutateGo(t, dir, file, "go", "test", "./..."); code != 0 {
+			t.Errorf("an exit 1 under a ran package: exit %d, want 0: %q", code, errb)
+		}
+	})
+	t.Run("stack-overflow", func(t *testing.T) {
+		dir, file := goModule(t, "package x\n\nimport \"testing\"\n\nfunc rec(n int) int { return rec(n+1) + 1 }\n\nfunc TestF(t *testing.T) {\n\tif F(-1) != true {\n\t\trec(0)\n\t}\n}\n")
+		if code, errb := mutateGo(t, dir, file, "go", "test", "./..."); code != 0 {
+			t.Errorf("a stack overflow: exit %d, want 0: %q", code, errb)
+		}
+	})
+	t.Run("killed-binary", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("no SIGKILL")
+		}
+		dir, file := goModule(t, "package x\n\nimport (\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif F(-1) != true {\n\t\tsyscall.Kill(os.Getpid(), syscall.SIGKILL)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestF(t *testing.T) {}\n")
 		code, errb := mutateGo(t, dir, file, "go", "test", "./...")
 		if code != 5 || !strings.Contains(errb, "no failed test") {
-			t.Errorf("status 1 with no failed test: exit %d, want 5: %q", code, errb)
+			t.Errorf("a killed test binary: exit %d, want 5: %q", code, errb)
 		}
 	})
 }
@@ -100,13 +118,20 @@ func TestGoRunChildStatusIsTheOneClassified(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		child, want int
-	}{{75, 5}, {1, 0}} {
+		say         string
+	}{
+		{75, 5, ""},
+		// ⛔ A wrapper's own status 1 is a failure only with the evidence of a
+		// failed run, as under go test: a silent exit 1 is UNREAD.
+		{1, 5, ""},
+		{1, 0, "--- FAIL: TestF (0.00s)\\n"},
+	} {
 		dir, file := goModule(t, "package x\n")
 		wrap := filepath.Join(dir, "wrap")
 		if err := os.MkdirAll(wrap, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		write(t, wrap, "main.go", "package main\n\nimport \"os\"\n\nfunc main() { os.Exit("+strconv.Itoa(tt.child)+") }\n")
+		write(t, wrap, "main.go", "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tfmt.Print(\""+tt.say+"\")\n\tos.Exit("+strconv.Itoa(tt.child)+")\n}\n")
 		code, errb := mutateGo(t, dir, file, "go", "run", "./wrap")
 		if code != tt.want {
 			t.Errorf("child %d behind go run: exit %d, want %d: %q", tt.child, code, tt.want, errb)
@@ -114,5 +139,56 @@ func TestGoRunChildStatusIsTheOneClassified(t *testing.T) {
 		if tt.want == 5 && !strings.Contains(errb, "behind go run") {
 			t.Errorf("the UNREAD line does not say it was behind go run: %q", errb)
 		}
+	}
+}
+
+// ⛔ The evidence rule follows the go command through its global flags and any
+// wrapper: it must not fail open for a spelling of `go test` it did not expect.
+func TestEvidenceFollowsGoThroughFlagsAndWrappers(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGKILL")
+	}
+	src := "package x\n\nimport (\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\tif F(-1) != true {\n\t\tsyscall.Kill(os.Getpid(), syscall.SIGKILL)\n\t}\n\tos.Exit(m.Run())\n}\n\nfunc TestF(t *testing.T) {}\n"
+	for _, cmd := range [][]string{
+		{"go", "-C", ".", "test", "./..."},
+		{"env", "GOFLAGS=-mod=mod", "go", "test", "./..."},
+	} {
+		dir, file := goModule(t, src)
+		code, errb := mutateGo(t, dir, file, cmd...)
+		if code != 5 {
+			t.Errorf("%v with a killed test binary: exit %d, want 5: %q", cmd, code, errb)
+		}
+	}
+}
+
+// ⛔ A wrapper behind `go run` that is ended by a signal makes go run exit 1 with
+// no `exit status N` line: that is no verdict.
+func TestGoRunChildKilledBySignalIsUnread(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("no go command")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGKILL")
+	}
+	dir, file := goModule(t, "package x\n")
+	wrap := filepath.Join(dir, "wrap")
+	if err := os.MkdirAll(wrap, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, wrap, "main.go", "package main\n\nimport (\n\t\"os\"\n\t\"syscall\"\n)\n\nfunc main() { syscall.Kill(os.Getpid(), syscall.SIGKILL) }\n")
+	code, errb := mutateGo(t, dir, file, "go", "run", "./wrap")
+	if code != 5 || !strings.Contains(errb, "exit status") {
+		t.Errorf("a wrapper killed behind go run: exit %d, want 5: %q", code, errb)
+	}
+}
+
+// ⛔ A passing command whose output mentions a build failure is a SURVIVOR.
+func TestAPassingCommandThatPrintsBuildFailedSurvives(t *testing.T) {
+	code, errb := say(t, 0, "FAIL\tx [build failed]")
+	if code != 1 {
+		t.Errorf("exit %d, want 1 (survived): %q", code, errb)
 	}
 }

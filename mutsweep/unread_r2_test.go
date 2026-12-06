@@ -35,9 +35,14 @@ func TestAnUndefinedMutateStatusIsUnread(t *testing.T) {
 	if got.verdict != unread || !strings.Contains(got.note, "undefined status 130") {
 		t.Errorf("verdict %q, note %q", got.verdict, got.note)
 	}
-	// Status 2 without the text stays "not a mutant".
-	if got := stubVerdict(t, "2", "x.go:3:1: broken\n"); got.verdict != noBuild {
+	// Status 2 from mutate itself (its `mutate:` line) stays "not a mutant".
+	if got := stubVerdict(t, "2", "mutate: x.go:3:1: broken\n"); got.verdict != noBuild {
 		t.Errorf("status 2: verdict %q", got.verdict)
+	}
+	// ⛔ A status 2 that mutate did not print is a usage error or a foreign
+	// binary: no verdict, and never "not a mutant".
+	if got := stubVerdict(t, "2", "x.go:3:1: broken\n"); got.verdict != unread {
+		t.Errorf("status 2 without the mutate: prefix: verdict %q", got.verdict)
 	}
 }
 
@@ -170,5 +175,16 @@ func TestAnUnversionedRecordIsStillAccepted(t *testing.T) {
 	}
 	if code, _, why := hookOn(t, work, "gitpush"); code != 0 {
 		t.Errorf("an unversioned record: exit %d:\n%s", code, why)
+	}
+}
+
+// The totals on stdout add up: UNREAD is counted on the summary line, not only
+// on stderr, so 2 mutations that are both UNREAD do not read as 0 of everything.
+func TestSummaryLineCountsUnread(t *testing.T) {
+	var out, errOut bytes.Buffer
+	report([]result{{verdict: unread}, {verdict: unread}}, time.Minute, &out, &errOut)
+	want := "2 mutations: 0 caught, 0 caught by PANIC, 0 not mutants, 0 survived, 0 hung, 2 unread\n"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("summary line: %q, want it to hold %q", out.String(), want)
 	}
 }

@@ -410,7 +410,9 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		// read as a statement about the code, and it is a statement about this
 		// machine -- Windows CI said it first, with an empty note.
 		r.verdict, r.note = unrun, fmt.Sprintf("could not run %q: %v", cfg.mutate, err)
-	case exitCode(err) == 2:
+	case exitCode(err) == 2 && strings.HasPrefix(string(out), "mutate:"):
+		// "Not a mutant" only in mutate's own words, its first line: a mutate that
+		// dies of a Go panic or a fatal error also exits 2, and says no such thing.
 		r.verdict, r.note = noBuild, trim(strings.TrimSpace(lastLine(string(out))), 70)
 	default:
 		// ⛔ A status mutate does not define (130 after SIGTERM, a runtime crash) is
@@ -429,8 +431,8 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	for _, r := range rs {
 		counts[r.verdict]++
 	}
-	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung\n",
-		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung])
+	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung, %d unread\n",
+		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung], counts[unread])
 	if n := counts[unrun]; n > 0 {
 		fmt.Fprintf(stderr, "::error::%d of them never ran: the mutate command could not be started\n", n)
 	}

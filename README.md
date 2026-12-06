@@ -33,7 +33,7 @@ mutsweep: 38 refusals, 3m0s each at most, through "go test ./..."
 [15/38] SURVIVED    blob.go:347  used <= 0  12s
 ...
 
-38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung
+38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED   blob.go:347  used <= 0
@@ -66,7 +66,7 @@ mutsweep: 5 refusals, 2m0s each at most, through "go test -count 1 ./..."
 [4/5] SURVIVED     map.go:861  !ok  13s
 [5/5] SURVIVED     map.go:1002  len(b) == 0  14s
 
-5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung
+5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung, 0 unread
 ```
 
 That is a real run, and it is the answer to a report: those five lines were
@@ -262,11 +262,25 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   exits 1 when its child exits 75, and `go test` exits 1 when its test binary is
   killed by SIGKILL or the OOM killer. `mutate` reads the go command's own
   output for these two: behind `go run` it classifies the `exit status N` line
-  the go command prints for the child, and for `go test` it requires a `--- FAIL`
-  line, a `panic:` line or a failed-test `-json` event before status 1 is a
-  failed test (a `FAIL` line for the package is not evidence: a killed binary
-  prints one). Without it the mutant is UNREAD. Any other wrapper (a shell
-  script that exits 1 on any error, `make`) is not read and is trusted.
+  the go command prints for the child (no such line, and no build failure, is
+  UNREAD: a child killed by a signal prints none), and for `go test` it requires
+  positive evidence before status 1 is a failed test: a `--- FAIL` line, a
+  `panic:` line, a `fatal error:` line (stack overflow, concurrent map writes),
+  a failed-test `-json` event, or a package `FAIL<TAB>pkg<TAB>0.1s` line with no
+  `signal:` line (code that calls `log.Fatal` prints only that; a killed binary
+  prints the same line, but beside `signal: killed`). Without it the mutant is
+  UNREAD. The go command is found at any position of the command, so `env go
+  test`, `nice go test` and `go -C dir test` are read too, as are `go1.N` and
+  `gotest`. Any other wrapper (a shell script that exits 1 on any error, `make`)
+  is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
+  the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
+  a wrapper that fails silently is UNREAD.
+- The evidence is TEXT a test can print: a test that prints `panic: x` at the
+  start of a line and then gets killed reads as failed. It is exact only with
+  `go test -json`, whose events carry the test's own result.
+- `panic: test timed out` (`go test -timeout`) is no evidence: a slow suite is
+  not a held guard, so it is UNREAD, even beside a panic line.
+- The output kept for the reading is capped at its first and last 1 MiB each.
 - A test binary run directly exits **2** on a panic. That is UNREAD unless you
   pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
   126 and above (a runner's or a shell's statuses, never a test's).
@@ -325,7 +339,7 @@ silently. So a red suite is read once more:
 ```console
 [5/5] caught by PANIC kn_fast.go:102  x < knFastMaxX  [< to <=]  1s  no test failed by an assertion (read from go test -json events)
 
-5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung
+5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED         kn_fast.go:89  s <= math.MaxFloat64  [<= to <]
