@@ -23,6 +23,20 @@ package main
 //     push when it is one, and refused when the reader cannot say what the
 //     command does with it (an unknown runner, a store, a function, a pipe).
 //
+// A name can also be STORED by one statement and RUN by another that does not
+// spell it (`\typeset p=gitpush; arch -arm64 $p`, `echo gitpush; arch $_`). The
+// reader does not list the ways a shell stores a value (security review of
+// f1187cf: seven were missing). It closes the other end, over the WHOLE command
+// line: when any script of it names the push program,
+//
+//   - a command word, or any word of a command not known to leave its
+//     arguments unrun, that holds an expansion (`$p`, `${p}`, `$(…)`, a
+//     backtick, `$((…))`, `<(…)`) is refused, with no exception;
+//   - an expansion that assigns (`${p:=…}`), `printf -v`, and a redirection
+//     with no command (zsh hands it to $NULLCMD) are refused;
+//   - a text that holds `GIT_` together with a run of git is refused: git runs
+//     what GIT_EDITOR, GIT_PAGER, GIT_SSH_COMMAND, GIT_EXTERNAL_DIFF name.
+//
 // The raw-text test (mentions) may only WIDEN what is judged: it is OR-ed with
 // the decoded test (names), never used to dismiss a reason.
 //
@@ -300,6 +314,8 @@ type scanResult struct {
 	mentioned bool // some script the reader parsed, decoded ones included, names gitpush
 	wrote     bool // a file is written
 	nonInert  bool // a statement runs something that is not an inert reader
+	gitVar    bool // some script holds `GIT_`: a variable git reads, set by a form the reader need not know
+	git       bool // some script runs git, or names it where a runner may
 }
 
 // judge records a reason the reader cannot follow what the command line runs.
@@ -352,6 +368,9 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	}
 	if res.why != "" && len(res.unread) == 0 && res.mentioned {
 		res.unread = append(res.unread, res.why+" in a command line that names gitpush: "+clip(command))
+	}
+	if res.gitVar && res.git && res.mentioned {
+		res.unread = append(res.unread, "a GIT_ variable and a run of git in a command line that names gitpush (git runs what such a variable names): "+clip(command))
 	}
 	return res.pushes, res.unread
 }
@@ -430,7 +449,45 @@ func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) 
 	if s.mention {
 		res.mentioned = true // a decoded script (eval, sh -c, env -S) may name it when the raw line does not
 	}
+	// Whole-script facts, read from the text so that no form of assignment has
+	// to be known: they refuse only with a name (scanCommand).
+	bare := unquoted.Replace(src)
+	if strings.Contains(bare, "GIT_") {
+		res.gitVar = true
+	}
+	if hasToken(bare, "git") {
+		res.git = true
+	}
+	if s.mention {
+		s.assigning(f)
+	}
 	s.stmts(f.Stmts, c)
+}
+
+// assigning refuses an expansion that assigns (`${p:=text}`): it stores a value
+// from inside the argument of any command, an inert one included.
+func (s *cmdReader) assigning(f *syntax.File) {
+	syntax.Walk(f, func(x syntax.Node) bool {
+		if pe, ok := x.(*syntax.ParamExp); ok && pe.Exp != nil &&
+			(pe.Exp.Op == syntax.AssignUnset || pe.Exp.Op == syntax.AssignUnsetOrNull) {
+			s.unread(pe, "an expansion that assigns, in a script that names gitpush")
+		}
+		return true
+	})
+}
+
+// expands reports a word that holds an expansion: a parameter, a command, an
+// arithmetic or a process substitution, quoted or not.
+func expands(w *syntax.Word) bool {
+	found := false
+	syntax.Walk(w, func(x syntax.Node) bool {
+		switch x.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp, *syntax.ProcSubst:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // fail records a text the reader could not read: a refusal, with no condition.
@@ -523,7 +580,10 @@ func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 		}
 		s.redirect(r)
 	}
-	if st.Cmd == nil { // `> file` alone
+	if st.Cmd == nil { // `> file` alone: zsh runs $NULLCMD or $READNULLCMD on it
+		if s.mention && len(st.Redirs) > 0 {
+			s.unread(st, "a redirection with no command, which zsh hands to $NULLCMD, in a script that names gitpush")
+		}
 		return
 	}
 	if _, simple := st.Cmd.(*syntax.CallExpr); !simple && s.stdinMentions(st) && !s.allInert(st.Cmd) {
@@ -802,6 +862,14 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.unread(st, "a glob that matches gitpush")
 		return
 	}
+	if base == "git" {
+		s.res.git = true
+	}
+	if s.mention && base != "gitpush" && !quietBuiltins[base] && !inert(base, u.argv) && slices.ContainsFunc(x.Args, expands) {
+		// the value may be the name, stored by a form the reader does not list
+		s.unread(st, "an expansion handed to a command not known to leave its arguments unrun, in a script that names gitpush")
+		return
+	}
 	s.effects(st, base, u, c)
 	if base != "gitpush" && s.res.autoCD(c.dir, name.text) {
 		c.unknown = true // zsh AUTO_CD: a bare directory used as a command is `cd` into it
@@ -822,7 +890,10 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 			c.unknown = true // CDPATH makes `cd x` another directory
 		}
 		c.dirCmd(base, u.argv[1:])
-	case exporters[base]:
+	case exporters[base]: // `\export`, `builtin typeset`: a command to the parser
+		if s.stores(st) {
+			s.unread(st, "a variable declared with a value naming gitpush")
+		}
 		for _, w := range u.argv[1:] {
 			t, _ := wordText(w)
 			c.export(t)

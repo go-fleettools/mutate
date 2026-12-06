@@ -142,8 +142,10 @@ func inert(base string, argv []*syntax.Word) bool {
 	}
 	args := argv[1:]
 	switch base {
-	case "echo", "printf", "ls", "gofmt":
+	case "echo", "ls", "gofmt":
 		return true
+	case "printf": // `printf -v name` stores what it formats
+		return len(args) == 0 || (operandOf(args[0]).ok && !strings.HasPrefix(lit(args[0]), "-v"))
 	case "command": // `command -v name` only looks the name up
 		_, taken := skipOpts(args, nil)
 		return looksUp(taken)

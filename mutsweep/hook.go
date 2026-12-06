@@ -73,6 +73,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // skipEnv is the waiver's variable, as a command prefix.
@@ -561,6 +562,13 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 	fmt.Fprintln(stderr, "mutsweep/records/branches) and sweep the branch again. There is no variable that skips this.")
 }
 
+// maxPushes bounds the pushes one command may hold, and judgeTime the time
+// spent judging them: with the 4 s of the scan, far under the 30 s the hook is
+// given. judgeTime is a variable for the test of the refusal.
+const maxPushes = 8
+
+var judgeTime = 12 * time.Second
+
 // hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
 // on stderr, which Claude Code shows to the model.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
@@ -603,7 +611,20 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	unjudgeable := func(ps push, err error) {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
-	for _, ps := range pushes {
+	// ⛔ BOUNDED: each push is judged by its own runs of git, and a hook that has
+	// not answered inside its 30 s has refused nothing (3000 pushes gave no
+	// answer in 35 s, security review of f1187cf). Past either bound the command
+	// is refused, never allowed: the pushes not judged are not known to be swept.
+	if len(pushes) > maxPushes {
+		unreadable = append(unreadable, fmt.Sprintf("%d pushes in one command: the gate judges at most %d, split the command", len(pushes), maxPushes))
+		pushes = nil
+	}
+	deadline := time.Now().Add(judgeTime)
+	for i, ps := range pushes {
+		if time.Now().After(deadline) {
+			unreadable = append(unreadable, fmt.Sprintf("%d of %d pushes not judged inside %v: push them one command at a time", len(pushes)-i, len(pushes), judgeTime))
+			break
+		}
 		if ps.gitEnv != "" {
 			unreadable = append(unreadable, "gitpush with "+ps.gitEnv+": git reads these, the gate does not")
 			continue
