@@ -819,7 +819,9 @@ trailer in a commit of the pushed range:
 
 `<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
 to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable.
+reason answers nothing, and there is no variable. When two commits of the range
+answer for the same key, the newest is the one read: a later commit corrects a
+reason without rewriting history.
 
 ⚠ **Limits**, said rather than implied:
 

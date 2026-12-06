@@ -322,6 +322,22 @@ func TestATrailerInTheLastParagraphAnswers(t *testing.T) {
 	}
 }
 
+// Of two commits answering for one key the newest is read, so that a later commit
+// can correct a reason; a newer line without a reason corrects nothing.
+func TestTheNewestTrailerOfAKeyIsTheOneRead(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
+		"-m", "Refusal-Removed: g.go:Total: stale\nRefusal-Removed: g.go:Other: kept")
+	gitIn(t, work, "commit", "--allow-empty", "-m", "correct", "-m", "Refusal-Removed: g.go:Total: corrected\nRefusal-Removed: g.go:Other:")
+	root, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err := removalTrailers(root, base)
+	if err != nil || len(why) != 2 || why["g.go:Total"] != "corrected" || why["g.go:Other"] != "kept" {
+		t.Errorf("trailers %q, %v", why, err)
+	}
+}
+
 // A marker the push adds to a file the base holds by hand does not exempt it: the
 // changed guard is judged, while a generated file of the base stays skipped.
 func TestAMarkerAddedToAHandWrittenBaseFileDoesNotSkipIt(t *testing.T) {

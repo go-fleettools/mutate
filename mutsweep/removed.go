@@ -562,7 +562,8 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:
 // "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
-// trailer without a reason answers nothing.
+// trailer without a reason answers nothing. Of two commits that answer for one
+// key, the newest is the one read.
 func removalTrailers(root, base string) (map[string]string, error) {
 	out, err := gitOut(root, "log", "--format=%(trailers:key="+trailerKey+",valueonly,unfold)", base+"..HEAD")
 	if err != nil {
@@ -571,8 +572,14 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	why := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.SplitN(line, ":", 3)
-		if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
-			why[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = strings.TrimSpace(parts[2])
+		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+			continue
+		}
+		// git log lists the newest commit first, and its word is the last one: a
+		// reason a later commit corrects must not be answered by the stale one.
+		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
+		if _, said := why[key]; !said {
+			why[key] = strings.TrimSpace(parts[2])
 		}
 	}
 	return why, nil
