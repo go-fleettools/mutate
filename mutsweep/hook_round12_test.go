@@ -86,3 +86,32 @@ func TestAConfiguredPushOrMirrorKeepsADeleteJudged(t *testing.T) {
 		t.Error("an unreadable configuration must leave every remote asked (nil)")
 	}
 }
+
+// TestDeletesOnlyReadsItsWordsDirectly calls deletesOnly itself: the hook
+// refuses most of these lines earlier, so only a direct call sees the guards
+// inside it.
+func TestDeletesOnlyReadsItsWordsDirectly(t *testing.T) {
+	root := t.TempDir()
+	gitIn(t, root, "init", "-q")
+	for args, want := range map[string]bool{
+		"origin --delete a":    true,
+		"origin :a :b":         true,
+		"--delete":             false, // no word at all
+		"":                     false,
+		"origin":               false, // a remote and no refspec
+		"origin --delete":      false,
+		":a :b":                false, // the first positional is the remote, never ":x"
+		":a origin --delete":   false,
+		"origin --delete $x":   false, // a word a shell may expand
+		"origin --delete $x a": false,
+		"origin :a $x":         false,
+		"GIT_DIR=x origin :a":  false,
+		"origin --delete a:b":  false,
+		"origin a :b":          false,
+		"origin :":             false,
+	} {
+		if got := deletesOnly(root, args); got != want {
+			t.Errorf("deletesOnly(%q) = %v, want %v", args, got, want)
+		}
+	}
+}

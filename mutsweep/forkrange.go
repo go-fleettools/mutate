@@ -300,10 +300,10 @@ func pushPositionals(args string) (pos []string, bad string) {
 // git removes the remote-tracking ref of a branch it deletes, so fewer commits
 // are held by a remote ref afterwards, hence more are judged.
 func deletesOnly(root, args string) bool {
-	f, bad := pushWords(args)
-	if bad != "" {
-		return false
-	}
+	// A word a shell may expand (or an assignment git reads) returns NO words, so
+	// no positional is left and the length test below refuses: that test is the
+	// guard, held by TestDeletesOnlyReadsItsWordsDirectly.
+	f, _ := pushWords(args)
 	del := false
 	var pos []string
 	for i := 0; i < len(f); i++ {
