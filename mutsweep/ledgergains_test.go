@@ -58,10 +58,13 @@ func TestGainsABaseGuardRewrittenTwiceAnswersNoOtherFunction(t *testing.T) {
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
+// Two's guard shares neither its condition nor its body with One's: a body is
+// compared with its string literals blanked, so the texts of two errors.New do
+// not tell two bodies apart, and errors.Join does.
 const (
-	gainsNeg     = "package g\n\nimport \"errors\"\n\nfunc Two(x int) error {\n\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n\treturn nil\n}\n"
+	gainsNeg     = "package g\n\nimport \"errors\"\n\nfunc Two(x int) error {\n\tif x < 0 {\n\t\treturn errors.Join(errors.New(\"neg\"))\n\t}\n\treturn nil\n}\n"
 	gainsNegNone = "package g\n\nfunc Two(x int) error {\n\treturn nil\n}\n"
-	gainsMoved   = "package g\n\nimport \"errors\"\n\nfunc P(with *int, x int) error {\n\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n\treturn nil\n}\n"
+	gainsMoved   = "package g\n\nimport \"errors\"\n\nfunc P(with *int, x int) error {\n\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif x < 0 {\n\t\treturn errors.Join(errors.New(\"neg\"))\n\t}\n\treturn nil\n}\n"
 )
 
 // Two guards of two kinds leave One and Two for a new function that holds one
