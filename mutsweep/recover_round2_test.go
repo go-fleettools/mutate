@@ -39,7 +39,7 @@ func scanTree(t *testing.T, files map[string]string, dir string) (calls, stray [
 
 func wantSites(t *testing.T, what string, got, want []string) {
 	t.Helper()
-	if !same(got, want) {
+	if !sameStrings(got, want) {
 		t.Errorf("%s: got %v, want %v", what, got, want)
 	}
 }
@@ -423,7 +423,7 @@ func TestGitSource(t *testing.T) {
 			t.Errorf("g.go: %+v", e)
 		}
 	}
-	if !same(names, []string{"g.go", "g_test.go", "link_test.go", "ln.go"}) {
+	if !sameStrings(names, []string{"g.go", "g_test.go", "link_test.go", "ln.go"}) {
 		t.Errorf("listed %v", names)
 	}
 	es, err = src.list(filepath.Join(work, "sub"))

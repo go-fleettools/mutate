@@ -448,12 +448,21 @@ type source struct{ root, ref string }
 // names lists the entries of dir, repo-relative.
 func (s source) names(dir string) ([]string, error) {
 	if s.ref != "" {
-		args := []string{"ls-tree", "--name-only", s.ref}
+		// -z: a name is what git printed up to its NUL, so a path holding white space
+		// or a newline is read whole (strings.Fields lost it, and the push was only
+		// `failed`, which a waiver passes, where a removal is refused whatever the waiver).
+		args := []string{"ls-tree", "-z", "--name-only", s.ref}
 		if dir != "." {
 			args = append(args, dir+"/")
 		}
 		list, err := gitOut(s.root, args...)
-		return strings.Fields(string(list)), err
+		var out []string
+		for _, n := range strings.Split(string(list), "\x00") {
+			if n != "" {
+				out = append(out, n)
+			}
+		}
+		return out, err
 	}
 	entries, err := readDir(filepath.Join(s.root, filepath.FromSlash(dir)))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -526,7 +535,10 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 // removalsIn is what the push removes from one file it modifies or deletes.
 // broken says err is a file of the HEAD side that the build includes and that does
 // not parse: a refusal, where any other err is only said.
-func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal, broken bool, err error) {
+//
+// It reads the base's tree against the pushed one and nothing else: what a sweep
+// of the branch asked about is judged on its own, by content (ledger.go).
+func removalsIn(was, now source, f string) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
 	old, err := pkgOf(was, dir)
 	if err != nil {
@@ -541,10 +553,7 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 		var pe *parseError
 		return nil, errors.As(err, &pe), err
 	}
-	// What a callee ADDED is read against the real base, before the ledger.
 	fresh := freshConds(old.funcs, cur.funcs)
-	// What this branch's sweeps asked about counts as the base's: see ledger.go.
-	overlay(old.funcs, f, swept)
 	if isGenerated(oldSrc) && isGenerated(cur.src[f]) {
 		return nil, false, nil // regenerated, not edited: the generator is what holds it
 	}
@@ -553,7 +562,8 @@ func removalsIn(was, now source, f string, swept []ledgerEntry) (gone []removal,
 
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:
 // "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
-// trailer without a reason answers nothing.
+// trailer without a reason answers nothing. Of two commits that answer for one
+// key, the newest is the one read.
 func removalTrailers(root, base string) (map[string]string, error) {
 	out, err := gitOut(root, "log", "--format=%(trailers:key="+trailerKey+",valueonly,unfold)", base+"..HEAD")
 	if err != nil {
@@ -562,39 +572,106 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	why := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.SplitN(line, ":", 3)
-		if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
-			why[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = strings.TrimSpace(parts[2])
+		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+			continue
+		}
+		// git log lists the newest commit first, and its word is the last one: a
+		// reason a later commit corrects must not be answered by the stale one.
+		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
+		if _, said := why[key]; !said {
+			why[key] = strings.TrimSpace(parts[2])
 		}
 	}
 	return why, nil
+}
+
+// strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
+// messages that spell a Refusal-Removed trailer and that git does not read as one:
+// a trailer block is the LAST paragraph of a message (git-interpret-trailers(1)), so
+// a line in a paragraph above it, say above a separate Co-Authored-By paragraph,
+// answers nothing. It is only used to say so: it never answers a removal.
+func strayTrailers(root, base string) (map[string]bool, error) {
+	out, err := gitOut(root, "log", "-z", "--format=%B", base+"..HEAD")
+	if err != nil {
+		return nil, err
+	}
+	stray := map[string]bool{}
+	for _, msg := range strings.Split(string(out), "\x00") {
+		for _, line := range strings.Split(msg, "\n") {
+			head, rest, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if !ok || !strings.EqualFold(strings.TrimSpace(head), trailerKey) {
+				continue
+			}
+			parts := strings.SplitN(rest, ":", 3)
+			if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
+				stray[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = true
+			}
+		}
+	}
+	return stray, nil
+}
+
+// touchedFiles is the Go files the push names. It asks for the commits' own names,
+// not the net diff, so a guard added and deleted inside the push is still named;
+// -z, so a non-ASCII name is the raw one; and a merge commit is shown against its
+// FIRST parent (what the merge brought onto this branch). With worktree the commit
+// being made is not in the range: the index and working tree against base are
+// named too, added files included.
+func touchedFiles(root, base string, worktree bool) ([]string, error) {
+	out, err := gitOut(root, "log", "-z", "--format=", "--name-only", "--no-renames", "--full-history", "--diff-merges=first-parent", base+"..HEAD", "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	all := string(out)
+	if worktree {
+		more, err := gitOut(root, "diff", "-z", "--name-only", "--no-renames", base, "--", "*.go")
+		if err != nil {
+			return nil, err
+		}
+		all += "\x00" + string(more)
+	}
+	files := judgedFilesZ(all)
+	slices.Sort(files)
+	return slices.Compact(files), nil
+}
+
+// judgedFilesZ is judgedFiles for the NUL-separated names of a `-z` listing, used as
+// git printed them: judgedFiles trims and splits on newlines, which would lose a
+// directory whose name starts with white space or holds a newline.
+func judgedFilesZ(list string) []string {
+	var out []string
+	for _, n := range strings.Split(list, "\x00") {
+		if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	swept, err := branchLedger(v.root)
+	// What a sweep vouched for and the push committed, then dropped: by content alone.
+	swept, err := sweptRemovals(v.root, base, worktree)
 	if err != nil {
+		// ⛔ Not judged is refused: a ledger that cannot be read against the push
+		// vouches for nothing, and excuses nothing.
 		v.unread = append(v.unread, err.Error())
-	}
-	files := judgedFiles(list)
-	for _, f := range slices.Sorted(maps.Keys(swept)) {
-		if !slices.Contains(files, f) {
-			files = append(files, f)
-		}
+		return
 	}
 	var gone []removal
-	for _, f := range files {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, swept[f])
+	for _, f := range judgedFilesZ(string(list)) {
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
@@ -607,6 +684,11 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
+	for _, r := range swept {
+		if !slices.Contains(gone, r) { // the base side already says it
+			gone = append(gone, r)
+		}
+	}
 	if len(gone) == 0 {
 		return
 	}
@@ -615,7 +697,15 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
+	strays, err := strayTrailers(v.root, base)
+	if err != nil {
+		v.failed = append(v.failed, "refusals removed: "+err.Error())
+		return
+	}
 	for _, r := range gone {
+		if _, ok := why[r.trailerKeyOf()]; !ok && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
+			v.stray = append(v.stray, r.trailerKeyOf())
+		}
 		if reason, ok := why[r.trailerKeyOf()]; ok {
 			v.allowed = append(v.allowed, fmt.Sprintf("refusal REMOVED, allowed by %s: %s — %s", trailerKey, r, reason))
 			continue

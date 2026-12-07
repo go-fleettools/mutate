@@ -33,7 +33,7 @@ func scan(t *testing.T, files map[string]string) (calls, stray []string) {
 
 func itoa(n int) string { return site{"", n}.String()[1:] }
 
-func same(got, want []string) bool {
+func sameStrings(got, want []string) bool {
 	return strings.Join(got, ",") == strings.Join(want, ",")
 }
 
@@ -98,7 +98,7 @@ func TestRecoverInATestIsFound(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls, stray := scan(t, tt.files)
-			if !same(calls, tt.calls) || !same(stray, tt.stray) {
+			if !sameStrings(calls, tt.calls) || !sameStrings(stray, tt.stray) {
 				t.Errorf("calls %v stray %v, want calls %v stray %v", calls, stray, tt.calls, tt.stray)
 			}
 		})
