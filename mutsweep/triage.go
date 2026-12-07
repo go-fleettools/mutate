@@ -237,12 +237,9 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 		if err != nil {
 			return nil, nil, fmt.Errorf("cannot list its tests: %v", err)
 		}
-		for _, l := range strings.Split(out, "\n") {
-			if l = strings.TrimSpace(l); l != "" && !strings.ContainsAny(l, " \t") && !strings.HasPrefix(l, allocMarker) {
-				tests = append(tests, l)
-			}
+		if tests, err = parseList(out); err != nil {
+			return nil, nil, err
 		}
-		sort.Strings(tests)
 		if len(tests) == 0 {
 			return nil, nil, fmt.Errorf("the package has no test under %s", t.tagsText())
 		}
@@ -346,9 +343,30 @@ func runIt(ctx context.Context, dir, name string, args ...string) (string, error
 	c.Dir = dir
 	c.Env = append(os.Environ(), active+"=1")
 	ownGroup(c)
-	out, err := runBounded(ctx, c)
+	out, err := runKeeping(ctx, c, listKeep)
 	return string(out), err
 }
+
+// parseList reads the output of -test.list: one name a line. A list that lost
+// its middle is refused, since the triage would then say nothing of the tests
+// left out.
+func parseList(out string) ([]string, error) {
+	if wasCut(out) {
+		return nil, fmt.Errorf("the test list was truncated, so the triage would leave tests out")
+	}
+	var tests []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.ContainsAny(l, " \t") && !strings.HasPrefix(l, allocMarker) {
+			tests = append(tests, l)
+		}
+	}
+	sort.Strings(tests)
+	return tests, nil
+}
+
+// listKeep is what the test list keeps at each end: a list is data, not a log,
+// and a name cut in two matches no test.
+const listKeep = 4 << 20
 
 // packageName is the package clause of a Go file.
 func packageName(path string, src []byte) (string, error) {

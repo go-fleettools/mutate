@@ -829,7 +829,8 @@ func TestTrimBoundsAFieldToRunes(t *testing.T) {
 		{"⛔⛔⛔⛔", 3, "⛔⛔…"},
 		{"", 5, ""},
 		// A byte that is not UTF-8 is one rune of width 1, as ranging says.
-		{"a\xffbcd", 3, "a\xff…"},
+		// Shown as an escape, cut after the whole byte, never inside the escape.
+		{"a\xffbcd", 3, "a\\xff…"},
 	} {
 		if got := trim(tt.s, tt.n); got != tt.want {
 			t.Errorf("trim(%q, %d) = %q, want %q", tt.s, tt.n, got, tt.want)

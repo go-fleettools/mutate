@@ -238,7 +238,7 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 func lastOf(b []byte) string {
 	const keep = 600
 	if len(b) <= keep {
-		return strings.TrimSpace(string(b))
+		return perLine(strings.TrimSpace(string(b)))
 	}
 	b = b[len(b)-keep:]
 	// ⛔ A slice taken from the END can begin in the middle of a rune, and that
@@ -250,7 +250,17 @@ func lastOf(b []byte) string {
 	for len(b) > 0 && !utf8.RuneStart(b[0]) {
 		b = b[1:]
 	}
-	return "…" + strings.TrimSpace(string(b))
+	return "…" + perLine(strings.TrimSpace(string(b)))
+}
+
+// perLine makes a multi-line text visible while keeping its line breaks, which
+// lastOf prints to stderr as the baseline's own output.
+func perLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = visible(l)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // one runs a single deletion through mutate, which owns applying it and putting
@@ -336,7 +346,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	// the command failed before it ever reached the package.
 	c.Dir = runIn
 	ownGroup(c)
-	out, err := runBounded(ctx, c)
+	out, err := runKeeping(ctx, c, mutateKeep)
 	took := time.Since(start)
 
 	r := result{guard: g, took: took, mfrom: g.from, mto: g.to}
@@ -550,20 +560,28 @@ func lastLine(s string) string {
 // ESC or CR inside it erases and redraws a line ("\x1b[2K\r"), so what a test
 // prints cannot be allowed to forge a verdict line. Done in trim, the root every
 // printed field goes through, not at one call site.
+//
+// Everything that is not printable is escaped, not only category Cc: format
+// characters (U+202E reorders a line), U+2028/2029, and bytes that are not UTF-8
+// (a raw 0x9b is CSI on an 8-bit terminal).
 func visible(s string) string {
-	if !strings.ContainsFunc(s, unicode.IsControl) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r != ' ' && !unicode.IsPrint(r) }) && utf8.ValidString(s) {
 		return s
 	}
 	var b strings.Builder
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
 		switch {
-		case !unicode.IsControl(r):
+		case r == utf8.RuneError && w == 1:
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case r == ' ' || unicode.IsPrint(r):
 			b.WriteRune(r)
 		case r < 0x100:
 			fmt.Fprintf(&b, "\\x%02x", r)
 		default:
 			fmt.Fprintf(&b, "\\u%04x", r)
 		}
+		i += w
 	}
 	return b.String()
 }
@@ -578,9 +596,8 @@ func trim(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	s = visible(s)
 	if utf8.RuneCountInString(s) <= n {
-		return s
+		return visible(s)
 	}
 	// Past the first n-1 runes. A byte that is not valid UTF-8 counts as one
 	// rune of width 1, which is what ranging over the string does too.
@@ -589,7 +606,7 @@ func trim(s string, n int) string {
 		_, width := utf8.DecodeRuneInString(s[cut:])
 		cut += width
 	}
-	return s[:cut] + "…"
+	return visible(s[:cut]) + "…"
 }
 
 // outputKeep is how much of a run's output is kept at each end.
@@ -601,26 +618,38 @@ const outputKeep = 64 << 10
 // with it. The head holds the first failure and the tail holds the allocation
 // marker, which the injected TestMain prints last, so both ends are the part
 // that is read.
+//
+// keep is the size of each end; zero means outputKeep. dropped is unsigned and
+// 64 bits wide: an int wraps on a 32-bit build, and a negative count said
+// nothing was missing.
 type cappedBuffer struct {
 	mu      sync.Mutex
+	keep    int
 	head    []byte
 	tail    []byte
-	dropped int
+	dropped uint64
+}
+
+func (b *cappedBuffer) size() int {
+	if b.keep > 0 {
+		return b.keep
+	}
+	return outputKeep
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := len(p)
-	if room := outputKeep - len(b.head); room > 0 {
+	n, keep := len(p), b.size()
+	if room := keep - len(b.head); room > 0 {
 		k := min(room, len(p))
 		b.head = append(b.head, p[:k]...)
 		p = p[k:]
 	}
 	b.tail = append(b.tail, p...)
-	if len(b.tail) > 2*outputKeep {
-		cut := len(b.tail) - outputKeep
-		b.dropped += cut
+	if len(b.tail) > 2*keep {
+		cut := len(b.tail) - keep
+		b.dropped += uint64(cut)
 		b.tail = append(b.tail[:0], b.tail[cut:]...)
 	}
 	return n, nil
@@ -630,18 +659,33 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 func (b *cappedBuffer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	keep := b.size()
 	tail := b.tail
-	if len(tail) > outputKeep {
-		b.dropped += len(tail) - outputKeep
-		tail = tail[len(tail)-outputKeep:]
+	if len(tail) > keep {
+		b.dropped += uint64(len(tail) - keep)
+		tail = tail[len(tail)-keep:]
 		b.tail = append(b.tail[:0], tail...)
 	}
 	out := append([]byte(nil), b.head...)
 	if b.dropped > 0 {
-		out = append(out, fmt.Sprintf("\n[%d bytes left out]\n", b.dropped)...)
+		out = append(out, fmt.Sprintf("\n[%d %s\n", b.dropped, leftOut)...)
 	}
 	return append(out, b.tail...)
 }
+
+// leftOut ends the line that says output was dropped between the two ends.
+const leftOut = "bytes left out]"
+
+// wasCut reports whether a capped output lost its middle. A test can print the
+// line itself; that only turns a verdict toward the stricter reading.
+func wasCut[S ~string | ~[]byte](out S) bool {
+	return strings.Contains(string(out), "\n[") && strings.Contains(string(out), " "+leftOut+"\n")
+}
+
+// mutateKeep is what a mutant's run keeps at each end: mutate bounds the
+// command's output at 1 MiB + 1 MiB itself, so nothing of it is dropped here and
+// the verdict reader sees all of it.
+const mutateKeep = 2 << 20
 
 // runBounded runs the command and, if the context ends first, kills what it
 // started rather than only the command itself.
@@ -649,7 +693,12 @@ func (b *cappedBuffer) Bytes() []byte {
 // exec.CommandContext would kill the direct child alone, leaving the `go test`
 // that mutate spawned to hold its temporary directory and outlive the sweep.
 func runBounded(ctx context.Context, c *exec.Cmd) ([]byte, error) {
-	buf := &cappedBuffer{}
+	return runKeeping(ctx, c, outputKeep)
+}
+
+// runKeeping is runBounded keeping `keep` bytes at each end of the output.
+func runKeeping(ctx context.Context, c *exec.Cmd, keep int) ([]byte, error) {
+	buf := &cappedBuffer{keep: keep}
 	c.Stdout, c.Stderr = buf, buf
 	if err := c.Start(); err != nil {
 		return buf.Bytes(), err
