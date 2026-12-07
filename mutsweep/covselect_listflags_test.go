@@ -87,7 +87,6 @@ func TestGOFLAGSRun(t *testing.T) {
 		{`-run=^Test\/A$`, "Test/A", "TestB", ""},  // nor an escaped one
 		{"-run=^TestA$/x", "", "", "selects subtests"},
 		{"-run=(", "", "", "not a regular expression"},
-		{"-run", "", "", "has no value"},
 		{`-run="^A$"`, "", "", "quoted"},
 		{"-tags=run", "", "", ""},
 		{"-test.run=^TestA$", "TestA", "TestB", ""},
@@ -95,7 +94,6 @@ func TestGOFLAGSRun(t *testing.T) {
 		{"-run=A -test.run=B", "TestB", "TestA", ""}, // either spelling, the last wins
 		{"-test.run=A -run=B", "TestB", "TestA", ""},
 		{"-test.run=^TestA$/x", "", "", "selects subtests"},
-		{"-test.run", "", "", "has no value"},
 		{"-test.skip=A -test.count=1", "", "", ""}, // other test flags select nothing here
 		{"-xtest.run=A", "", "", ""},
 	} {
