@@ -452,7 +452,9 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   `defer`, or a `Cleanup` call, whose function **reaches** something that ends
   the goroutine or the process (`Fatal*`, `FailNow`, `Skip*`, `Goexit`, `Exit`,
   anything of testify's `require`, or a third-party function whose source is not
-  read); and a fail-now method value (`f := t.Fatal`). Reach is followed by name
+  read); and a fail-now method, a recovering assertion or `Cleanup` held as a
+  **value** (`f := t.Fatal`, `check := assert.NotPanics`, an assertion in a
+  table, `later := t.Cleanup`), because it is called later under another name. Reach is followed by name
   through the functions, methods, package variables and local bindings of the
   module (`fail := func() { t.FailNow() }; defer fail()`), not by a list of
   spellings. The kinds match by name, so they over-report; a selector the type
@@ -463,7 +465,9 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   is on in CI makes it live); the functions of those directories' non-test files
   that a test mentions, or that non-test code does not mention outside their own
   declaration; and every non-test file of a package **of the same module** that
-  the tests import and production does not. Only a file with no build condition
+  the tests import and production does not. A package of the module that the
+  tests **and** production both import is read as production files are: for the
+  functions a test mentions. Only a file with no build condition
   makes a package "production". A `recover()` in production code stays allowed.
 - It refuses rather than guess: a `.go` file of the module that does not parse
   (test or not, any package), a `go.mod` that is not a regular file or whose
@@ -479,7 +483,10 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   guards the push changed, and refuses; a push that changes only tests is not
   judged. The command must be `[env K=V...] go test ...` or `offload test
   [offload flags] ...`; any other (a shell, a Makefile) is refused because it may
-  set build flags this tool cannot read. The command is read by an **allowlist**:
+  set build flags this tool cannot read. The program is the bare name `go` or
+  `offload`, or the absolute path of the file that name finds on this tool's
+  `PATH`: another file called `go` is a wrapper, and `PATH` set through `env` is
+  refused. The command is read by an **allowlist**:
   the `go test` flags this tool knows (`-v`, `-race`, `-short`, `-failfast`,
   `-cover*`, `-count`, `-run`, `-skip`, `-timeout`, `-tags`, `-p`, `-parallel`,
   `-cpu`, `-shuffle`, `-bench*`, `-vet`, `-mod`, `-buildvcs`, `-trimpath`,
@@ -503,7 +510,8 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   refused, so a waiver cannot outlive the call it excused. There is no environment
   variable and no flag that skips the check.
 - **Not seen**: a helper outside the module (`replace` and workspace directives
-  are not followed), a helper package production also imports, a function value
+  are not followed), a function of a package production also imports that no
+  test names, a function value
   received as a parameter, held in a struct field or behind an interface, a
   method of a type declared outside the module, a test that re-executes its own
   binary, cgo, the files of the remote host of `offload test`, or a site added to

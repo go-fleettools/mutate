@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,7 +76,12 @@ import (
 //     PanicsWithError, NotPanics and their f variants) in a file that imports
 //     github.com/stretchr/testify/...; and gomega's Panic and PanicWith. A name
 //     match is not a type check: a method of your own called NotPanics in a file
-//     that imports testify is refused too.
+//     that imports testify is refused too. The name is a site whether it is
+//     called or held as a value (`check := assert.NotPanics`, an element of a
+//     table): the value is called later through a name no selector shows.
+//   - a method named Cleanup held as a value (`later := t.Cleanup`), for the same
+//     reason: what it registers later is not followed. A selector the type
+//     checker resolves to a struct FIELD is not one.
 //   - a `defer`, or a call of a method named Cleanup (`go doc testing T.Cleanup`:
 //     its functions run when the test completes, a panicking one included), whose
 //     function REACHES a fail-now or an exit: Fatal, Fatalf, Fatalln, FailNow,
@@ -110,6 +116,12 @@ import (
 //	    non-test imports, minus what the non-test files WITHOUT A BUILD CONDITION
 //	    of (1) import, followed the same way, and minus the swept package. Their
 //	    non-test files are read whole.
+//	(3) the shared packages: what BOTH the tests and those non-test files of (1)
+//	    import (`m/safe`, whose Do recovers for the production code and for a
+//	    test alike). Their non-test files are read as the production files of
+//	    (1) are: for the functions a test of (1) mentions, or that are neither
+//	    exported nor mentioned by non-test code. So a recover() that production
+//	    reaches on its own stays allowed, and one a test calls by name is a site.
 //
 // WHAT IS NOT SEEN, said plainly. A helper outside the module (its source is not
 // read; replace and workspace directives are not followed); a function value
@@ -594,9 +606,9 @@ func (s *recScan) recovers(dir string, inScope func(dir string) bool) (calls, st
 		return nil, nil, err
 	}
 	s.root, s.mod = root, mod
-	tested, helpers := []*pkgDir{own}, map[*pkgDir]bool{}
+	tested, helpers, shared := []*pkgDir{own}, map[*pkgDir]bool{}, map[*pkgDir]bool{}
 	if mod != "" {
-		if tested, helpers, err = s.universe(own, inScope); err != nil {
+		if tested, helpers, shared, err = s.universe(own, inScope); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -605,10 +617,14 @@ func (s *recScan) recovers(dir string, inScope func(dir string) bool) (calls, st
 	for _, pd := range tested {
 		isTested[pd] = true
 	}
+	// A shared package is read as the non-test files of a tested directory are:
+	// for the functions a test names (see scanDir).
 	var extra []*pkgDir
-	for pd := range helpers {
-		if !isTested[pd] {
-			extra = append(extra, pd)
+	for _, set := range []map[*pkgDir]bool{helpers, shared} {
+		for pd := range set {
+			if !isTested[pd] {
+				extra = append(extra, pd)
+			}
 		}
 	}
 	sort.Slice(extra, func(i, j int) bool { return extra[i].dir < extra[j].dir })
@@ -648,14 +664,14 @@ func (s *recScan) localDir(p string) string {
 // universe loads every directory of the module and returns the directories whose
 // tests are read (the swept one first, then by path) and the test-helper
 // packages; see WHERE.
-func (s *recScan) universe(own *pkgDir, inScope func(dir string) bool) (tested []*pkgDir, helpers map[*pkgDir]bool, err error) {
+func (s *recScan) universe(own *pkgDir, inScope func(dir string) bool) (tested []*pkgDir, helpers, shared map[*pkgDir]bool, err error) {
 	tree := s.src.tree
 	if tree == nil {
 		tree = diskTree
 	}
 	queue, err := tree(s.root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var all []*pkgDir
 	known := map[*pkgDir]bool{}
@@ -666,7 +682,7 @@ func (s *recScan) universe(own *pkgDir, inScope func(dir string) bool) (tested [
 	for queue = append(queue, own.dir); len(queue) > 0; queue = queue[1:] {
 		pd, err := s.load(queue[0])
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if known[pd] {
 			continue
@@ -749,11 +765,15 @@ func (s *recScan) universe(own *pkgDir, inScope func(dir string) bool) (tested [
 		prodStart = append(prodStart, graph[pd].uncond...)
 	}
 	helpers = closure(testStart, prodOf)
+	shared = map[*pkgDir]bool{}
 	for pd := range closure(prodStart, func(e *edges) []*pkgDir { return e.uncond }) {
+		if helpers[pd] {
+			shared[pd] = true
+		}
 		delete(helpers, pd)
 	}
 	delete(helpers, own)
-	return tested, helpers, nil
+	return tested, helpers, shared, nil // own may be in shared: recovers reads it as tested
 }
 
 // scanDir reads the files of one directory. tested: its test files are read
@@ -839,10 +859,20 @@ func (s *recScan) sites(sf *srcFile) map[int]string {
 		}
 		mark := func(pos token.Pos) { out[s.fset.PositionFor(pos, false).Line] = owner }
 		calls := map[*ast.SelectorExpr]bool{}
+		// keys: the field names of a composite literal (`tc{Panics: true}`), which
+		// the parser leaves unresolved like a dot-imported name. A function is
+		// not a usable map key (it panics when hashed), so a key is never the
+		// assertion itself.
+		keys := map[*ast.Ident]bool{}
 		ast.Inspect(d, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
 					calls[sel] = true
+				}
+			case *ast.KeyValueExpr:
+				if id, ok := x.Key.(*ast.Ident); ok {
+					keys[id] = true
 				}
 			}
 			return true
@@ -860,12 +890,26 @@ func (s *recScan) sites(sf *srcFile) map[int]string {
 				if sf.isTest && !calls[x] && goexiters[x.Sel.Name] && x.Sel.Name != "Exit" && !s.isField(sf, x) {
 					mark(x.Sel.Pos())
 				}
+				// The same for what recovers or registers: a recovering assertion
+				// (`check := assert.NotPanics`, or one held in a table) and Cleanup
+				// (`later := t.Cleanup`) bound to a value are called later through
+				// a name no selector shows, so the value itself is the site.
+				pkg, _ := x.X.(*ast.Ident)
+				named := x.Sel.Name == "Cleanup" || (testify && testifyPanics[x.Sel.Name]) ||
+					(pkg != nil && gomega != "" && pkg.Name == gomega && gomegaPanics[x.Sel.Name])
+				if named && !calls[x] && !s.isField(sf, x) {
+					mark(x.Sel.Pos())
+				}
+			case *ast.Ident:
+				// A dot-imported recovering assertion, called or not.
+				if sf.unresolved[x] && !keys[x] && ((dotTestify && testifyPanics[x.Name]) || (dotGomega && gomegaPanics[x.Name])) {
+					mark(x.Pos())
+				}
 			case *ast.CallExpr:
 				fun := ast.Unparen(x.Fun)
 				switch f := fun.(type) {
 				case *ast.Ident:
-					if sf.unresolved[f] && (f.Name == "recover" ||
-						(dotTestify && testifyPanics[f.Name]) || (dotGomega && gomegaPanics[f.Name])) {
+					if sf.unresolved[f] && f.Name == "recover" {
 						mark(f.Pos())
 					}
 				case *ast.SelectorExpr:
@@ -1384,11 +1428,12 @@ var (
 	goTestBool = map[string]bool{
 		"v": true, "race": true, "short": true, "failfast": true, "cover": true, "benchmem": true,
 		"trimpath": true, "fullpath": true, "msan": true, "asan": true, "modcacherw": true, "a": true,
+		"buildvcs": true, // `-buildvcs` alone is legal: the next word is not its value
 	}
 	goTestValue = map[string]bool{
 		"count": true, "run": true, "skip": true, "timeout": true, "tags": true, "p": true, "parallel": true,
 		"cpu": true, "shuffle": true, "covermode": true, "coverprofile": true, "coverpkg": true, "bench": true,
-		"benchtime": true, "vet": true, "mod": true, "buildvcs": true,
+		"benchtime": true, "vet": true, "mod": true,
 	}
 	// goEnvKnown are the GO* variables a command may set. GOTRACEBACK is not one:
 	// `none` removes the goroutine trace that tells a panic from an assertion.
@@ -1506,10 +1551,14 @@ func readCommand(cmd []string, runIn string) (why string, inScope func(dir strin
 		}
 		cmd = cmd[i:]
 	}
-	isOffload := len(cmd) >= 2 && filepath.Base(cmd[0]) == "offload" && cmd[1] == "test"
-	if !isOffload && (len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test") {
+	isOffload := len(cmd) >= 2 && isProgram(cmd[0], "offload") && cmd[1] == "test"
+	if !isOffload && (len(cmd) < 2 || !isProgram(cmd[0], "go") || cmd[1] != "test") {
 		return "the command is not `[env K=V...] go test ...` or `offload test ...`: a wrapper, a shell or a Makefile " +
-			"can set build flags (-overlay swaps files after the scan) that this tool cannot read, so it cannot vouch for what runs", nil
+			"can set build flags (-overlay swaps files after the scan) that this tool cannot read, so it cannot vouch for what runs. " +
+			"The program is named `go` or `offload`, or by the absolute path of the file that name finds", nil
+	}
+	if slices.Contains(set, "PATH") {
+		return "PATH set by the command is refused: it chooses which file `go` is, after this tool has looked for it", nil
 	}
 	if isOffload {
 		why = offloadRefusal(cmd[2:])
@@ -1558,6 +1607,25 @@ func readCommand(cmd []string, runIn string) (why string, inScope func(dir strin
 		return why, nil
 	}
 	return "", inScope
+}
+
+// isProgram reports whether word names the program: the bare name, which the
+// PATH resolves, or the absolute path of the very file the PATH finds for it.
+// Any other file, whatever it is called, is a wrapper: a script named `go` can
+// add a flag to every call but the one this tool asks.
+func isProgram(word, name string) bool {
+	if word == name || word == name+".exe" {
+		return true
+	}
+	if !filepath.IsAbs(word) {
+		return false // a relative path is read from the directory the command runs in, not this one
+	}
+	// A name the PATH does not find, or a file that is not there, has no
+	// FileInfo, and os.SameFile answers false for one.
+	found, _ := exec.LookPath(name)
+	a, _ := os.Stat(found)
+	b, _ := os.Stat(word)
+	return os.SameFile(a, b)
 }
 
 // realDir is the absolute directory with its links resolved, so that two
