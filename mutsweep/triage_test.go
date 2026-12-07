@@ -416,6 +416,13 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 			t.Errorf("a forged marker was believed: %s", got)
 		}
 	})
+	t.Run("a test that swallows the line", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "swallow_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestSwallow(t *testing.T) { os.Stderr, _ = os.Open(os.DevNull) }\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "printed no allocation line") {
+			t.Error(got)
+		}
+	})
 	t.Run("no go.mod to build in", func(t *testing.T) {
 		dir, r := good(t)
 		os.Remove(filepath.Join(filepath.Dir(dir), "go.mod"))
