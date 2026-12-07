@@ -194,7 +194,8 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 	words := strings.Fields(env)
 	for i, w := range words {
 		name, val, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
-		if !strings.HasPrefix(w, "-") || name != "run" {
+		// The go command registers each test flag twice, as run and test.run.
+		if !strings.HasPrefix(w, "-") || strings.TrimPrefix(name, "test.") != "run" {
 			continue
 		}
 		if !hasValue {

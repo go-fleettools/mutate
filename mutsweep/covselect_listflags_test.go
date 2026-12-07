@@ -90,6 +90,14 @@ func TestGOFLAGSRun(t *testing.T) {
 		{"-run", "", "", "has no value"},
 		{`-run="^A$"`, "", "", "quoted"},
 		{"-tags=run", "", "", ""},
+		{"-test.run=^TestA$", "TestA", "TestB", ""},
+		{"-test.run ^TestA$", "TestA", "TestB", ""},
+		{"-run=A -test.run=B", "TestB", "TestA", ""}, // either spelling, the last wins
+		{"-test.run=A -run=B", "TestB", "TestA", ""},
+		{"-test.run=^TestA$/x", "", "", "selects subtests"},
+		{"-test.run", "", "", "has no value"},
+		{"-test.skip=A -test.count=1", "", "", ""}, // other test flags select nothing here
+		{"-xtest.run=A", "", "", ""},
 	} {
 		re, why := goflagsRun(tt.env)
 		if tt.why != "" {
