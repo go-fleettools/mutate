@@ -1046,8 +1046,14 @@ func alone(edges [][]int, rights int) []int {
 // function: how many each gained over the base, less those of the base it lost,
 // and how many the base lost that no gain of their own function makes up for. In
 // the function of the removal, a copy of the base that most, the tree that held
-// the guard, had already lost is not counted lost again: the guard was written
-// there in its place, and what the head holds for it answers as an edit of it.
+// the guard, had already lost is not counted lost again when the head holds, in
+// that very function, a copy most did not hold: the guard was written there in
+// its place, and what the head holds for it answers as an edit of it.
+//
+// ⛔ One copy of the head spares one copy of the base, and a function the head
+// does not have spares none (the eighth review, of #65): the base's guard
+// rewritten, then put back under another name or in another file, is the base's
+// guard lost AND the rewritten one lost, and it was read as neither.
 func gains(was, head, most state, in, cond, body string) (fresh map[string]int, owed int) {
 	fresh = map[string]int{}
 	could := func(id string) bool {
@@ -1061,14 +1067,22 @@ func gains(was, head, most state, in, cond, body string) (fresh map[string]int, 
 			}
 		}
 	}
+	spare := 0
+	for id, at := range head[in] {
+		if could(id) {
+			spare += max(0, len(at)-len(most[in][id]))
+		}
+	}
 	for fn, ids := range was {
 		for id, at := range ids {
-			held := len(at)
-			if fn == in {
-				held = min(held, len(most[fn][id]))
-			}
 			if could(id) {
-				fresh[fn] -= max(0, held-len(head[fn][id]))
+				lost := max(0, len(at)-len(head[fn][id]))
+				if fn == in {
+					spared := min(lost-max(0, min(len(at), len(most[fn][id]))-len(head[fn][id])), spare)
+					spare -= spared
+					lost -= spared
+				}
+				fresh[fn] -= lost
 			}
 		}
 	}
