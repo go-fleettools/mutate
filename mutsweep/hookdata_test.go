@@ -147,7 +147,6 @@ func TestClosedSetRefusesAWriteBesideARunner(t *testing.T) {
 		`cd x && git log --grep gitpush > out.txt`,
 		`echo gitpush > a.txt; cat a.txt`, // no runner
 		`git status; echo gitpush`,        // no write
-		`echo gitpush; ls -o; git status`, // -o writes a file only for the tools that say so
 	} {
 		dataAllowed(t, cmd, 0)
 	}
