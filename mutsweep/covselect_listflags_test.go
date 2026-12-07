@@ -122,6 +122,23 @@ func TestGOFLAGSRun(t *testing.T) {
 	}
 }
 
+// A trailing -run must be refused, never read past the end of the words: the
+// check recovers, so a lost bound is an assertion and not a panic.
+func TestGOFLAGSRunWithoutValueDoesNotIndexPastTheEnd(t *testing.T) {
+	for _, env := range []string{"-run", "-test.run", "-count=1 -run"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: goflagsRun panicked: %v", env, r)
+				}
+			}()
+			if re, why := goflagsRun(env); re != nil || !strings.Contains(why, "has no value") {
+				t.Errorf("%q: %v %q, want a refusal with \"has no value\"", env, re, why)
+			}
+		}()
+	}
+}
+
 // discard is an io.Writer that keeps nothing.
 type discard struct{}
 
