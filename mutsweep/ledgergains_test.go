@@ -57,3 +57,46 @@ func TestGainsABaseGuardRewrittenTwiceAnswersNoOtherFunction(t *testing.T) {
 	ciCommit(t, work, "n.go", ciNone)
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
+
+const (
+	gainsNeg     = "package g\n\nimport \"errors\"\n\nfunc Two(x int) error {\n\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n\treturn nil\n}\n"
+	gainsNegNone = "package g\n\nfunc Two(x int) error {\n\treturn nil\n}\n"
+	gainsMoved   = "package g\n\nimport \"errors\"\n\nfunc P(with *int, x int) error {\n\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n\treturn nil\n}\n"
+)
+
+// Two guards of two kinds leave One and Two for a new function that holds one
+// of each, swept clean: each is answered by the copy of its own kind, and by no other.
+func TestGainsTwoKindsMovedTogetherAreEachAnsweredByTheirOwn(t *testing.T) {
+	work := r5Repo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciPut(t, work, "m.go", gainsNeg)
+	ciSweep(t, work, "m.go", gainsNeg)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciWant(t, judged(t, work))
+	ciPut(t, work, "p.go", gainsMoved)
+	ciClean(t, "p.go", gainsMoved)
+	ciPut(t, work, "m.go", gainsNegNone)
+	ciCommit(t, work, "n.go", ciNone)
+	ciWant(t, judged(t, work))
+}
+
+// gainsBack is O with the base's guard put back above the one the branch wrote.
+var gainsBack = strings.ReplaceAll(r7Tightened, "\tif with == nil || *with < 0 {",
+	"\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif with == nil || *with < 0 {")
+
+// O's base guard was rewritten beside the guard One held; the push then puts the
+// base's guard back in O and takes One's out. The copy put back is the base's and
+// the rewritten one stood beside One's guard: neither answers for it, though O
+// did gain one copy over the base.
+func TestGainsABaseGuardPutBackBesideAGainAnswersNothing(t *testing.T) {
+	work := gainsStart(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciWant(t, judged(t, work))
+	ciPut(t, work, "o.go", gainsBack)
+	ciClean(t, "o.go", gainsBack)
+	ciCommit(t, work, "n.go", ciNone)
+	ciWant(t, judged(t, work), "n.go:One  if with == nil")
+}
