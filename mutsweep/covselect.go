@@ -181,8 +181,8 @@ func (g testCmd) argv(withJSON bool, extra ...string) []string {
 	return append(out, g.pkgs...)
 }
 
-// goflagsRun reads the -run of `go env GOFLAGS`, the last one winning as in the
-// go command. nil with no reason: GOFLAGS selects nothing. A reason when it
+// goflagsRun reads the -run or -test.run (the go command takes both) of GOFLAGS,
+// the last one winning as in the go command. nil with no reason: GOFLAGS selects nothing. A reason when it
 // cannot be read faithfully: a quoted word (this splits on white space), a
 // pattern that does not compile, or one with a subtest element, which would run
 // fewer subtests than the selected run does.
@@ -194,7 +194,6 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 	words := strings.Fields(env)
 	for i, w := range words {
 		name, val, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
-		// The go command registers each test flag twice, as run and test.run.
 		if !strings.HasPrefix(w, "-") || strings.TrimPrefix(name, "test.") != "run" {
 			continue
 		}

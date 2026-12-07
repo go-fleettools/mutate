@@ -112,11 +112,11 @@ and says so on stderr. The report
 also prints the sweep's wall time, and the record keeps it with each mutant's
 time (`sweep_ms`, `mutants`), which older readers ignore.
 
-A `-run` that arrives by `GOFLAGS` is read like the one on the command line: the
-collection keeps only the tests it selects, since the `-run` the selection gives
-wins over the environment's; a quoted value, an invalid pattern, a subtest
-element or a failing `go env GOFLAGS` falls back. A `-skip` from `GOFLAGS`
-stays applied. `go list -m` takes the command's `-mod` and `-tags`.
+A `-run` that arrives by `GOFLAGS`, spelled `-run` or `-test.run` (the go command
+takes both), is read like the one on the command line: the collection keeps only
+the tests it selects, since the `-run` the selection gives wins over the
+environment's; a quoted value, an invalid pattern, a subtest element or a
+failing `go env GOFLAGS` falls back. A `-skip` from `GOFLAGS` stays applied. `go list -m` takes the command's `-mod` and `-tags`.
 
 *Limits of `-cover-select`, stated.* A `skip` event from any test, a subtest's
 included, makes the collection unavailable, so a repository with one
