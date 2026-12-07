@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -99,11 +100,15 @@ func moduleDir(t *testing.T) string {
 func TestRev62OpusGotoolchainChoosesAWrapper(t *testing.T) {
 	marker := wrapperOnPath(t, "go1.99.9")
 	why := buildRefusal([]string{"env", "GOTOOLCHAIN=go1.99.9", "go", "test", "./..."}, moduleDir(t))
-	if why != "" {
-		t.Fatalf("refused: %s", why)
+	// INVERTED by the fix (the only edit to this file, with the same one in F3;
+	// the reviewer's text is in commit bc2ce0d): as written, the test passed
+	// BECAUSE of the defect, requiring no refusal and a wrapper that ran. It now
+	// requires the refusal, and that the wrapper never ran.
+	if !strings.Contains(why, "go1.99.9 is on the PATH") {
+		t.Fatalf("not refused for the PATH file: %q", why)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the wrapper did not run: %v", err)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the wrapper ran")
 	}
 }
 
@@ -112,10 +117,11 @@ func TestRev62OpusGotoolchainChoosesAWrapper(t *testing.T) {
 func TestRev62OpusGoExeIsAWrapperOffWindows(t *testing.T) {
 	marker := wrapperOnPath(t, "go.exe")
 	why := buildRefusal([]string{"go.exe", "test", "./..."}, moduleDir(t))
-	if why != "" {
-		t.Fatalf("refused: %s", why)
+	// INVERTED by the fix, as in F2.
+	if !strings.Contains(why, "the command is not") {
+		t.Fatalf("not refused as a wrapper: %q", why)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("the wrapper did not run: %v", err)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("the wrapper ran")
 	}
 }

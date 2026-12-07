@@ -468,10 +468,19 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   the tests import and production does not. A package of the module that the
   tests **and** production both import is read as production files are: for the
   functions a test mentions. Only a file with no build condition
-  makes a package "production". A `recover()` in production code stays allowed.
+  makes a package "production", and only such a file can make a selector a
+  field: the condition is asked of `go/build` for a platform that does not
+  exist, so a `//go:build` line, a `_GOOS`/`_GOARCH` suffix (every one the
+  toolchain knows), cgo, and a name the go command ignores (`_x.go`, `.x.go`)
+  all leave the file out. A `recover()` in production code stays allowed.
 - It refuses rather than guess: a `.go` file of the module that does not parse
   (test or not, any package), a `go.mod` that is not a regular file or whose
-  `module` directive (line or block form) it cannot read, a `-run-in` directory
+  `module` directive (line or block form) it cannot read (the file is cut into
+  tokens as the go command cuts it; two `module` directives, a block left open,
+  a parenthesis out of place, a `/* */` comment or a string with a backslash
+  refuse), a directory that the pushed commit holds as a symbolic link, a
+  submodule or a file (`-hook` reads the commit, which has nothing below it),
+  a `-run-in` directory
   in another module, more than 20000 files or 8 MiB per file in one directory,
   or more than 100000 files and directories or 256 MiB in all.
 - A package-level `recover` never exempts a call (whether it holds depends on the
@@ -485,8 +494,14 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   [offload flags] ...`; any other (a shell, a Makefile) is refused because it may
   set build flags this tool cannot read. The program is the bare name `go` or
   `offload`, or the absolute path of the file that name finds on this tool's
-  `PATH`: another file called `go` is a wrapper, and `PATH` set through `env` is
-  refused. The command is read by an **allowlist**:
+  `PATH`: another file called `go` is a wrapper (`go.exe` is the bare name on
+  Windows only), and `PATH` set through `env` is refused. `GOTOOLCHAIN` can
+  make the go command run another file of the `PATH`: unless `go env
+  GOTOOLCHAIN` (with the command's own variables) answers `local`, a `PATH`
+  entry named `go1...` or `...-go1...` is refused, as is a `PATH` directory
+  that cannot be listed; `env GOTOOLCHAIN=local go test ...` clears it. The
+  host an `offload test` runs on is not checked for this. The command is read
+  by an **allowlist**:
   the `go test` flags this tool knows (`-v`, `-race`, `-short`, `-failfast`,
   `-cover*`, `-count`, `-run`, `-skip`, `-timeout`, `-tags`, `-p`, `-parallel`,
   `-cpu`, `-shuffle`, `-bench*`, `-vet`, `-mod`, `-buildvcs`, `-trimpath`,

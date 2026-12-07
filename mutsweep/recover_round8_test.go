@@ -91,7 +91,7 @@ func TestR8IsProgram(t *testing.T) {
 		want       bool
 	}{
 		{"go", "go", true},
-		{"go.exe", "go", true},
+		{"go.exe", "go", goos == "windows"}, // the other side of goos: recover_round9_test.go
 		{"offload", "offload", true},
 		{real, "go", true},
 		{wrapper, "go", false},

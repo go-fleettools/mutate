@@ -1,21 +1,27 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // # THE INVARIANT (four review rounds of #62 each closed the shape that was named
@@ -374,6 +380,7 @@ type srcFile struct {
 	path   string
 	f      *ast.File
 	isTest bool
+	uncond bool // as rawFile.uncond: every build includes it
 	pd     *pkgDir
 	// imps maps the name an import is used by to its path; dots are the paths
 	// imported with a dot.
@@ -426,20 +433,22 @@ func absDir(dir string) string {
 	return abs
 }
 
-// goosArch are the file-name suffixes the go command reads as a build condition
-// (`go help buildconstraint`).
-var goosArch = map[string]bool{
-	"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true, "hurd": true, "illumos": true,
-	"ios": true, "js": true, "linux": true, "nacl": true, "netbsd": true, "openbsd": true, "plan9": true,
-	"solaris": true, "wasip1": true, "windows": true, "zos": true,
-	"386": true, "amd64": true, "arm": true, "arm64": true, "loong64": true, "mips": true, "mipsle": true,
-	"mips64": true, "mips64le": true, "ppc64": true, "ppc64le": true, "riscv64": true, "s390x": true,
-	"sparc64": true, "wasm": true,
+// noPlatform is a build context for a system and a processor that do not exist:
+// go/build matches a file against it only when the file's NAME sets no
+// condition. The rules are go/build's own (a name starting with `_` or `.` is
+// never built, and every GOOS and GOARCH it knows is a suffix), not a copy of
+// its tables kept here: a copy missed `_sparc`, `_armbe` and `_mips64p32`.
+func noPlatform(body []byte) *build.Context {
+	return &build.Context{
+		GOOS: "mutsweep-no-os", GOARCH: "mutsweep-no-arch", Compiler: "gc",
+		OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil },
+	}
 }
 
-// unconditional reports a file with no build line before its package clause and
-// no GOOS or GOARCH suffix in its name.
-func unconditional(name string, f *ast.File) bool {
+// unconditional reports a file every build includes: no build line before its
+// package clause, and a name go/build reads no condition from. A file the go
+// command ignores is not one, whatever it imports or declares.
+func unconditional(name string, f *ast.File, body []byte) bool {
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
 			if c.Pos() < f.Package && (strings.HasPrefix(c.Text, "//go:build") ||
@@ -448,8 +457,8 @@ func unconditional(name string, f *ast.File) bool {
 			}
 		}
 	}
-	parts := strings.Split(strings.TrimSuffix(name, ".go"), "_")
-	return len(parts) == 1 || !goosArch[parts[len(parts)-1]]
+	match, err := noPlatform(body).MatchFile(".", name)
+	return err == nil && match
 }
 
 // load lists and reads the .go files of a directory, once, refused or not. A name that is not a
@@ -505,7 +514,7 @@ func (s *recScan) fill(pd *pkgDir, dir string) error {
 		if err != nil {
 			return fmt.Errorf("%w: the recover() scan cannot read this file, so it does not answer", err)
 		}
-		rf := rawFile{path: p, isTest: strings.HasSuffix(e.name, "_test.go"), f: f, uncond: unconditional(e.name, f)}
+		rf := rawFile{path: p, isTest: strings.HasSuffix(e.name, "_test.go"), f: f, uncond: unconditional(e.name, f, body)}
 		for _, im := range f.Imports {
 			q, _ := strconv.Unquote(im.Path.Value)
 			rf.imports = append(rf.imports, q)
@@ -528,7 +537,7 @@ func (s *recScan) parse(pd *pkgDir) {
 	var files []*srcFile
 	for _, rf := range pd.raw {
 		f := rf.f
-		sf := &srcFile{path: rf.path, f: f, isTest: rf.isTest, pd: pd, imps: map[string]string{}, unresolved: map[*ast.Ident]bool{}}
+		sf := &srcFile{path: rf.path, f: f, isTest: rf.isTest, uncond: rf.uncond, pd: pd, imps: map[string]string{}, unresolved: map[*ast.Ident]bool{}}
 		for _, id := range f.Unresolved {
 			sf.unresolved[id] = true
 		}
@@ -932,13 +941,21 @@ func (s *recScan) sites(sf *srcFile) map[int]string {
 // directory is checked with every import empty, so only what its own
 // declarations decide is known: `tc.Skip` of a local struct is a field, `t.Skip`
 // of a *testing.T is unknown, and unknown is not a field.
+//
+// Only the files every build includes are checked. A file a build may leave out
+// (a build line, a platform in its name, cgo, a name the go command ignores)
+// declares nothing the build is known to agree with: a type declared there
+// would otherwise turn `defer x.FailNow()` into the reading of a field. A
+// selector written in such a file, or resting on one, stays unknown.
 func (s *recScan) isField(sf *srcFile, sel *ast.SelectorExpr) bool {
 	pd := sf.pd
 	if pd.sels == nil {
 		pd.sels = map[*ast.SelectorExpr]*types.Selection{}
 		byPkg := map[string][]*ast.File{}
 		for _, f := range pd.files {
-			byPkg[f.f.Name.Name] = append(byPkg[f.f.Name.Name], f.f)
+			if f.uncond {
+				byPkg[f.f.Name.Name] = append(byPkg[f.f.Name.Name], f.f)
+			}
 		}
 		for name, files := range byPkg {
 			conf := types.Config{Importer: emptyImporter{}, Error: func(error) {}}
@@ -1231,56 +1248,134 @@ func moduleOf(src scanSource, dir string) (root, mod string, err error) {
 	return "", "", nil
 }
 
-// modulePath reads the module directive of a go.mod, in its line form and in
-// its block form (cmd/vendor/golang.org/x/mod/modfile/rule.go accepts both: a
-// block is `verb (`, one entry per line, `)`). Any other shape is not read.
-func modulePath(body string) (string, bool) {
-	lines := strings.Split(body, "\n")
-	for i := range lines {
-		lines[i], _, _ = strings.Cut(lines[i], "//")
-	}
-	inBlock := false
-	for i, line := range lines {
-		f := strings.Fields(line)
+// modLines cuts a go.mod into its lines of tokens, the way the lexer of the go
+// command does (cmd/vendor/golang.org/x/mod/modfile/read.go, readToken): a space
+// is ' ', '\t' or '\r' and nothing else; `//` runs to the end of the line; each
+// of ( ) [ ] { } , is a token of its own, with or without a space before it; a
+// string opened by " or ` ends on its line. What that lexer refuses (a /* */
+// comment, a string left open, a character that is no identifier) is refused
+// here, and so is a backslash inside a string: the scan reads a go.mod the
+// toolchain reads the same way, or it does not answer.
+func modLines(body string) (lines [][]string, ok bool) {
+	var cur []string
+	for i := 0; i < len(body); {
+		c := body[i]
 		switch {
-		case len(f) == 0:
-		case inBlock:
-			inBlock = f[0] != ")"
-		case f[0] != "module":
-			inBlock = f[len(f)-1] == "("
-		case len(f) == 2 && f[1] != "(":
-			return unquoteModule(f[1])
-		case len(f) == 2:
-			// The block: exactly one path, then the closing parenthesis.
-			var in [][]string
-			for _, l := range lines[i+1:] {
-				if w := strings.Fields(l); len(w) > 0 {
-					in = append(in, w)
+		case c == '\n':
+			lines, cur = append(lines, cur), nil
+			i++
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case strings.HasPrefix(body[i:], "//"):
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+		case strings.ContainsRune("()[]{},", rune(c)):
+			cur = append(cur, string(c))
+			i++
+		case c == '"' || c == '`':
+			end := strings.IndexAny(body[i+1:], string(c)+"\n\\")
+			if end < 0 || body[i+1+end] != c {
+				return nil, false
+			}
+			cur = append(cur, body[i:i+end+2])
+			i += end + 2
+		default:
+			j := i
+			for j < len(body) && !strings.HasPrefix(body[j:], "//") {
+				if strings.HasPrefix(body[j:], "/*") {
+					return nil, false
 				}
-				if len(in) == 2 {
+				r, size := utf8.DecodeRuneInString(body[j:])
+				if strings.ContainsRune(" ()[]{},", r) || unicode.IsSpace(r) {
 					break
 				}
+				if !unicode.IsPrint(r) || r == utf8.RuneError {
+					return nil, false
+				}
+				j += size
 			}
-			if len(in) == 2 && len(in[0]) == 1 && len(in[1]) == 1 && in[1][0] == ")" {
-				return unquoteModule(in[0][0])
+			if j == i {
+				return nil, false // a space the lexer does not know (\v, \f, U+00A0): it refuses it too
 			}
-			return "", false
+			cur = append(cur, body[i:j])
+			i = j
+		}
+	}
+	return append(lines, cur), true
+}
+
+// modulePath reads the module directive of a go.mod, in its line form and in
+// its block form (modfile/read.go, parseStmt: a block is opened by a `(` that
+// ends its line and closed by a `)` alone on its line; `( )` at the end of a
+// line is an empty block). There must be exactly one. A parenthesis anywhere
+// else, a block left open and a module block that is not one path are refused:
+// the toolchain reads some of them, and this scan will not guess which line
+// they make the module directive.
+func modulePath(body string) (mod string, found bool) {
+	lines, ok := modLines(body)
+	if !ok {
+		return "", false
+	}
+	parens := func(t []string) int {
+		n := 0
+		for _, w := range t {
+			if w == "(" || w == ")" {
+				n++
+			}
+		}
+		return n
+	}
+	one := func(t []string) bool {
+		if found || len(t) != 1 {
+			return false
+		}
+		mod, found = unquoteModule(t[0])
+		return found
+	}
+	for k := 0; k < len(lines); k++ {
+		t := lines[k]
+		n := len(t)
+		switch {
+		case n == 0:
+		case parens(t) == 0:
+			if t[0] == "module" && !one(t[1:]) {
+				return "", false
+			}
+		case n >= 3 && parens(t) == 2 && t[n-2] == "(" && t[n-1] == ")" && t[0] != "module":
+			// An empty block of another directive.
+		case n >= 2 && parens(t) == 1 && t[n-1] == "(":
+			isMod, closed := t[0] == "module", false
+			if isMod && n != 2 {
+				return "", false
+			}
+			for k++; k < len(lines) && !closed; k++ {
+				u := lines[k]
+				switch {
+				case len(u) == 0:
+				case len(u) == 1 && u[0] == ")":
+					closed = true
+				case parens(u) != 0, isMod && !one(u):
+					return "", false
+				}
+			}
+			k--
+			if !closed || isMod && !found {
+				return "", false
+			}
 		default:
 			return "", false
 		}
 	}
-	return "", false
+	return mod, found
 }
 
+// unquoteModule is the module path a token spells: the token itself, or the
+// string it quotes. An empty path is none.
 func unquoteModule(w string) (string, bool) {
 	if strings.HasPrefix(w, `"`) || strings.HasPrefix(w, "`") {
-		if u, err := strconv.Unquote(w); err == nil && u != "" {
-			return u, true
-		}
-		return "", false
-	}
-	if strings.ContainsAny(w, "()") {
-		return "", false
+		u, err := strconv.Unquote(w)
+		return u, err == nil && u != ""
 	}
 	return w, true
 }
@@ -1336,6 +1431,19 @@ func gitSource(root string) scanSource {
 		r, _ := filepath.Rel(root, p)
 		return filepath.ToSlash(r)
 	}
+	// through refuses a directory the commit does not hold as a directory: r or
+	// one of the directories above it is a symbolic link, a submodule or a file.
+	// The toolchain reads the working tree THROUGH a link; the commit holds
+	// nothing below one, and "no file there" would read as "nothing to report".
+	through := func(m map[string]entry, r string) error {
+		for a := r; a != "."; a = path.Dir(a) { // r is relative: its last parent is "."
+			if e, ok := m[a]; ok && e.kind != "tree" {
+				return fmt.Errorf("%s is not a directory in the commit (mode %s): the recover() scan cannot read through it, "+
+					"so it does not answer for %s", filepath.Join(root, filepath.FromSlash(a)), e.mode, filepath.Join(root, filepath.FromSlash(r)))
+			}
+		}
+		return nil
+	}
 	return scanSource{
 		list: func(dir string) ([]goEntry, error) {
 			m, err := index()
@@ -1343,6 +1451,9 @@ func gitSource(root string) scanSource {
 				return nil, err
 			}
 			r := rel(dir)
+			if err := through(m, r); err != nil {
+				return nil, err
+			}
 			var es []goEntry
 			for name, e := range m {
 				if strings.HasSuffix(name, ".go") && path.Dir(name) == r {
@@ -1358,6 +1469,9 @@ func gitSource(root string) scanSource {
 				return nil, err
 			}
 			r := rel(p)
+			if err := through(m, path.Dir(r)); err != nil {
+				return nil, err
+			}
 			e, ok := m[r]
 			if !ok {
 				return nil, fs.ErrNotExist
@@ -1572,6 +1686,11 @@ func readCommand(cmd []string, runIn string) (why string, inScope func(dir strin
 				direct = v
 			}
 		}
+		// Before any other question to `go`: every other one is answered by the
+		// toolchain the command selects, which may be a file of the PATH.
+		if why := toolchainRefusal(cmd[0], runIn, env); why != "" {
+			return why, nil
+		}
 		c := exec.Command(cmd[0], "env", "GOFLAGS")
 		c.Dir, c.Env = runIn, env
 		out, err := c.Output()
@@ -1609,12 +1728,61 @@ func readCommand(cmd []string, runIn string) (why string, inScope func(dir strin
 	return "", inScope
 }
 
+// toolchainRefusal refuses a command whose go may hand over to a file of the
+// PATH. Unless GOTOOLCHAIN is `local`, the go command runs the toolchain that
+// GOTOOLCHAIN or the go and toolchain lines of go.mod and go.work select, and
+// looks for a file of that name on the PATH before anything else
+// (cmd/go/internal/toolchain/select.go: the name starts with `go1` or holds
+// `-go1`). Such a file is a wrapper nothing here has read, chosen without a
+// word of the command naming it. `go env GOTOOLCHAIN` is the one question the
+// go on the PATH always answers itself (same file), so it is the one asked.
+// This tool does not work out WHICH name would be selected: any candidate on
+// the PATH is refused, and `GOTOOLCHAIN=local` or taking the file away clears it.
+func toolchainRefusal(goBin, runIn string, env []string) string {
+	c := exec.Command(goBin, "env", "GOTOOLCHAIN")
+	c.Dir, c.Env = runIn, env
+	out, err := c.Output()
+	if err != nil {
+		return "`go env GOTOOLCHAIN` failed (" + err.Error() + "): the toolchain the command runs cannot be read"
+	}
+	setting := strings.TrimSpace(string(out))
+	if setting == "local" {
+		return ""
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(runIn, dir) // an empty or relative element is read from where the command runs
+		}
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "the PATH directory " + dir + " cannot be listed (" + err.Error() + "): with GOTOOLCHAIN=" + setting +
+				" the go command may run a toolchain file from it that this tool cannot see. `env GOTOOLCHAIN=local go test ...` clears it"
+		}
+		for _, e := range entries {
+			if n := strings.ToLower(e.Name()); strings.HasPrefix(n, "go1") || strings.Contains(n, "-go1") {
+				return filepath.Join(dir, e.Name()) + " is on the PATH and GOTOOLCHAIN is " + setting + ": the go command runs a " +
+					"PATH file named after the toolchain it selects (GOTOOLCHAIN, or the go and toolchain lines of go.mod and go.work), " +
+					"and that file is not the go this tool vouches for. `env GOTOOLCHAIN=local go test ...` clears it, and so does " +
+					"taking the file off the PATH"
+			}
+		}
+	}
+	return ""
+}
+
+// goos is the system this tool runs on; a variable so that tests read both sides.
+var goos = runtime.GOOS
+
 // isProgram reports whether word names the program: the bare name, which the
 // PATH resolves, or the absolute path of the very file the PATH finds for it.
 // Any other file, whatever it is called, is a wrapper: a script named `go` can
-// add a flag to every call but the one this tool asks.
+// add a flag to every call but the one this tool asks. `go.exe` is the bare
+// name on Windows only: elsewhere the PATH finds another file for it than `go`.
 func isProgram(word, name string) bool {
-	if word == name || word == name+".exe" {
+	if word == name || goos == "windows" && word == name+".exe" {
 		return true
 	}
 	if !filepath.IsAbs(word) {

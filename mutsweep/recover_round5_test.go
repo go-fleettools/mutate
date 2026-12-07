@@ -386,7 +386,7 @@ func TestR5Unconditional(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := unconditional(tt.name, f); got != tt.want {
+		if got := unconditional(tt.name, f, []byte(tt.src)); got != tt.want {
 			t.Errorf("unconditional(%s, %q) = %v, want %v", tt.name, tt.src, got, tt.want)
 		}
 	}
