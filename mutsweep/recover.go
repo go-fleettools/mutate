@@ -1287,16 +1287,17 @@ func modLines(body string) (lines [][]string, ok bool) {
 					return nil, false
 				}
 				r, size := utf8.DecodeRuneInString(body[j:])
-				if strings.ContainsRune(" ()[]{},", r) || unicode.IsSpace(r) {
+				if strings.ContainsRune(" \t\r\n()[]{},", r) {
 					break
 				}
+				// A space the lexer does not know (\v, \f, U+00A0) is not printable
+				// (unicode.IsPrint holds for one space, U+0020): it is refused as the
+				// lexer refuses it, here and not after the word, so every turn of the
+				// outer loop consumes at least one byte.
 				if !unicode.IsPrint(r) || r == utf8.RuneError {
 					return nil, false
 				}
 				j += size
-			}
-			if j == i {
-				return nil, false // a space the lexer does not know (\v, \f, U+00A0): it refuses it too
 			}
 			cur = append(cur, body[i:j])
 			i = j
@@ -1313,10 +1314,9 @@ func modLines(body string) (lines [][]string, ok bool) {
 // the toolchain reads some of them, and this scan will not guess which line
 // they make the module directive.
 func modulePath(body string) (mod string, found bool) {
-	lines, ok := modLines(body)
-	if !ok {
-		return "", false
-	}
+	// A go.mod modLines refuses has no lines, so no module directive is found
+	// in it: the refusal needs no second check here.
+	lines, _ := modLines(body)
 	parens := func(t []string) int {
 		n := 0
 		for _, w := range t {

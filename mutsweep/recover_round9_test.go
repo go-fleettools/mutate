@@ -103,6 +103,93 @@ func TestR9UnconditionalAsksGoBuild(t *testing.T) {
 	}
 }
 
+// modulePath relies on it: a go.mod that modLines refuses yields NO lines, even
+// when a readable module directive came before the part that is refused.
+func TestR9ARefusedGoModHasNoLinesAndNoModule(t *testing.T) {
+	for _, body := range []string{
+		"module a.b/c\n/* x */\n",
+		"module a.b/c\nrequire \"open\n",
+		"module a.b/c\nrequire \"a\\\"b\"\n",
+		"module a.b/c\n\x00\n",
+		"module a.b/c\n\v\n",
+		"module a.b/c\nrequire \"open",
+		"module a.b/c\nrequire `open",
+		"module a.b/c\nrequire `two\nlines`\n",
+		"module a.b/c\nrequire a\vb\n",
+		"module a.b/c\nrequire a\fb\n",
+		"module a.b/c\nrequire a b\n",
+		"module a.b/c\nrequire a　b\n",
+		"module a.b/c\nrequire a\xffb\n",
+	} {
+		if lines, ok := modLines(body); ok || lines != nil {
+			t.Errorf("modLines(%q) = %q, %v; want no lines, refused", body, lines, ok)
+		}
+		if mod, ok := modulePath(body); ok || mod != "" {
+			t.Errorf("modulePath(%q) = %q, %v; want none", body, mod, ok)
+		}
+	}
+}
+
+// What modLines accepts, token by token: a string that ends on its line (the
+// empty one too, whose end is the very next byte), at the end of the file as
+// well, and a word that runs to a space, a bracket or a comment.
+func TestR9AModLinesTokens(t *testing.T) {
+	for body, want := range map[string][][]string{
+		"a \"\" b\n":         {{"a", `""`, "b"}, nil},
+		"a `` b":             {{"a", "``", "b"}},
+		"a \"b c\"":          {{"a", `"b c"`}},
+		"a\tb\r\nc(d)e,f//g": {{"a", "b"}, {"c", "(", "d", ")", "e", ",", "f"}},
+		"éé x":               {{"éé", "x"}},
+	} {
+		lines, ok := modLines(body)
+		if !ok || !reflect.DeepEqual(lines, want) {
+			t.Errorf("modLines(%q) = %q, %v; want %q", body, lines, ok, want)
+		}
+	}
+}
+
+// A go that answers `go env GOTOOLCHAIN` and nothing else: the flags cannot be
+// read, and the command is refused for that and not read as one with no flags.
+func TestR9AGoThatDoesNotAnswerGOFLAGS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in go is a shell script")
+	}
+	run := moduleDir(t)
+	dir := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"env GOTOOLCHAIN\" ]; then echo local; exit 0; fi\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	why, inScope := readCommand([]string{"go", "test", "./..."}, run)
+	if !strings.HasPrefix(why, "`go env GOFLAGS` failed (exit status 3)") || inScope != nil {
+		t.Errorf("got %q (scope set: %v)", why, inScope != nil)
+	}
+}
+
+// A build line that the platform go/build is asked about SATISFIES is still a
+// condition: `!windows` holds for a system that does not exist, so go/build
+// alone would call the file part of every build. Both spellings, and only
+// before the package clause.
+func TestR9ABuildLineThatHoldsIsStillACondition(t *testing.T) {
+	for src, want := range map[string]bool{
+		"//go:build !windows\n\npackage x\n":            false,
+		"// +build !windows\n\npackage x\n":             false,
+		"//+build !windows\n\npackage x\n":              false,
+		"// a note\n\npackage x\n":                      true,
+		"package x\n\n//go:build !windows\nvar V int\n": true,
+		"package x\n\n// +build !windows\nvar V int\n":  true,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := unconditional("x.go", f, []byte(src)); got != want {
+			t.Errorf("unconditional(%q) = %v, want %v", src, got, want)
+		}
+	}
+}
+
 // A type declared in a file a build may leave out makes no field, whichever way
 // the file is left out; the same declaration in a file every build includes does.
 func TestR9FieldOnlyFromFilesEveryBuildIncludes(t *testing.T) {
