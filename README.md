@@ -325,7 +325,9 @@ their guards deleted because every restore failed too. Now:
 - a restore that failed (mutate exits **4**, or the file does not hold its
   original bytes afterwards) stops the sweep at once, exits **4**, and prints
   `LEFT MUTATED: <file>` for every file that no longer holds the bytes it had at
-  the start;
+  the start; a file **edited by someone else** during the sweep is not restored
+  over: it is kept as it is, its original bytes go to `<file>.mutsweep-orig`, and
+  the exit is **4** (`NOT RESTORED`);
 - before each mutant, `-min-free-mb` (default 1024, 0 turns it off) refuses a file
   system, the run directory's or the temporary directory's, with less free than
   that. A platform that cannot say (Windows) is "unknown", not "full".
@@ -883,6 +885,15 @@ temporary file in the target's own directory and **renames** it over the
 target, so at each instant the file holds either all of its old contents or
 all of the new ones. The pattern was already here, in `mutsweep/record.go`:
 the ledger was written atomically and the source code was not.
+
+⛔ **A restore never erases an edit made by someone else.** Before writing the
+original back, `mutate` (and the sweep's last-resort restore) compares the file
+with the mutant it wrote. If the file holds anything else (an editor, another
+session, a formatter changed it while the command ran, or it vanished), the
+file is **left as the other writer made it**, the original bytes are saved
+beside it as `<file>.mutsweep-orig` (atomically, never over an existing,
+different copy), and the run exits **4** naming the file. Delete the `.mutsweep-orig`
+once you have merged the two. A file already back to its original is a quiet no-op.
 
 ⚠ The file that was emptied happened to be committed, so nothing was lost. An
 hour of uncommitted work would have been.

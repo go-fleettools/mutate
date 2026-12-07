@@ -343,7 +343,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	// another process having managed that is a hope: the window where a source file
 	// holds a deliberate defect must not outlive the sweep -- and a restore that
 	// failed stops the sweep (restoreFail), it is never one note among others.
-	restoreErr := ensureRestored(path, before, readErr)
+	restoreErr := ensureRestored(path, before, []byte(strings.Replace(string(before), g.from, g.to, 1)), readErr)
 	var rf *restoreFailure
 	if errors.As(restoreErr, &rf) {
 		return result{guard: g, took: took, verdict: restoreFail, note: rf.Error()}
@@ -598,7 +598,13 @@ func runBounded(ctx context.Context, c *exec.Cmd) ([]byte, error) {
 // By BYTES, never by matching text: the replacement for a uniquely spelled
 // guard is the empty string, and restoring by matching that inserts the guard
 // wherever the empty string is first "found", which is offset zero.
-func ensureRestored(path string, before []byte, readErr error) error {
+//
+// ⛔ ONLY OVER THE MUTANT. mutant is the last thing this sweep had mutate write.
+// A file that holds neither it nor the original was edited by someone else while
+// the command ran, and writing the original back would erase that edit without a
+// word: it is left as it is, the original is kept beside it, and the failure
+// names the file (a restoreFailure stops the sweep with a non-zero status).
+func ensureRestored(path string, before, mutant []byte, readErr error) error {
 	if readErr != nil {
 		return &restoreFailure{path, fmt.Sprintf("RESTORE IMPOSSIBLE: %s was never read: %v", path, readErr)}
 	}
@@ -608,6 +614,15 @@ func ensureRestored(path string, before []byte, readErr error) error {
 	}
 	if bytes.Equal(now, before) {
 		return nil
+	}
+	if !bytes.Equal(now, mutant) {
+		side, err := atomicwrite.SaveBeside(path, before, 0o644)
+		if err != nil {
+			return &restoreFailure{path, fmt.Sprintf("NOT RESTORED: %s was changed by someone else during the sweep, "+
+				"and its original could not be saved beside it (%v); it is left as it is", path, err)}
+		}
+		return &restoreFailure{path, fmt.Sprintf("NOT RESTORED: %s was changed by someone else during the sweep; "+
+			"it is left as it is and its original bytes are in %s", path, side)}
 	}
 	// ⛔ ATOMICALLY. This is the restore of last resort — it runs when mutate
 	// did not restore the file itself, which is exactly the case where

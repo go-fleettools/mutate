@@ -427,3 +427,73 @@ func TestARenameThatCannotHappenIsReported(t *testing.T) {
 		t.Errorf("the directory holds %d entries, want 1 — the temporary was left behind", len(entries))
 	}
 }
+
+// ⛔ A SAVE THAT REPLACED AN EARLIER ONE would destroy the one copy that matters:
+// WriteNew refuses a taken name, whatever it holds, and leaves no temporary.
+func TestWriteNewNeverReplacesAndLeavesNoTemporary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "g.go.saved")
+	if err := WriteNew(path, []byte("first\n"), 0o644); err != nil {
+		t.Fatalf("WriteNew on a free name: %v", err)
+	}
+	err := WriteNew(path, []byte("second\n"), 0o644)
+	if !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("WriteNew over an existing file = %v, want ErrExist", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "first\n" {
+		t.Errorf("the file holds %q, the first save was replaced", got)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("the directory holds %d entries, a temporary was left", len(entries))
+	}
+}
+
+func TestWriteNewReportsAFailedStage(t *testing.T) {
+	old := createTemp
+	t.Cleanup(func() { createTemp = old })
+	createTemp = func(dir, pattern string) (tempFile, error) {
+		return unusable{err: errors.New("boom")}, errors.New("boom")
+	}
+	if err := WriteNew(filepath.Join(t.TempDir(), "x"), []byte("a"), 0o644); err == nil {
+		t.Fatal("WriteNew hid a failed stage")
+	}
+}
+
+func TestSaveBesideKeepsTheOriginalAndRefusesAnotherOneOverIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.go")
+	side, err := SaveBeside(path, []byte("orig\n"), 0o644)
+	if err != nil || side != path+OrigSuffix {
+		t.Fatalf("SaveBeside = %q, %v", side, err)
+	}
+	if got, _ := os.ReadFile(side); string(got) != "orig\n" {
+		t.Fatalf("the copy holds %q", got)
+	}
+	// The same bytes again is the same save, made by the other half of the tool.
+	if _, err := SaveBeside(path, []byte("orig\n"), 0o644); err != nil {
+		t.Errorf("an identical earlier save was refused: %v", err)
+	}
+	// Other bytes: an earlier save of something else must survive.
+	if _, err := SaveBeside(path, []byte("other\n"), 0o644); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("a different original over an existing save = %v, want ErrExist", err)
+	}
+	if got, _ := os.ReadFile(side); string(got) != "orig\n" {
+		t.Errorf("the earlier save now holds %q", got)
+	}
+}
+
+// An existing save that cannot be read is a refusal too, never a success.
+func TestSaveBesideRefusesAnUnreadableExistingSave(t *testing.T) {
+	posixOnly(t)
+	path := filepath.Join(t.TempDir(), "g.go")
+	side := path + OrigSuffix
+	if err := os.WriteFile(side, []byte("orig\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0o000 file")
+	}
+	if _, err := SaveBeside(path, []byte("orig\n"), 0o644); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("an unreadable existing save = %v, want ErrExist", err)
+	}
+}

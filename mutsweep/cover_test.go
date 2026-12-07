@@ -831,20 +831,20 @@ func TestLastOfDropsAHalfRuneAtTheCut(t *testing.T) {
 func TestEnsureRestoredSaysWhyItCouldNot(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f.go")
-	if err := ensureRestored(path, nil, errors.New("never read")); err == nil || !strings.Contains(err.Error(), "never read") {
+	if err := ensureRestored(path, nil, nil, errors.New("never read")); err == nil || !strings.Contains(err.Error(), "never read") {
 		t.Errorf("a file that was never read: %v", err)
 	}
-	if err := ensureRestored(path, []byte("x"), nil); err == nil || !strings.Contains(err.Error(), "cannot read") {
+	if err := ensureRestored(path, []byte("x"), []byte("y"), nil); err == nil || !strings.Contains(err.Error(), "cannot read") {
 		t.Errorf("a file that is gone: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("same"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureRestored(path, []byte("same"), nil); err != nil {
+	if err := ensureRestored(path, []byte("same"), []byte("mutant"), nil); err != nil {
 		t.Errorf("a file already as it was: %v", err)
 	}
-	// A file that differs is put back, and the caller is TOLD it had to be.
-	if err := ensureRestored(path, []byte("before"), nil); err == nil || !strings.Contains(err.Error(), "put back") {
+	// A file that still holds the mutant is put back, and the caller is TOLD it had to be.
+	if err := ensureRestored(path, []byte("before"), []byte("same"), nil); err == nil || !strings.Contains(err.Error(), "put back") {
 		t.Fatalf("a file that differs: %v", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "before" {
