@@ -244,42 +244,10 @@ func goLike(base string) bool {
 
 var goVersioned = regexp.MustCompile(`^go[0-9]+(\.[0-9]+)*((rc|beta)[0-9]+)?$`)
 
-// goReadOnlySubs are the go subcommands that read and print, with the flags of
-// each that make them build or run something (cgo runs the C compiler, -export
-// builds, -toolexec and -exec run what they are given, -w and -u write the
-// configuration go reads on its next run).
-var goReadOnlySubs = map[string][]string{
-	"version": nil,
-	"doc":     nil,
-	"env":     {"w", "u"},
-	"list":    {"toolexec", "exec", "overlay", "export", "compiled", "vettool", "ldflags", "gcflags", "asmflags", "gccgoflags", "test"},
-}
-
-// goReadOnly reports a go command that runs no program: `go version`, `go env`
-// (no -w, -u), `go list` (no flag that builds) and `go doc`. gotest and the
-// toolchain wrappers have none: they run the tests.
-func goReadOnly(base string, args []*syntax.Word) bool {
-	if base != "go" || !allLiteral(args) {
-		return false
-	}
-	rest, _ := skipOpts(args, []string{"-C"})
-	if len(rest) == 0 {
-		return false
-	}
-	banned, ok := goReadOnlySubs[lit(rest[0])]
-	if !ok {
-		return false
-	}
-	for _, w := range rest[1:] {
-		t := strings.TrimPrefix(strings.TrimPrefix(lit(w), "-"), "-")
-		name, _, _ := strings.Cut(t, "=")
-		if lit(w) != t && slices.Contains(banned, name) {
-			return false
-		}
-	}
-	return true
-}
-
+// goInert reports a go command whose words name no program to run: a known
+// subcommand (gotest has none), every word literal, no flag of goRuns, and no
+// `go env -w` or `-u`. A go command with nothing after it, or with no
+// subcommand after -C, is not one.
 func goInert(base string, args []*syntax.Word) bool {
 	if !allLiteral(args) {
 		return false

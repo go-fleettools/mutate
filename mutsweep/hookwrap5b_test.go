@@ -99,22 +99,22 @@ func TestGoIsJudgedExceptTheReadOnlyForms(t *testing.T) {
 		"for CC in a; do go version; done")
 }
 
-// goReadOnly never indexes past the words it was given.
-func TestGoReadOnlyOfNothingIsFalse(t *testing.T) {
+// goInert never indexes past the words it was given.
+func TestGoInertOfNothingIsFalse(t *testing.T) {
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("goReadOnly indexed past its words: %v", r)
+			t.Errorf("goInert indexed past its words: %v", r)
 		}
 	}()
-	if goReadOnly("go", nil) {
-		t.Error("go with no word is not read-only")
+	if goInert("go", nil) {
+		t.Error("go with no word is not inert")
 	}
 	f, err := syntax.NewParser().Parse(strings.NewReader("go -C d\n"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if goReadOnly("go", f.Stmts[0].Cmd.(*syntax.CallExpr).Args[1:]) {
-		t.Error("go -C d, with no subcommand, is not read-only")
+	if goInert("go", f.Stmts[0].Cmd.(*syntax.CallExpr).Args[1:]) {
+		t.Error("go -C d, with no subcommand, is not inert")
 	}
 }
 

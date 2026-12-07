@@ -1357,7 +1357,7 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, in bool, u unwrapped, 
 	switch {
 	case goLike(base):
 		// in: no flag that names a program (goInert). The variables are read here.
-		if !goQuiet(base, u, c) && (!in || u.odd || c.goEnv) {
+		if !in || u.odd || c.goEnv {
 			s.res.judge("the go command, which runs the programs its flags and variables name: " + clip(s.text(st)))
 		}
 	case quiet:
@@ -1428,13 +1428,6 @@ func setsHooksPath(args []*syntax.Word) bool {
 		}
 	}
 	return named && !(config && read)
-}
-
-// goQuiet reports a go command that runs nothing: see goReadOnly. An
-// environment assignment, a GOFLAGS or a GOENV makes any go command run what
-// they name.
-func goQuiet(base string, u unwrapped, c *state) bool {
-	return !u.assigned && !c.goEnv && goReadOnly(base, u.argv[1:])
 }
 
 // redirect notes a file written by a redirection.
