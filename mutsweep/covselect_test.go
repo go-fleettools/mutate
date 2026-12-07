@@ -145,7 +145,7 @@ func TestParseProfile(t *testing.T) {
 func TestCovers(t *testing.T) {
 	bs := []block{{3, 5, 1}, {6, 8, 0}, {10, 10, 2}}
 	for line, want := range map[int]bool{2: false, 3: true, 4: true, 5: true, 6: false, 7: false, 9: false, 10: true, 11: false} {
-		if got := covers(bs, line); got != want {
+		if got := blockCovers(bs, line); got != want {
 			t.Errorf("line %d: %v, want %v", line, got, want)
 		}
 	}

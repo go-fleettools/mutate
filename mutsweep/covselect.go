@@ -310,8 +310,8 @@ func profileLine(l string) (string, block, error) {
 	return l[:at], block{sl, el, count}, nil
 }
 
-// covers reports whether some block with a non-zero count holds the line.
-func covers(bs []block, line int) bool {
+// blockCovers reports whether some block with a non-zero count holds the line.
+func blockCovers(bs []block, line int) bool {
 	for _, b := range bs {
 		if b.count > 0 && b.start <= line && line <= b.end {
 			return true
@@ -701,7 +701,7 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 			}
 			done[keyOf(g)] = true // two sites on one line are one key
 			sel.profiled[keyOf(g)] = true
-			if covers(bs, g.line) {
+			if blockCovers(bs, g.line) {
 				sel.tests[keyOf(g)] = append(sel.tests[keyOf(g)], t)
 			}
 		}

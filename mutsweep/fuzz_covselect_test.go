@@ -52,7 +52,7 @@ func FuzzParseProfile(f *testing.F) {
 			}
 			total += len(bs)
 			// covers answers true only by a block that says so itself.
-			if covers(bs, line) {
+			if blockCovers(bs, line) {
 				held := false
 				for _, k := range bs {
 					held = held || (k.count > 0 && k.start <= line && line <= k.end)
