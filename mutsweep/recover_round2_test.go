@@ -204,13 +204,27 @@ func TestRecoverFindsHelperPackages(t *testing.T) {
 	}
 	wantSites(t, "test-imported helper package", calls, []string{"h/h.go:4"})
 
-	// Production imports it too: allowed.
+	// Production imports it too. The package is then read as production files
+	// are, by use: the test names Guard, so its recover is a site (second
+	// review round of #62; it was allowed before).
 	files["p/p.go"] = "package p\n\nimport \"example.com/m/h\"\n\nfunc F() { h.Guard(nil) }\n"
 	calls, _, err = scanTree(t, files, "p")
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSites(t, "production-imported helper package", calls, nil)
+	wantSites(t, "shared helper package, named by the test", calls, []string{"h/h.go:4"})
+
+	// Shared, and no test names the function: production's own recover.
+	testFile := files["p/p_test.go"]
+	files["p/p_test.go"] = "package p\n\nimport \"example.com/m/h\"\n\nvar _ = h.Other\n"
+	files["h/other.go"] = "package h\n\nvar Other int\n"
+	calls, _, err = scanTree(t, files, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSites(t, "shared helper package, not named by a test", calls, nil)
+	files["p/p_test.go"] = testFile
+	delete(files, "h/other.go")
 
 	// Reached transitively from the test, and waived / stray in the helper.
 	files["p/p.go"] = "package p\n\nfunc F() {}\n"
