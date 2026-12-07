@@ -37,6 +37,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // recordsEnv overrides where records live. Tests set it so a sweep of a
@@ -75,13 +77,22 @@ type entry struct {
 // refusals a push CHANGES (#24), so a record that covers exactly those is enough:
 // asking a one-line change to sweep the other 96 guards of its file is a price
 // that gets the gate waived, and a waived gate is no gate.
+//
+// Version and the two lists say HOW the sweep read the command's exit status:
+// Caught holds the statuses it called a failed test, Unread the ones it refused to
+// read. Version 0 is a record written before they existed, when a runner's 71-77
+// counted as a kill; the gate still accepts it (a known transition, see README)
+// but cannot tell how it was made.
 type record struct {
-	SHA256 string    `json:"sha256"`
-	File   string    `json:"file"` // where it was swept from; informational only
-	Guards int       `json:"guards"`
-	Lines  []int     `json:"lines,omitempty"` // empty: a full sweep of Guards refusals
-	Needed []entry   `json:"needed"`          // SURVIVED, HUNG, caught by PANIC
-	At     time.Time `json:"at"`
+	Version int       `json:"version,omitempty"`
+	Caught  []int     `json:"caught,omitempty"`
+	Unread  []int     `json:"unread,omitempty"`
+	SHA256  string    `json:"sha256"`
+	File    string    `json:"file"` // where it was swept from; informational only
+	Guards  int       `json:"guards"`
+	Lines   []int     `json:"lines,omitempty"` // empty: a full sweep of Guards refusals
+	Needed  []entry   `json:"needed"`          // SURVIVED, HUNG, caught by PANIC
+	At      time.Time `json:"at"`
 	// SweepMS is the wall time of the sweep that wrote this record, and Mutants
 	// the time each refusal took. Both are absent from records older than #59,
 	// which read as zero values; nothing judges them.
@@ -107,6 +118,54 @@ func newEntry(r result) entry {
 	return entry{Line: r.line, Verdict: recordedVerdict(r.verdict), Cond: r.cond, Triage: r.triage}
 }
 
+// recordVersion is the schema written now. 1 added Caught and Unread.
+const recordVersion = 1
+
+// sortedInts lists a set of exit statuses in order.
+func sortedInts(s exitset.Set) []int {
+	var out []int
+	for n := range s {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// stamp records how this sweep read exit statuses. A record that already carries
+// a version keeps the union of the failure statuses every sweep of it used, so the
+// gate sees the widest reading; an unversioned one stays unversioned, because
+// stamping it would vouch for verdicts that were made under the old rules.
+func (r *record) stamp(cfg config, fresh bool) {
+	caught, unread, _ := cfg.exitSets()
+	if fresh {
+		r.Version = recordVersion
+	}
+	if r.Version == 0 {
+		return
+	}
+	set := exitset.Set{}
+	for _, n := range r.Caught {
+		set[n] = true
+	}
+	for n := range caught {
+		set[n] = true
+	}
+	r.Caught, r.Unread = sortedInts(set), sortedInts(unread)
+}
+
+// suspectCaught lists the statuses the record calls a failed test that a runner
+// uses for something else: sysexits 64-78, and 126 and above (a shell's "cannot
+// execute", "not found", and 128+signal).
+func (r record) suspectCaught() []int {
+	var out []int
+	for _, n := range r.Caught {
+		if exitset.Suspect(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // covers reports whether some sweep of these bytes asked about the refusal on
 // line, given that the file holds total refusals now.
 func (r record) covers(line, total int) bool {
@@ -126,7 +185,7 @@ func contentKey(src []byte) string {
 
 // needsReading is the set report() lists under "what nothing holds".
 func needsReading(v verdict) bool {
-	return v == survived || v == hung || v == caughtByPanic || v == uncovered
+	return v == survived || v == hung || v == caughtByPanic || v == uncovered || v == unread
 }
 
 // recordedVerdict is the verdict a record carries. A refusal no test executes is
@@ -237,6 +296,9 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		if r.verdict == unrun {
 			return errors.New("mutate could not be started for some guards, so no verdict here is about the code")
 		}
+		if r.verdict == unread {
+			return errors.New("the command's exit status was not a test failure for some guards, so the sweep is incomplete")
+		}
 	}
 	byFile := map[string][]result{}
 	var order []string
@@ -259,6 +321,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		rs := byFile[p]
 		if len(cfg.only) == 0 {
 			rec := record{SHA256: key, File: p, Guards: len(rs), At: now, SweepMS: cfg.wall.Milliseconds(), Mutants: timings(rs)}
+			rec.stamp(cfg, true)
 			for _, r := range rs {
 				if needsReading(r.verdict) {
 					rec.Needed = append(rec.Needed, newEntry(r))
@@ -326,6 +389,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 			}
 		}
 		rec.Needed, rec.At, rec.SweepMS, rec.Mutants = kept, now, cfg.wall.Milliseconds(), timings(rs)
+		rec.stamp(cfg, !ok)
 		if err := storeRecord(rec); err != nil {
 			return err
 		}

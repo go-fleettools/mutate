@@ -54,6 +54,21 @@
 // `go test -json` command is read from its events; any other from its text, and
 // the report says which.
 //
+// # UNREAD: A NON-ZERO EXIT IS NOT ALWAYS A FAILED TEST
+//
+// `go test` prints FAIL and exits 1 when a test fails (cmd/go, "Test
+// packages", gives no number; 1 is what it does in practice). A remote
+// runner such as `offload test` exits 71-77 when its host is unreachable,
+// overloaded, out of slots, or spoke a bad protocol (the sysexits.h range,
+// 64-78). Reading those as "the suite went red" counts a mutant nobody ran
+// as CAUGHT and gives a false green. -unread-exit LIST (default 64-78) names
+// the statuses that say nothing about the mutation; -caught-exit LIST
+// (default 1) names the ones that mean a test failed. A signal, a command
+// that never started and any other status are UNREAD too. An UNREAD mutant
+// makes the sweep INCOMPLETE: exit status 5, no record filed, never a pass.
+// A baseline with such a status is reported as infrastructure, not as a red
+// suite. HUNG keeps its own meaning (the per-mutant timeout).
+//
 // # BOUNDARY MUTATIONS
 //
 //	mutsweep -mutate boundary -- go test ./...

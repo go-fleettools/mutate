@@ -800,11 +800,11 @@ func tooLong(cfg config, g guard, cmd []string) bool {
 	if runIn == "" {
 		runIn = cfg.dir
 	}
-	longest := commandLineLen(append([]string{cfg.mutate}, mutateArgs(g, runIn, cmd)...))
+	longest := commandLineLen(append([]string{cfg.mutate}, mutateArgs(cfg, g, runIn, cmd)...))
 	if g.altFrom != "" {
 		alt := g
 		alt.from, alt.to = g.altFrom, g.altTo
-		longest = max(longest, commandLineLen(append([]string{cfg.mutate}, mutateArgs(alt, runIn, cmd)...)))
+		longest = max(longest, commandLineLen(append([]string{cfg.mutate}, mutateArgs(cfg, alt, runIn, cmd)...)))
 	}
 	return longest > maxRunPattern
 }

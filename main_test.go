@@ -194,6 +194,13 @@ func write(t *testing.T, dir, name, body string) string {
 func runMutate(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
+	// A panic in run is an assertion that failed, not a crash of the whole test
+	// binary: a mutation that makes run panic is then CAUGHT, not caught by luck.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("mutate panicked: %v", r)
+		}
+	}()
 	code := run(args, &out, &errb)
 	return code, out.String(), errb.String()
 }
