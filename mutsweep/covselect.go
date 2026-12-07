@@ -190,8 +190,10 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 	if strings.ContainsAny(env, "\"'") {
 		return nil, "the value is quoted, which is not read"
 	}
+	// Cut where the go command cuts, not on every white space: a word holding
+	// another space rune is one pattern there, and must be one here.
 	pat, found := "", false
-	words := strings.Fields(env)
+	words := strings.FieldsFunc(env, goflagsSep)
 	for i, w := range words {
 		name, val, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
 		if !strings.HasPrefix(w, "-") || strings.TrimPrefix(name, "test.") != "run" {
@@ -217,6 +219,10 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 	}
 	return re, ""
 }
+
+// goflagsSep reports whether the go command splits GOFLAGS at r: these four
+// bytes only (cmd/internal/quoted.isSpaceByte, Go 1.27.4).
+func goflagsSep(r rune) bool { return r == ' ' || r == '\t' || r == '\n' || r == '\r' }
 
 // hasSubtestElement says whether a -run pattern has a `/` outside brackets,
 // parentheses and escapes, as the testing package splits it.
