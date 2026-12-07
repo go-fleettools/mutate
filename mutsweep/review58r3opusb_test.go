@@ -59,7 +59,7 @@ func TestR3bOpusMakeArgumentAssignmentRunsUnderTheShell(t *testing.T) {
 		dir := t.TempDir()
 		marker := filepath.Join(dir, "ran")
 		gitIn(t, dir, "init", "-q", "-b", "main", dir)
-		c := exec.Command(shell, "-c", r3bLines("touch "+marker)[0])
+		c := exec.Command(shell, "-c", r3bLines("touch " + marker)[0])
 		c.Dir = dir
 		env := []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
