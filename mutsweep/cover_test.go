@@ -189,8 +189,8 @@ func TestARefusalNamesThePanicsAndWhatItCouldNotJudge(t *testing.T) {
 		{Line: 7, Verdict: survived, Cond: "n <= -1"},
 		{Line: 10, Verdict: caughtByPanic, Cond: "n >= 101"},
 	})
-	elsewhere := t.TempDir() // not a repository
-	code, _, why := hookOn(t, work, "cd "+work+" && gitpush ; cd "+elsewhere+" && gitpush")
+	elsewhere := t.TempDir()                                                                                                    // not a repository
+	code, _, why := hookOn(t, work, "cd "+filepath.ToSlash(work)+" && gitpush ; cd "+filepath.ToSlash(elsewhere)+" && gitpush") // a shell reads `\U` as an escape
 	if code != 2 {
 		t.Fatalf("a survivor on a changed line was allowed (exit %d):\n%s", code, why)
 	}

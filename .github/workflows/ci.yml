@@ -74,9 +74,10 @@ jobs:
       - name: test
         run: go test -race -timeout 30m ./...
 
-      # ⛔ NOTHING HERE ASKED ABOUT VULNERABILITIES. This module has no
+      # ⛔ NOTHING HERE ASKED ABOUT VULNERABILITIES. This module had no
       # dependencies at all, which is exactly why it went unasked -- and the
-      # standard library is a dependency. Scanned by hand on 2026-10-17 it
+      # standard library is a dependency. (It now has one, mvdan.cc/sh/v3, the
+      # shell parser of the hook wrapper: a scan of it is a scan of that too.) Scanned by hand on 2026-10-17 it
       # reported nine advisories with a RELEASED fix in go1.27.2, against a
       # go.mod that said `go 1.27`. None is called from here; the point is
       # that nobody could have known either way.

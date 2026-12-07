@@ -734,20 +734,53 @@ correct code. A gate that must always be waived teaches waiving.
 
 ⚠ **What it does not see**, said rather than implied:
 
-* it judges **HEAD**, so `gitpush origin other-branch` from another checkout is
-  judged by the wrong commit;
+* it judges **HEAD**, so it reads a push only in the form `gitpush [-u] [remote]
+  [HEAD | the branch checked out]` (with `-q`, `-v`, `--progress`, `-n`, `-f`,
+  `--force-with-lease`). Every other form — another branch, a refspec, a tag,
+  `--tags`, `--delete`, `--mirror`, two refs — is **refused as unread**, not
+  judged by the wrong commit. With no ref named, WHAT is sent is git's
+  configuration (`push.default`, a remote's push refspecs), which it does not
+  read;
+* a directory change in front of a push (`cd d && gitpush`, `gitpush -C d`) is
+  believed only once the file system confirms it — every directory on the way
+  exists and the path lands where its text says — and with no option on the
+  `cd`; otherwise the push is refused. A `cd` that fails on PERMISSIONS, or one
+  resolved through `CDPATH`, is still not seen;
+* a `git` command joined in front of a push is taken to move HEAD unless it is a
+  known reader (`log`, `show`, `grep`, `diff`, `status`, `ls-files`, `blame`,
+  `ls-tree`, `rev-parse`, `add`, a plain `fetch`): `git stash && gitpush` is
+  refused, run the push in its own call;
 * it does not see `ghmerge`, which merges by number with no tree here to hash —
   a branch merged that way was pushed, and the push is where it was judged;
 * a record is keyed by the guarded file only, so **deleting the test** that held
   a guard does not invalidate the record — keying on every `_test.go` would
   invalidate every record on every test edit, and a gate re-sweeping for a typo
   in an unrelated test gets waived by habit;
-* it reads the command's text, not a shell: a push inside a quoted string or an
-  `eval` is not seen.
+* it reads ONE command line: a name no word of it spells is not seen — one
+  assembled from variables (`p=gitp; ${p}ush`), computed by a program (`base64
+  -d`, `rev`), brought from outside (`curl … | sh`, `sh file.sh`) or matched by
+  wildcards alone (`bin/*`).
 
-**When it cannot read** — a payload it cannot parse, a repository with no
-`origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
-the user through the hook's `systemMessage`. An allowance that is not announced
+**The command line is read by a shell parser, under one rule.** The hook allows a
+command without judging it only when (1) it read ALL of it, and every string it
+hands to a shell (`sh -c`, `eval`, `env -S`), without an error and inside every
+bound, and (2) no word of it, as the shell or a later reader of escapes decodes
+it, spells `gitpush` outside the argument of a command known to run nothing.
+Anything else is refused or judged as a push:
+
+| | |
+|---|---|
+| a text it could **not read**: a parse error, more than 1 MiB, nesting past the bound, the 4 s deadline, a failure of the reader | refused, **whatever the text names** |
+| a word that **spells the name** through quotes, `$'\x67itpush'`, a line continuation, `gitp{ush,ull}`, `g*h`, `git${empty}push`, or text `echo`, `printf` or a nested shell decodes again | judged as the push it is, or refused when the hook cannot say what the command does with it |
+
+What that costs: a command in zsh-only syntax the Bash grammar rejects (`for x (a
+b) …`, `${(U)x}`, `=(…)`), an unterminated quote, or a command past a bound is
+refused even when it pushes nothing; write it in the common syntax, or put it in
+a script file.
+
+**When it cannot read what is around the command** — a payload it cannot parse,
+a repository with no `origin/HEAD`, `origin/main` or `origin/master` — it
+**allows, and says so** to the user through the hook's `systemMessage`. An allowance that is not announced
 would be the gate-that-does-nothing again.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
