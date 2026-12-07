@@ -72,7 +72,7 @@ func ledgerRepo(t *testing.T) (work, base string) {
 	}
 	var add []ledgerEntry
 	for _, r := range fns["Total"].refs {
-		add = append(add, ledgerEntry{"g.go", "Total", r.cond, r.body, "x", b})
+		add = append(add, ledgerEntry{"g.go", "Total", r.cond, r.body, fakeID, b})
 	}
 	if len(add) != 1 {
 		t.Fatalf("refs %v", fns)

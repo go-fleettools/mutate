@@ -820,6 +820,56 @@ is not gone when
   still has as many refusals of its own, and the edited line is what the sweep
   judges anyway.
 
+A refusal the branch itself wrote is in no base, so every sweep also files what it
+asked about in a ledger of the repository, and the push is judged against that
+too. There a refusal is identified **by its content in its function**: its
+normalised condition and the tokens of its body, in the file and the function
+that hold it. The line, the name of the branch and the commit the sweep ran at
+are no part of it.
+
+* An entry **counts** only while a tree the push held has, in one function, more
+  copies of that content than the base has there. The trees are those of the
+  commits of base..HEAD, and of the commits this branch was at, by its reflog,
+  that an amend, a reset or a rebase took out of the push. Which refs reach such
+  a commit is never asked: a backup branch, a tag or a stash hides nothing. A
+  draft no commit held and a guard of another unmerged branch of the same clone
+  remove nothing.
+* A content that counts is **gone** from its function when the head holds fewer
+  copies of it there than the push held at its most. A copy elsewhere does not
+  stand for it: not in another function, not in a file the build leaves out
+  (`//go:build ignore`, a foreign `_GOOS` suffix, a tag nobody sets), not in a
+  file built on fewer platforms. A function that moves whole, under another name
+  or into another file built at least where the old one was, keeps its guards.
+* It is **answered** only by a guard the head gained since, with the same
+  condition or the same body, that a sweep of the head's own bytes holds (a body
+  extended, a condition tightened, and swept again), or, when the push edited a
+  guard of the base and took the edit back, by that base guard. Anything else is
+  `refusal removed`.
+* A ledger, a commit or a file that cannot be read is **unread**, and unread is
+  refused, never judged as "nothing removed".
+
+What it costs: one `git ls-tree` per commit read and hundred files the push
+touches, one `git cat-file` per distinct blob, the reflogs, and three reads of
+refs. The commits taken out of the push are read in bulk, whatever their number
+(a rebase drops every commit of a branch once more): two git processes per
+hundred of them and one for all their files. A read is bounded at 1000 git
+processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
+commits; over a bound the push is **unread**, never judged in part and never
+left to the hook's timeout. The ledger is not pruned.
+Known limits: a commit amended away is read only while git still has it and one
+of three reflogs names it: HEAD's, back to its last checkout from another
+commit; the checked-out branch's; and that of each local branch standing on a
+commit of the push. Nothing else is read, so it is no longer seen after `git
+reflog expire` or `git gc`, once the branch that was at it is deleted or stands
+outside the push, or when reflogs were switched off while it was made; this
+guards against a mistake and a shortcut, not against someone who arranges the
+refs of a clone. A HEAD with no reflog is unread. What the remote's default
+branch reaches is upstream's: a rebase onto it that is undone removed nothing.
+A branch made
+by `checkout -b` at a commit holds what that commit holds; a file behind a
+custom build tag holds no copy; a function that moves and has a guard edited in
+the same commit is not followed.
+
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
 that asserts both sides of it, add a seam so a test can force the path, or
@@ -831,7 +881,9 @@ trailer in a commit of the pushed range:
 
 `<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
 to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable.
+reason answers nothing, and there is no variable. When two commits of the range
+answer for the same key, the newest is the one read: a later commit corrects a
+reason without rewriting history.
 
 ⚠ **Limits**, said rather than implied:
 
