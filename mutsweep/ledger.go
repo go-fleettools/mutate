@@ -97,6 +97,11 @@ package main
 //   - a function the push renames or moves is followed into the dropped commits by
 //     the moves the commits of the PUSH show (follow): one renamed only in a
 //     commit since dropped, and named back, is a removal under the dropped name.
+//     ⚠ The other way round is REFUSED too (the fifth review of #57): a rename
+//     made by amending or rebasing the very commit that added a swept guard
+//     leaves a push that never held the first name, so no move is followed and
+//     the guard is a removal under that first name. It fails safe: sweep the
+//     guard again under its new name, or make the rename a commit of its own.
 //   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its

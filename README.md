@@ -821,7 +821,10 @@ branch reaches is upstream's: a rebase onto it that is undone removed nothing.
 A branch made
 by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in
-the same commit is not followed.
+the same commit is not followed. A rename made by amending or rebasing the
+commit that added a swept guard is refused as a removal, because the push never
+held the first name: sweep the guard again under its new name, or make the
+rename a commit of its own.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
