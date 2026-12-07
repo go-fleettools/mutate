@@ -26,6 +26,24 @@ func noPanic(t *testing.T, guard string, f func()) {
 	f()
 }
 
+// triage.go failureText: `first < 0`, and `len(lines) == 0` inside it. An output
+// with no "--- FAIL" header is reported by its last line, or as "no output";
+// without the first guard the header index is -1 and the slice is out of range.
+func TestFailureTextWithoutAHeaderNeverIndexesBeforeTheStart(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"a\nb\n", "b"},
+		{"panic: x\n\nMUTSWEEP-ALLOCS 1 2\n", "panic: x"},
+		{"MUTSWEEP-ALLOCS 1 2\n", "no output"},
+		{"", "no output"},
+	} {
+		noPanic(t, "failureText", func() {
+			if got := failureText(c.in); got != c.want {
+				t.Errorf("failureText(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
 // main.go run: `if code != 0 { return code }` after parse. A flag error must end
 // the run there; -tally came BEFORE the bad flag, so a run that went on would
 // print the count to stdout.

@@ -51,6 +51,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -236,12 +237,9 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 		if err != nil {
 			return nil, nil, fmt.Errorf("cannot list its tests: %v", err)
 		}
-		for _, l := range strings.Split(out, "\n") {
-			if l = strings.TrimSpace(l); l != "" && !strings.ContainsAny(l, " \t") && !strings.HasPrefix(l, allocMarker) {
-				tests = append(tests, l)
-			}
+		if tests, err = parseList(out); err != nil {
+			return nil, nil, err
 		}
-		sort.Strings(tests)
 		if len(tests) == 0 {
 			return nil, nil, fmt.Errorf("the package has no test under %s", t.tagsText())
 		}
@@ -264,9 +262,11 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 	var best cost
 	for i := 0; i < triageRuns; i++ {
-		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1")
+		// -test.paniconexit0, as go test passes it: a test that calls os.Exit(0)
+		// panics instead of ending the run early after printing a forged marker.
+		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1", "-test.paniconexit0")
 		if err != nil {
-			return cost{}, fmt.Errorf("%s failed alone: %s", run, trim(strings.TrimSpace(lastLine(out)), 80))
+			return cost{}, fmt.Errorf("%s failed alone: %s", run, failureText(out))
 		}
 		c, ok := readMarker(out)
 		if !ok {
@@ -282,11 +282,57 @@ func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 	return best, nil
 }
 
-// readMarker finds the injected TestMain's line in a run's output.
-func readMarker(out string) (cost, bool) {
+// failureText says why a test binary failed, from its output.
+//
+// ⛔ The injected TestMain prints the allocation marker AFTER the tests, so the
+// LAST line of a failing run is always the marker: reporting it said "failed
+// alone: MUTSWEEP-ALLOCS 2547 262472" for a test that failed for a real reason
+// (here, one that reads os.Args and rejects -test.run) two lines above. The
+// marker is ours, never the reason: name the first "--- FAIL" header and the
+// first line under it that is neither another header (a subtest prints its own
+// after its parent's) nor the closing "FAIL". A header with no reason under it
+// takes the line printed just before it (a test that prints, then fails). Else
+// the last line that is not the marker. The header and the reason each keep
+// their own share of the width, so a long test name cannot crowd the reason out.
+func failureText(out string) string {
+	var lines []string
 	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, allocMarker) {
+			lines = append(lines, l)
+		}
+	}
+	first := slices.IndexFunc(lines, isFailHeader)
+	if first < 0 {
+		if len(lines) == 0 {
+			return "no output"
+		}
+		return trim(lines[len(lines)-1], 80)
+	}
+	head := trim(lines[first], 40)
+	for _, l := range lines[first+1:] {
+		if !isFailHeader(l) && l != "FAIL" {
+			return head + " " + trim(l, 80)
+		}
+	}
+	if first > 0 {
+		return head + " " + trim(lines[first-1], 80)
+	}
+	return head
+}
+
+// isFailHeader is a "--- FAIL: Name (time)" line of a test run.
+func isFailHeader(l string) bool { return strings.HasPrefix(l, "--- FAIL") }
+
+// readMarker finds the injected TestMain's line in a run's output.
+//
+// ⛔ The LAST marker, never the first: the injected TestMain prints its line
+// after every test, so a test that prints "MUTSWEEP-ALLOCS 0 0" itself must not
+// be the one believed.
+func readMarker(out string) (cost, bool) {
+	lines := strings.Split(out, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
 		var c cost
-		if n, _ := fmt.Sscanf(l, allocMarker+" %d %d", &c.mallocs, &c.bytes); n == 2 {
+		if n, _ := fmt.Sscanf(lines[i], allocMarker+" %d %d", &c.mallocs, &c.bytes); n == 2 {
 			return c, true
 		}
 	}
@@ -299,9 +345,32 @@ func runIt(ctx context.Context, dir, name string, args ...string) (string, error
 	c.Dir = dir
 	c.Env = append(os.Environ(), active+"=1")
 	ownGroup(c)
-	out, err := runBounded(ctx, c)
+	out, err := runKeeping(ctx, c, listKeep)
 	return string(out), err
 }
+
+// parseList reads the output of -test.list: one name a line. A list that lost
+// its middle is refused, since the triage would then say nothing of the tests
+// left out.
+func parseList(out string) ([]string, error) {
+	if wasCut(out) {
+		return nil, fmt.Errorf("the test list was truncated, so the triage would leave tests out")
+	}
+	var tests []string
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.ContainsAny(l, " \t") && !strings.HasPrefix(l, allocMarker) {
+			tests = append(tests, l)
+		}
+	}
+	sort.Strings(tests)
+	return tests, nil
+}
+
+// listKeep is what the test list keeps at each end: a list is data, not a log,
+// and a name cut in two matches no test.
+//
+// A variable, so that a test can lower it and see a truncated list refused.
+var listKeep = 4 << 20
 
 // packageName is the package clause of a Go file.
 func packageName(path string, src []byte) (string, error) {

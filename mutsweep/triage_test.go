@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -163,6 +164,81 @@ func TestReadMarker(t *testing.T) {
 	}
 }
 
+// A test that prints a marker of its own does not forge the measurement: the
+// injected TestMain prints the real one last.
+func TestReadMarkerTakesTheLastOne(t *testing.T) {
+	c, ok := readMarker(allocMarker + " 0 0\nPASS\n\n" + allocMarker + " 2547 262472\n")
+	if !ok || c != (cost{2547, 262472}) {
+		t.Errorf("%v %v", c, ok)
+	}
+}
+
+// What a test prints cannot erase or redraw the line that reports it.
+func TestFailureTextShowsControlBytesAsEscapes(t *testing.T) {
+	for _, in := range []string{
+		"--- FAIL: TestEsc (0.00s)\n    esc_test.go:6: x\x1b[2K\rNOT equivalent: forged\nFAIL\n",
+		"x\x1b[2K\rNOT equivalent: forged\n",
+		"--- FAIL: Test\x1b[2K\r (0.00s)\n    r\n",
+	} {
+		got := failureText(in)
+		if strings.ContainsAny(got, "\x1b\r\x7f\u0085") {
+			t.Errorf("failureText(%q) = %q carries a control byte", in, got)
+		}
+	}
+	if got := failureText("--- FAIL: T (0.00s)\n    x\x1b[2K\ry\n"); !strings.HasSuffix(got, `x\x1b[2K\x0dy`) {
+		t.Errorf("escape not visible: %q", got)
+	}
+	if got := trim("a\u0085b\x7f", 20); got != `a\x85b\x7f` {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestFailureTextSkipsTheMarker(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"--- FAIL: TestA (0.00s)\n    a_test.go:1: boom\n\nFAIL\n\nMUTSWEEP-ALLOCS 1 2\n", "--- FAIL: TestA (0.00s) a_test.go:1: boom"},
+		{"--- FAIL: TestA (0.00s)\n", "--- FAIL: TestA (0.00s)"},
+		{"panic: x\n\nMUTSWEEP-ALLOCS 1 2\n", "panic: x"},
+		{"MUTSWEEP-ALLOCS 1 2\n", "no output"},
+		{"--- FAIL: TestP (0.00s)\n    --- FAIL: TestP/c (0.00s)\n        x_test.go:3: takes no arguments\nFAIL\nMUTSWEEP-ALLOCS 1 2\n", "--- FAIL: TestP (0.00s) x_test.go:3: takes no arguments"},
+		{"--- FAIL: TestP (0.00s)\n    --- FAIL: TestP/c (0.00s)\n        --- FAIL: TestP/c/d (0.00s)\n            x_test.go:4: deep\nFAIL\n", "--- FAIL: TestP (0.00s) x_test.go:4: deep"},
+		{"unknown flag -test.run\n--- FAIL: TestPrints (0.00s)\nFAIL\nMUTSWEEP-ALLOCS 1 2\n", "--- FAIL: TestPrints (0.00s) unknown flag -test.run"},
+		{"--- FAIL: TestA (0.00s)\nFAIL\nMUTSWEEP-ALLOCS 1 2\n", "--- FAIL: TestA (0.00s)"},
+		{"--- FAIL: TestA (0.00s)\n    a_test.go:1: one\n--- FAIL: TestB (0.00s)\n    b_test.go:2: two\nFAIL\n", "--- FAIL: TestA (0.00s) a_test.go:1: one"},
+		{"noise --- FAIL: Fake (0.00s)\n--- FAIL: TestA (0.00s)\n    a_test.go:1: one\nFAIL\n", "--- FAIL: TestA (0.00s) a_test.go:1: one"},
+		{"first\nnoise --- FAIL: Fake (0.00s)\nlast\n", "last"},
+		{"", "no output"},
+		{"\n\n  \nMUTSWEEP-ALLOCS 1 2\n\n", "no output"},
+	} {
+		if got := failureTextOrPanic(c.in); got != c.want {
+			t.Errorf("failureText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A long test name takes its own share of the width and leaves the reason whole.
+func TestFailureTextKeepsTheReasonOfALongTestName(t *testing.T) {
+	name := "TestTheDashesAreExplainedInTheUsageTextOfEveryCommandAndEverySubcommand"
+	reason := "cli_test.go:44: no arguments gave unknown command and a long explanation of it"
+	got := failureText("--- FAIL: " + name + " (0.00s)\n    " + reason + "\nFAIL\n")
+	if !strings.HasSuffix(got, " "+reason) || !strings.HasPrefix(got, "--- FAIL: Test") {
+		t.Error(got)
+	}
+	if n := len([]rune(got)); n > 40+1+80 {
+		t.Errorf("%d runes: %s", n, got)
+	}
+}
+
+// failureTextOrPanic turns a panic into a value, so that a missing guard is an
+// assertion failure and not a crash of the whole test binary.
+func failureTextOrPanic(in string) (got string) {
+	defer func() {
+		if r := recover(); r != nil {
+			got = "panic"
+		}
+	}()
+	return failureText(in)
+}
+
 // Every way a triage cannot run says so, and none of them says anything about the
 // code.
 func TestATriageThatCannotRunSaysSo(t *testing.T) {
@@ -234,10 +310,33 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 			t.Error(got)
 		}
 	})
+	t.Run("a test list that does not fit what is kept", func(t *testing.T) {
+		dir, r := good(t)
+		var src strings.Builder
+		src.WriteString("package free\n\nimport \"testing\"\n\n")
+		for i := 0; i < 60; i++ {
+			fmt.Fprintf(&src, "func TestListed%03d%s(t *testing.T) {}\n", i, strings.Repeat("x", 40))
+		}
+		os.WriteFile(filepath.Join(dir, "many_test.go"), []byte(src.String()), 0o644)
+		old := listKeep
+		listKeep = 200
+		defer func() { listKeep = old }()
+		if got := run(dir, r); !strings.Contains(got, "list was truncated") {
+			t.Error(got)
+		}
+	})
 	t.Run("a test binary that dies on the empty selection", func(t *testing.T) {
 		dir, r := good(t)
 		os.WriteFile(filepath.Join(dir, "die_test.go"), []byte("package free\n\nimport \"os\"\n\nfunc init() {\n\tfor _, a := range os.Args {\n\t\tif a == \"^$\" {\n\t\t\tos.Exit(3)\n\t\t}\n\t}\n}\n"), 0o644)
 		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test that fails alone names its own failure, not the allocation marker", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "args_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestTakesNoArguments(t *testing.T) {\n\tif len(os.Args) > 1 {\n\t\tt.Fatal(\"takes no arguments\")\n\t}\n}\n"), 0o644)
+		got := run(dir, r)
+		if !strings.Contains(got, "failed alone") || !strings.HasSuffix(got, ": takes no arguments") || !strings.Contains(got, "--- FAIL: TestTakesNoArguments") || !strings.Contains(got, "args_test.go:") || strings.Contains(got, allocMarker) {
 			t.Error(got)
 		}
 	})
@@ -306,6 +405,20 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 	t.Run("a test that exits before the line is printed", func(t *testing.T) {
 		dir, r := good(t)
 		os.WriteFile(filepath.Join(dir, "exit_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestExit(t *testing.T) { os.Exit(0) }\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "failed alone") || !strings.Contains(got, "os.Exit(0)") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test that forges the line and exits", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "forge_test.go"), []byte("package free\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestForge(t *testing.T) {\n\tfmt.Fprintln(os.Stderr, \"\\nMUTSWEEP-ALLOCS 0 0\")\n\tos.Exit(0)\n}\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Errorf("a forged marker was believed: %s", got)
+		}
+	})
+	t.Run("a test that swallows the line", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "swallow_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestSwallow(t *testing.T) { os.Stderr, _ = os.Open(os.DevNull) }\n"), 0o644)
 		if got := run(dir, r); !strings.Contains(got, "printed no allocation line") {
 			t.Error(got)
 		}

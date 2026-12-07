@@ -260,6 +260,33 @@ func TestACommandThatCannotStartSaysSo(t *testing.T) {
 	}
 }
 
+// A command that prints without end keeps the head and the tail of its output,
+// not all of it: the first failure and the marker printed last both survive.
+func TestARunKeepsTheEndsOfAnEndlessOutput(t *testing.T) {
+	var w cappedBuffer
+	chunk := strings.Repeat("x", 1000) + "\n"
+	w.Write([]byte("FIRST\n"))
+	for i := 0; i < 5000; i++ {
+		w.Write([]byte(chunk))
+	}
+	w.Write([]byte("LAST\n"))
+	got := string(w.Bytes())
+	if !strings.HasPrefix(got, "FIRST\n") || !strings.HasSuffix(got, "LAST\n") {
+		t.Errorf("ends lost: %q ... %q", got[:10], got[len(got)-10:])
+	}
+	if max := 2*outputKeep + 100; len(got) > max {
+		t.Errorf("kept %d bytes, want at most %d", len(got), max)
+	}
+	if !strings.Contains(got, "bytes left out]") {
+		t.Error("the omission is not said")
+	}
+	var small cappedBuffer
+	small.Write([]byte("a\nb\n"))
+	if got := string(small.Bytes()); got != "a\nb\n" {
+		t.Errorf("a small output changed: %q", got)
+	}
+}
+
 // record.go:123. A record that is not JSON is reported as unreadable, naming
 // its key; it must not fall through to the key comparison below, which would
 // say something else (that it holds a sweep of nothing).
@@ -802,7 +829,8 @@ func TestTrimBoundsAFieldToRunes(t *testing.T) {
 		{"⛔⛔⛔⛔", 3, "⛔⛔…"},
 		{"", 5, ""},
 		// A byte that is not UTF-8 is one rune of width 1, as ranging says.
-		{"a\xffbcd", 3, "a\xff…"},
+		// Shown as an escape, cut after the whole byte, never inside the escape.
+		{"a\xffbcd", 3, "…"},
 	} {
 		if got := trim(tt.s, tt.n); got != tt.want {
 			t.Errorf("trim(%q, %d) = %q, want %q", tt.s, tt.n, got, tt.want)
