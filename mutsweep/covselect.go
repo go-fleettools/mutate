@@ -181,6 +181,87 @@ func (g testCmd) argv(withJSON bool, extra ...string) []string {
 	return append(out, g.pkgs...)
 }
 
+// goflagsRun reads the -run of `go env GOFLAGS`, the last one winning as in the
+// go command. nil with no reason: GOFLAGS selects nothing. A reason when it
+// cannot be read faithfully: a quoted word (this splits on white space), a
+// pattern that does not compile, or one with a subtest element, which would run
+// fewer subtests than the selected run does.
+func goflagsRun(env string) (*regexp.Regexp, string) {
+	if strings.ContainsAny(env, "\"'") {
+		return nil, "the value is quoted, which is not read"
+	}
+	pat, found := "", false
+	words := strings.Fields(env)
+	for i, w := range words {
+		name, val, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
+		if !strings.HasPrefix(w, "-") || name != "run" {
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(words) {
+				return nil, "-run has no value"
+			}
+			val = words[i+1]
+		}
+		pat, found = val, true
+	}
+	if !found {
+		return nil, ""
+	}
+	if hasSubtestElement(pat) {
+		return nil, "-run " + pat + " selects subtests"
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, "-run " + pat + " is not a regular expression: " + err.Error()
+	}
+	return re, ""
+}
+
+// hasSubtestElement says whether a -run pattern has a `/` outside brackets,
+// parentheses and escapes, as the testing package splits it.
+func hasSubtestElement(pat string) bool {
+	depth, inClass := 0, false
+	for i := 0; i < len(pat); i++ {
+		switch c := pat[i]; {
+		case c == '\\':
+			i++
+		case inClass:
+			inClass = c != ']'
+		case c == '[':
+			inClass = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		case c == '/' && depth == 0:
+			return true
+		}
+	}
+	return false
+}
+
+// listFlags are the flags of the command that decide which modules the go tool
+// resolves (-mod, -tags), so that `go list -m` sees what the tests see.
+func (g testCmd) listFlags() []string {
+	out := []string{}
+	for i := 0; i < len(g.flags); i++ {
+		name, _, hasValue := strings.Cut(strings.TrimLeft(g.flags[i], "-"), "=")
+		if name != "mod" && name != "tags" {
+			if !hasValue && valueFlags[name] {
+				i++ // its value is the next word
+			}
+			continue
+		}
+		out = append(out, g.flags[i])
+		if !hasValue && i+1 < len(g.flags) {
+			i++
+			out = append(out, g.flags[i])
+		}
+	}
+	return out
+}
+
 // selected is the command a mutant runs when only tests are to run.
 func (g testCmd) selected(tests []string) []string {
 	quoted := make([]string, len(tests))
@@ -527,7 +608,20 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 		return out, err
 	}
 
-	out, err := run([]string{tc.bin, "list", "-m", "-json"})
+	// The go command also reads test flags from GOFLAGS, and the -run that every
+	// per-test and selected run gives on its command line wins over a -run there:
+	// the full command would run the tests GOFLAGS names and the selection others.
+	// So the tests the selection may name are the ones that -run names.
+	flags, err := run([]string{tc.bin, "env", "GOFLAGS"})
+	if err != nil {
+		return nil, fmt.Sprintf("`go env GOFLAGS` failed: %v: %s", err, lastOf(flags))
+	}
+	only, why := goflagsRun(string(flags))
+	if why != "" {
+		return nil, "GOFLAGS: " + why
+	}
+
+	out, err := run(append([]string{tc.bin, "list"}, append(tc.listFlags(), "-m", "-json")...))
 	if err != nil {
 		return nil, fmt.Sprintf("`go list -m` failed: %v: %s", err, lastOf(out))
 	}
@@ -549,6 +643,15 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 		return nil, fmt.Sprintf("listing the tests failed: %v: %s", err, lastOf(out))
 	}
 	tests := listedTests(out)
+	if only != nil {
+		kept := tests[:0:0]
+		for _, t := range tests {
+			if only.MatchString(t) {
+				kept = append(kept, t)
+			}
+		}
+		tests = kept
+	}
 	if len(tests) == 0 {
 		return nil, "the command lists no test"
 	}
@@ -671,7 +774,7 @@ func mutant(cfg config, sel *selection, g guard, cmd []string) result {
 		r.note = joinNote(note, r.note)
 		return r
 	}
-	r := one(cfg, g, sel.tc.argv(true, "-failfast"))
+	r := one(cfg, g, cmd)
 	r.note = joinNote("outside the coverage profile: full command", r.note)
 	return r
 }

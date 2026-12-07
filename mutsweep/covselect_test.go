@@ -293,7 +293,9 @@ func TestProfileNamesSeams(t *testing.T) {
 // per-test run from the fields, and records what it was asked.
 type tool struct {
 	mod, list      string
+	goflags        string // what `go env GOFLAGS` prints
 	modErr, lstErr error
+	envErr         error
 	testErr        map[string]error
 	profile        map[string]string // by test name
 	asked          [][]string
@@ -307,6 +309,8 @@ func (f *tool) install(t *testing.T) {
 	runTool = func(_ context.Context, _ string, argv []string) ([]byte, error) {
 		f.asked = append(f.asked, argv)
 		switch {
+		case argv[1] == "env":
+			return []byte(f.goflags), f.envErr
 		case argv[1] == "list":
 			return []byte(f.mod), f.modErr
 		case containsArg(argv, "-list"):
@@ -425,6 +429,9 @@ func TestCollectCoverageFallsBack(t *testing.T) {
 		why  string
 	}{
 		{"not go test", func(*tool) {}, []string{"make", "test"}, "not `go test`"},
+		{"go env fails", func(f *tool) { f.envErr = errors.New("exit 1") }, cmd, "`go env GOFLAGS` failed"},
+		{"GOFLAGS selects subtests", func(f *tool) { f.goflags = "-mod=mod -run=^TestA$/x" }, cmd, "GOFLAGS: -run ^TestA$/x selects subtests"},
+		{"GOFLAGS selects no test", func(f *tool) { f.goflags = "-run=^TestZ$" }, cmd, "lists no test"},
 		{"go list fails", func(f *tool) { f.modErr = errors.New("exit 1") }, cmd, "`go list -m` failed"},
 		{"go list prints garbage", func(f *tool) { f.mod = "{nonsense" }, cmd, "not JSON"},
 		{"listing fails", func(f *tool) { f.lstErr = errors.New("exit 2") }, cmd, "listing the tests failed"},
