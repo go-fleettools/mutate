@@ -236,9 +236,14 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 // lastOf is the end of a command's output, which is where a Go test suite says
 // what failed.
 func lastOf(b []byte) string {
+	return perLine(lastRaw(b))
+}
+
+// lastRaw is lastOf before its lines are made visible.
+func lastRaw(b []byte) string {
 	const keep = 600
 	if len(b) <= keep {
-		return perLine(strings.TrimSpace(string(b)))
+		return strings.TrimSpace(string(b))
 	}
 	b = b[len(b)-keep:]
 	// ⛔ A slice taken from the END can begin in the middle of a rune, and that
@@ -250,7 +255,7 @@ func lastOf(b []byte) string {
 	for len(b) > 0 && !utf8.RuneStart(b[0]) {
 		b = b[1:]
 	}
-	return "…" + perLine(strings.TrimSpace(string(b)))
+	return "…" + strings.TrimSpace(string(b))
 }
 
 // perLine makes a multi-line text visible while keeping its line breaks, which
@@ -593,11 +598,17 @@ func visible(s string) string {
 // it quotes back. One half rune makes the report invalid UTF-8, and grep then
 // treats the whole file as binary and matches in silence. See lastOf.
 func trim(s string, n int) string {
+	return visible(trimRaw(s, n))
+}
+
+// trimRaw is trim before the result is made visible: the cut falls between
+// characters, never inside an escape.
+func trimRaw(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
 	if utf8.RuneCountInString(s) <= n {
-		return visible(s)
+		return s
 	}
 	// Past the first n-1 runes. A byte that is not valid UTF-8 counts as one
 	// rune of width 1, which is what ranging over the string does too.
@@ -606,7 +617,7 @@ func trim(s string, n int) string {
 		_, width := utf8.DecodeRuneInString(s[cut:])
 		cut += width
 	}
-	return visible(s[:cut]) + "…"
+	return s[:cut] + "…"
 }
 
 // outputKeep is how much of a run's output is kept at each end.
