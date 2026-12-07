@@ -118,6 +118,40 @@ func TestGoReadOnlyOfNothingIsFalse(t *testing.T) {
 	}
 }
 
+// goReadOnly asked directly, both sides of each of its refusals. Through a
+// command line they cannot be told apart since the closed set: a go command
+// goInert refuses is judged before goQuiet's answer counts (the sweep of #58
+// left hookinert.go:262, :270 and :276 alive, with and without the shell oracle).
+func TestGoReadOnlyBothSidesOfEachRefusal(t *testing.T) {
+	for line, want := range map[string]bool{
+		"go version":            true,
+		"gotest version":        false, // not the go command itself
+		"gotip doc fmt":         false,
+		"go version $x":         false, // a word that is not literal
+		"go doc fmt":            true,
+		"go help":               false, // no read-only subcommand
+		"go build ./...":        false,
+		"go env -json":          true,
+		"go env -w X=1":         false, // a banned flag of its subcommand
+		"go env --u X":          false,
+		"go env w":              true, // the same letter, not a flag
+		"go list ./...":         true,
+		"go list -export ./...": false,
+		"go list export":        true,
+		"go -C d list -m all":   true,
+		"go list -test=true .":  false,
+	} {
+		f, err := syntax.NewParser().Parse(strings.NewReader(line+"\n"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := f.Stmts[0].Cmd.(*syntax.CallExpr).Args
+		if got := goReadOnly(lit(args[0]), args[1:]); got != want {
+			t.Errorf("goReadOnly(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
 func TestGoEnvNames(t *testing.T) {
 	for in, want := range map[string]bool{
 		"GOFLAGS": true, "GOENV": true, "CGO_ENABLED": true, "CC": true, "CXX": true,
