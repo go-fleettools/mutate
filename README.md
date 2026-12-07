@@ -112,6 +112,21 @@ and says so on stderr. The report
 also prints the sweep's wall time, and the record keeps it with each mutant's
 time (`sweep_ms`, `mutants`), which older readers ignore.
 
+A `-run` that arrives by `GOFLAGS` is read like the one on the command line: the
+collection keeps only the tests it selects, since the `-run` the selection gives
+wins over the environment's; a quoted value, an invalid pattern, a subtest
+element or a failing `go env GOFLAGS` falls back. A `-skip` from `GOFLAGS`
+stays applied. `go list -m` takes the command's `-mod` and `-tags`.
+
+*Limits of `-cover-select`, stated.* A `skip` event from any test, a subtest's
+included, makes the collection unavailable, so a repository with one
+`t.Skip("linux only")` never gets a selection (it fails closed, to the full
+command). On SIGINT the mutated file is restored and `mutsweep` exits 130 without
+killing the child's process group, so a running `go test` can outlive it until it
+ends. A sweep that falls back runs every mutant with the full command but files
+no record, though it was as strong as a plain one. A checkout reached through a
+symlink can read a file as outside the profile, which runs the full command.
+
 **A target that matches no refusal is an error naming the target.** An `-only`
 list is written from a report and goes stale two ways — the file is edited after
 the report, or the line is mistyped — and both otherwise end as a sweep of
