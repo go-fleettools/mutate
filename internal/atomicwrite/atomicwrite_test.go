@@ -455,8 +455,10 @@ func TestWriteNewReportsAFailedStage(t *testing.T) {
 	createTemp = func(dir, pattern string) (tempFile, error) {
 		return unusable{err: errors.New("boom")}, errors.New("boom")
 	}
-	if err := WriteNew(filepath.Join(t.TempDir(), "x"), []byte("a"), 0o644); err == nil {
-		t.Fatal("WriteNew hid a failed stage")
+	// The stage's own error is the one returned: without the early return the
+	// link of an empty name would be tried and its error reported instead.
+	if err := WriteNew(filepath.Join(t.TempDir(), "x"), []byte("a"), 0o644); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("WriteNew did not report the failed stage: %v", err)
 	}
 }
 
