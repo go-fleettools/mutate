@@ -156,7 +156,7 @@ func (t *triager) triage(r result) string {
 	// relative key (-dir cobra -run-in .) names a file that does not exist there,
 	// the overlay is silently ignored, no TestMain is injected, and the run prints
 	// "no tests to run" and no allocation line.
-	abs, err := absPath(filepath.Join(runIn, r.pathFrom(runIn)))
+	abs, err := absPath(underRunIn(runIn, r.pathFrom(runIn)))
 	if err != nil {
 		return notRun(err.Error())
 	}

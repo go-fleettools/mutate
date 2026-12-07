@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -317,7 +316,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 	// putting it back by matching that empty string inserts the guard at the
 	// start of the file. Windows showed it, because there mutate was not asked
 	// politely enough to restore the file itself and this ran for real.
-	path := filepath.Join(runIn, g.pathFrom(runIn))
+	path := underRunIn(runIn, g.pathFrom(runIn))
 	before, readErr := os.ReadFile(path)
 	if readErr != nil {
 		// Nothing to put back would be nothing to compare with: do not mutate a
