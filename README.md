@@ -825,9 +825,16 @@ the same commit is not followed. A rename made by amending or rebasing the
 commit that added a swept guard is refused as a removal, because the push never
 held the first name: sweep the guard again under its new name, or make the
 rename a commit of its own. No move is followed from or onto a function the
-base holds: a base function the push gave a swept guard and then renamed is
-refused as a removal under its first name, and so is a branch function moved
-onto a name the base holds. The working tree is read through a symbolic link:
+base holds: a base function the push gave a swept guard and then renamed or
+moved to another file is refused as a removal under its first name, and so is
+a branch function moved onto a name the base holds. A deleted guard is answered
+only by a copy the head gained over the base too: a guard the base already
+holds answers for no other function, under its own name or a new one, so a push
+that deletes a base guard and writes the same guard elsewhere is answered by a
+`Refusal-Removed` trailer. A function that leaves is held by any new function
+arriving in the same commit with the same guards: a rename that drops a swept
+guard, in the commit that adds an unrelated function holding a copy of it,
+reads as a move and is not refused. The working tree is read through a symbolic link:
 when the push's last commit does not exist yet, a file that is a link is judged
 on the text behind it, though the commit records the link; the next push reads
 what git recorded.

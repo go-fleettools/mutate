@@ -106,6 +106,17 @@ package main
 //     function the push gave a swept guard and then renamed or moved is a removal
 //     under its first name, and so is a branch function moved onto a name the
 //     base holds. It fails safe; the other reading let a removal through.
+//   - a copy answers (4) only when the head gained it over the BASE too (the
+//     sixth review, of #65): a copy the base holds in that function answers for
+//     no other function, and a copy of a content the base lost in ANOTHER function
+//     is read as that one moved, renamed or not. So a push that deletes a base
+//     guard, in a function it renames or deletes, and writes the same guard new
+//     elsewhere has that new copy answer nothing: a Refusal-Removed trailer does.
+//   - a function that leaves is held by ANY new function that arrives in the same
+//     commit with the same guards, built wherever it was (follow): a rename that
+//     drops a swept guard, made in the commit that adds an unrelated function
+//     holding a copy of it, reads as a move to that function, and is NOT refused.
+//     A rename plus a new function cannot be told from a move plus a new function.
 //   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
@@ -1192,6 +1203,19 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// for the copies the BASE holds in that very function, which answer for an edit
 	// of them this push took back: the function refuses there as it did before the
 	// push, and the base's own guards are no business of this ledger.
+	//
+	// ⛔ Gained over the BASE as well as over the tree that held the most (the sixth
+	// review, of #65), in any other function: a copy the base holds there answers
+	// nothing, taken out and put back or not, and neither does a copy that stands
+	// for one the base lost in ANOTHER function (displaced). A base function the
+	// push renames is not followed, so its guards arrive under a name nothing held:
+	// they are the base's, already swept, and were read as gained.
+	displaced := map[string]int{}
+	for fn, ids := range was {
+		for id, at := range ids {
+			displaced[id] += max(0, len(at)-len(head[fn][id]))
+		}
+	}
 	type slots struct{ first, n, back int }
 	answer, rights := map[string]slots{}, 0
 	edges := make([][]int, len(gone))
@@ -1201,6 +1225,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
 				cond, body, _ := strings.Cut(id, "\x00")
 				gained := len(head[fn][id]) - len(g.most[fn][id])
+				if fn != g.fn || cond != g.cond {
+					gained = min(gained, len(head[fn][id])-len(was[fn][id])-displaced[id])
+				}
 				if gained <= 0 || (cond != g.cond && body != g.body) {
 					continue
 				}
