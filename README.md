@@ -824,7 +824,10 @@ custom build tag holds no copy; a function that moves and has a guard edited in
 the same commit is not followed. A rename made by amending or rebasing the
 commit that added a swept guard is refused as a removal, because the push never
 held the first name: sweep the guard again under its new name, or make the
-rename a commit of its own.
+rename a commit of its own. No move is followed from or onto a function the
+base holds: a base function the push gave a swept guard and then renamed is
+refused as a removal under its first name, and so is a branch function moved
+onto a name the base holds.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test

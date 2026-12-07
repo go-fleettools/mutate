@@ -102,6 +102,10 @@ package main
 //     leaves a push that never held the first name, so no move is followed and
 //     the guard is a removal under that first name. It fails safe: sweep the
 //     guard again under its new name, or make the rename a commit of its own.
+//   - no move is followed from or onto a function the BASE holds (follow): a base
+//     function the push gave a swept guard and then renamed or moved is a removal
+//     under its first name, and so is a branch function moved onto a name the
+//     base holds. It fails safe; the other reading let a removal through.
 //   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
@@ -820,8 +824,16 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
+//
+// ⛔ Never from, and never onto, a name the BASE holds (the fifth review of #57).
+// Every state is filed under the first name, the base's too: a new function read
+// as a base function moved was filed with the base's copies, and the guard the
+// branch wrote, swept and deleted there read as the base's own, while the base
+// check was answered by another function. A base function that leaves is the base
+// check's business (removed.go); what the branch held under a name is counted
+// under that name, apart from the base.
 func follow(chrono []state) (moves [][2]string) {
-	head := chrono[len(chrono)-1]
+	base, head := chrono[0], chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
 		for i := len(chrono) - 2; i >= 1 && !moved; i-- {
@@ -832,8 +844,14 @@ func follow(chrono []state) (moves [][2]string) {
 				if len(was[old]) == 0 || stays || back {
 					continue
 				}
+				if _, bases := base[old]; bases {
+					continue
+				}
 				for _, name := range slices.Sorted(maps.Keys(next)) {
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
+						continue
+					}
+					if _, bases := base[name]; bases {
 						continue
 					}
 					for _, st := range chrono {
