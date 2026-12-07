@@ -122,7 +122,13 @@ func classify(out []byte, asJSON bool) (verdict, how) {
 	} else {
 		lines, passed = readText(out)
 	}
-	return decide(lines, passed), method
+	v := decide(lines, passed)
+	// ⛔ Output that lost its middle may have lost the panic with it: ambiguity
+	// resolves to PANIC, never to caught.
+	if v == caught && wasCut(out) {
+		v = caughtByPanic
+	}
+	return v, method
 }
 
 // decide is the rule itself, kept apart from both readers. `passed` holds the

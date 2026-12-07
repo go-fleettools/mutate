@@ -99,6 +99,12 @@ func main() {
 		f.Close()
 	}
 	switch os.Getenv("STANDIN_MODE") {
+	case "big-assertion":
+		// A suite that fails an assertion and prints 300 KiB around it: more than
+		// the baseline keeps (64 KiB at each end), far less than a mutant's run does.
+		filler := strings.Repeat("log line of the suite under test, printed in a loop\n", 3000)
+		fmt.Print("=== RUN   TestA\n" + filler + "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\n" + filler + "FAIL\texample\t0.100s\n")
+		os.Exit(0)
 	case "compile-enospc":
 		fmt.Fprintln(os.Stderr, "mutate: g DID NOT COMPILE — rewrite the mutation, this proves nothing")
 		fmt.Fprintln(os.Stderr, "    # x")

@@ -232,11 +232,19 @@ func (c *Capped) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// DroppedOpen and DroppedClose surround the number of bytes Bytes drops: the
+// marker is "\n" + DroppedOpen + N + DroppedClose + " ", and a reader of a capped
+// output (mutsweep) matches on these, so the two cannot drift apart.
+const (
+	DroppedOpen  = "[... "
+	DroppedClose = " bytes of output dropped ...]"
+)
+
 // Bytes returns the head, a marker naming how many bytes were dropped, and the tail.
 func (c *Capped) Bytes() []byte {
 	out := append([]byte(nil), c.head...)
 	if c.skipped > 0 {
-		out = append(out, "\n[... "+strconv.Itoa(c.skipped)+" bytes of output dropped ...] "...)
+		out = append(out, "\n"+DroppedOpen+strconv.Itoa(c.skipped)+DroppedClose+" "...)
 		// ⛔ No newline after the marker: the tail starts mid-line, a fragment of
 		// a line cut in the middle, and at column 0 it could read as `panic: ` or
 		// `--- FAIL: `.
