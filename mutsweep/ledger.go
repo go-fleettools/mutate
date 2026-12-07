@@ -101,6 +101,16 @@ package main
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
 //     swept guards count, and are answered by a Refusal-Removed trailer.
+//   - the reflog of EVERY local branch standing on a commit of the push is read
+//     WHOLE, not only since it joined this work: a stacked branch, or a scratch
+//     branch reset onto a commit of the push, brings its own old commits in as
+//     dropped commits of this push. Meant that way, since the opposite reading
+//     lets a removal through (the third review of #57), and it costs two things:
+//     a swept guard that only that other branch dropped is refused here, and
+//     answered by a Refusal-Removed trailer; and such a branch whose reflog holds
+//     over maxReflog entries makes the push UNREAD, which no trailer lifts, until
+//     that branch is moved off the push or its reflog expires. Not bounded here,
+//     and not measured (the fourth review of #57 inferred it): a follow-up.
 //   - a branch whose dropped commits, times the files they changed, take over
 //     maxLook lookups is UNREAD until its reflog expires: two thousand dropped
 //     commits of a hundred files. A file whose name holds a line break cannot be
