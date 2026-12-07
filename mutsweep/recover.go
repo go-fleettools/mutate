@@ -383,6 +383,7 @@ type valRef struct {
 // pkgDir is one directory: listed and read once, parsed when a rule needs it.
 type pkgDir struct {
 	dir    string
+	err    error // why load refused the directory, if it did
 	raw    []rawFile
 	parsed bool
 	files  []*srcFile
@@ -439,7 +440,7 @@ func unconditional(name string, f *ast.File) bool {
 	return len(parts) == 1 || !goosArch[parts[len(parts)-1]]
 }
 
-// load lists and reads the .go files of a directory, once. A name that is not a
+// load lists and reads the .go files of a directory, once, refused or not. A name that is not a
 // regular file, a file over the size bound, a directory over the count bound, a
 // total over the scan's bounds, or a file that does not parse (test or not, and
 // whichever package of the module it is in) is an error: the scan is not clean
@@ -447,18 +448,26 @@ func unconditional(name string, f *ast.File) bool {
 func (s *recScan) load(dir string) (*pkgDir, error) {
 	key := absDir(dir)
 	if pd := s.dirs[key]; pd != nil {
-		return pd, nil
+		return pd, pd.err
 	}
-	// The directory is returned with the error, holding what was read before
-	// it: a caller that lost the error check would otherwise fail on a nil
-	// directory, and a panic is a red no test asserts. It is not kept in s.dirs.
+	// The directory is kept and returned with its error, holding what was read
+	// before it: a caller that lost the error check would otherwise fail on a
+	// nil directory, here or where an import of it is looked up, and a panic is
+	// a red no test asserts.
 	pd := &pkgDir{dir: dir}
+	s.dirs[key] = pd
+	pd.err = s.fill(pd, dir)
+	return pd, pd.err
+}
+
+// fill reads the files of a directory into pd, up to the first one refused.
+func (s *recScan) fill(pd *pkgDir, dir string) error {
 	entries, err := s.src.list(dir)
 	if err != nil {
-		return pd, err
+		return err
 	}
 	if len(entries) > maxGoFiles {
-		return pd, fmt.Errorf("%s: %d .go files, more than the %d the recover() scan reads", dir, len(entries), maxGoFiles)
+		return fmt.Errorf("%s: %d .go files, more than the %d the recover() scan reads", dir, len(entries), maxGoFiles)
 	}
 	for _, e := range entries {
 		if e.dir {
@@ -466,23 +475,23 @@ func (s *recScan) load(dir string) (*pkgDir, error) {
 		}
 		p := filepath.Join(dir, e.name)
 		if !e.regular {
-			return pd, fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
+			return fmt.Errorf("%s is not a regular file: the recover() scan will not open it", p)
 		}
 		if e.size > maxGoFileSize {
-			return pd, fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, e.size, maxGoFileSize)
+			return fmt.Errorf("%s: %d bytes, more than the %d the recover() scan reads", p, e.size, maxGoFileSize)
 		}
 		body, err := s.src.read(p)
 		if err != nil {
-			return pd, err
+			return err
 		}
 		s.files++
 		s.bytes += int64(len(body))
 		if s.files > maxScanFiles || s.bytes > maxScanBytes {
-			return pd, tooMuch(p)
+			return tooMuch(p)
 		}
 		f, err := parser.ParseFile(s.fset, p, body, parser.ParseComments)
 		if err != nil {
-			return pd, fmt.Errorf("%w: the recover() scan cannot read this file, so it does not answer", err)
+			return fmt.Errorf("%w: the recover() scan cannot read this file, so it does not answer", err)
 		}
 		rf := rawFile{path: p, isTest: strings.HasSuffix(e.name, "_test.go"), f: f, uncond: unconditional(e.name, f)}
 		for _, im := range f.Imports {
@@ -494,8 +503,7 @@ func (s *recScan) load(dir string) (*pkgDir, error) {
 		}
 		pd.raw = append(pd.raw, rf)
 	}
-	s.dirs[key] = pd
-	return pd, nil
+	return nil
 }
 
 // parse indexes the files of a directory: its functions, package-level values
