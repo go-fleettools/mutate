@@ -828,10 +828,14 @@ rename a commit of its own. No move is followed from or onto a function the
 base holds: a base function the push gave a swept guard and then renamed or
 moved to another file is refused as a removal under its first name, and so is
 a branch function moved onto a name the base holds. A deleted guard is answered
-only by a copy the head gained over the base too: a guard the base already
-holds answers for no other function, under its own name or a new one, so a push
-that deletes a base guard and writes the same guard elsewhere is answered by a
-`Refusal-Removed` trailer. A function that leaves is held by any new function
+only by a copy the head gained over the base too, the same guard being the same
+condition or the same body: a guard the base already holds answers for no other
+function, under its own name or a new one, edited or not. Each guard the base
+lost is read as moved to one swept copy of that kind the head gained elsewhere,
+and the other new copies answer. So when a push takes a swept guard of the
+branch out, deletes or edits a base guard and writes a guard of that kind new,
+one new copy answers nothing, and a `Refusal-Removed` trailer answers the
+removal; a push that only moves a base guard removes nothing here. A function that leaves is held by any new function
 arriving in the same commit with the same guards: a rename that drops a swept
 guard, in the commit that adds an unrelated function holding a copy of it,
 reads as a move and is not refused. The working tree is read through a symbolic link:

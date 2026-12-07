@@ -107,11 +107,15 @@ package main
 //     under its first name, and so is a branch function moved onto a name the
 //     base holds. It fails safe; the other reading let a removal through.
 //   - a copy answers (4) only when the head gained it over the BASE too (the
-//     sixth review, of #65): a copy the base holds in that function answers for
-//     no other function, and a copy of a content the base lost in ANOTHER function
-//     is read as that one moved, renamed or not. So a push that deletes a base
-//     guard, in a function it renames or deletes, and writes the same guard new
-//     elsewhere has that new copy answer nothing: a Refusal-Removed trailer does.
+//     sixth and seventh reviews, of #65). "The same guard" is here what it is for
+//     answering: the same condition OR the same body. A guard of the base edited
+//     where it stands is no gain of its function, and one the base lost in a
+//     function, which stays or not, is read as moved to the first swept copy of
+//     that kind the head gained elsewhere: one copy for each one lost, the others
+//     answer. So a push that deletes or edits a base guard and writes a guard of
+//     that kind new, swept, has ONE such new copy answer nothing: a
+//     Refusal-Removed trailer answers the removal it was meant for. The count is
+//     made for each removal on its own, over the copies that could answer it.
 //   - a function that leaves is held by ANY new function that arrives in the same
 //     commit with the same guards, built wherever it was (follow): a rename that
 //     drops a swept guard, made in the commit that adds an unrelated function
@@ -1037,6 +1041,43 @@ func alone(edges [][]int, rights int) []int {
 	return out
 }
 
+// gains counts, for the removal of the guard (cond, body) of the function in,
+// the copies that could answer it (its condition or its body) function by
+// function: how many each gained over the base, less those of the base it lost,
+// and how many the base lost that no gain of their own function makes up for. In
+// the function of the removal, a copy of the base that most, the tree that held
+// the guard, had already lost is not counted lost again: the guard was written
+// there in its place, and what the head holds for it answers as an edit of it.
+func gains(was, head, most state, in, cond, body string) (fresh map[string]int, owed int) {
+	fresh = map[string]int{}
+	could := func(id string) bool {
+		c, b, _ := strings.Cut(id, "\x00")
+		return c == cond || b == body
+	}
+	for fn, ids := range head {
+		for id, at := range ids {
+			if could(id) {
+				fresh[fn] += max(0, len(at)-len(was[fn][id]))
+			}
+		}
+	}
+	for fn, ids := range was {
+		for id, at := range ids {
+			held := len(at)
+			if fn == in {
+				held = min(held, len(most[fn][id]))
+			}
+			if could(id) {
+				fresh[fn] -= max(0, held-len(head[fn][id]))
+			}
+		}
+	}
+	for _, n := range fresh {
+		owed += max(0, -n)
+	}
+	return fresh, owed
+}
+
 // sweptRemovals is the invariant at the top of this file, applied to the push
 // from root: the swept contents its commits held and its head no longer answers.
 // An error is what could not be read; the caller refuses on it.
@@ -1205,33 +1246,34 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// push, and the base's own guards are no business of this ledger.
 	//
 	// ⛔ Gained over the BASE as well as over the tree that held the most (the sixth
-	// review, of #65), in any other function: a copy the base holds there answers
-	// nothing, taken out and put back or not, and neither does a copy that stands
-	// for one the base lost in ANOTHER function (displaced). A base function the
-	// push renames is not followed, so its guards arrive under a name nothing held:
-	// they are the base's, already swept, and were read as gained.
-	displaced := map[string]int{}
-	for fn, ids := range was {
-		for id, at := range ids {
-			displaced[id] += max(0, len(at)-len(head[fn][id]))
-		}
-	}
+	// and seventh reviews, of #65), anywhere but under the removal's own function
+	// and condition: a copy the base holds there answers nothing, taken out and put
+	// back or not, and a function answers by no more copies than it gained over the
+	// base among those that could answer (fresh): the base's guard edited where it
+	// stands is no gain. Nor is the base's guard renamed or moved: every such copy
+	// the base lost (owed) is taken first out of the copies a sweep holds, ONCE for
+	// the whole head, in the order of the functions. A base function the push
+	// renames is not followed, so its guards arrive under a name nothing held: they
+	// are the base's, already swept, and were read as gained.
 	type slots struct{ first, n, back int }
 	answer, rights := map[string]slots{}, 0
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
 	for i, g := range gone {
+		fresh, owed := gains(was, head, g.most, g.fn, g.cond, g.body)
+		asked := -owed
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
+			room, asks := max(0, fresh[fn]), 0
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
 				cond, body, _ := strings.Cut(id, "\x00")
+				own := fn == g.fn && cond == g.cond
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				if fn != g.fn || cond != g.cond {
-					gained = min(gained, len(head[fn][id])-len(was[fn][id])-displaced[id])
+				if !own {
+					gained = min(gained, len(head[fn][id])-len(was[fn][id]))
 				}
 				if gained <= 0 || (cond != g.cond && body != g.body) {
 					continue
 				}
-				edited[i] = edited[i] || cond == g.cond
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
 					s.first = rights
@@ -1244,15 +1286,29 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					rights += s.n + s.back
 					answer[fn+"\x00"+id] = s
 				}
-				n := s.n
-				if fn == g.fn && cond == g.cond {
-					n += s.back
+				if own {
+					edited[i] = true
+					for k := range min(gained, s.n+s.back) {
+						edges[i] = append(edges[i], s.first+k)
+					}
+					continue
 				}
-				for k := range min(gained, n) {
+				if cond == g.cond {
+					asks += gained
+				}
+				for k := range min(gained, s.n, room) {
+					room--
+					if owed > 0 {
+						owed--
+						continue
+					}
 					edges[i] = append(edges[i], s.first+k)
 				}
 			}
+			asked += min(asks, max(0, fresh[fn]))
 		}
+		// Its condition is asked by more copies than the base lost: one is new.
+		edited[i] = edited[i] || asked > 0
 	}
 	var out []removal
 	for _, i := range alone(edges, rights) {
