@@ -364,7 +364,9 @@ func (c *state) chdir(arg operand) {
 func (c *state) dirCmd(base string, args []*syntax.Word) {
 	rest, taken := skipOpts(args, nil)
 	switch {
-	case base == "popd" || base == "chdir":
+	case base == "popd" || base == "chdir" || slices.ContainsFunc(taken, physicalFlag):
+		// `cd -P link/..` lands in the parent of the link's TARGET (bash(1) and
+		// zshbuiltins(1), cd), where a path cleaned as text does not go
 		c.unknown = true
 	case base == "cd" && len(rest) == 0:
 		c.chdir(operand{"~", true}) // `cd` alone goes home
@@ -376,6 +378,50 @@ func (c *state) dirCmd(base string, args []*syntax.Word) {
 		c.chdir(operandOf(rest[0]))
 	}
 }
+
+// physicalFlag reports an option word of cd or pushd that holds -P, or that is
+// not read exactly and so may hold it.
+func physicalFlag(w *syntax.Word) bool {
+	return !operandOf(w).ok || strings.Contains(lit(w), "P")
+}
+
+// setLetters are the single-letter options of `set` that leave cd alone, and
+// setNames the names `set -o` takes that do. Every other one may be the option
+// that makes cd follow the links (-P, -o physical; in zsh -w, CHASE_LINKS, and
+// CHASE_DOTS), so it is not followed.
+const setLetters = "aefuxCv"
+
+var setNames = toSet("allexport", "errexit", "noglob", "nounset", "xtrace", "pipefail", "noclobber", "verbose")
+
+// physicalSet reports a `set` whose options may change how cd resolves a path.
+// The options end at `--`, at `-` and at the first word that is not one.
+func physicalSet(args []*syntax.Word) bool {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		t := lit(w)
+		if !operandOf(w).ok {
+			return true
+		}
+		if t == "--" || t == "-" || !(strings.HasPrefix(t, "-") || strings.HasPrefix(t, "+")) {
+			return false
+		}
+		body := t[1:]
+		if strings.Trim(body, setLetters+"o") != "" {
+			return true
+		}
+		if strings.Contains(body, "o") {
+			i++
+			if i == len(args) || !setNames[lit(args[i])] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// optionSetters change the options of the shell by name, CHASE_LINKS and
+// `physical` among them: no cd is followed after one.
+var optionSetters = toSet("setopt", "unsetopt", "shopt", "emulate")
 
 func hasWord(words []*syntax.Word, want string) bool {
 	return slices.ContainsFunc(words, func(w *syntax.Word) bool { return lit(w) == want })
@@ -513,7 +559,7 @@ const maxParsed = 3 << 19
 // and the reasons it is refused. It never panics: a failure of the reader is a
 // command that was not read, refused whatever its text holds.
 func scanCommand(command, cwd string) (pushes []push, unread []string) {
-	res := &scanResult{deadline: time.Now().Add(scanTime)}
+	res := &scanResult{deadline: time.Now().Add(scanBudget)}
 	defer func() {
 		if r := recover(); r != nil {
 			pushes = nil
@@ -537,7 +583,20 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	if res.gitVar && res.git && res.mentioned {
 		res.unread = append(res.unread, "a GIT_ variable and a run of git in a command line that names gitpush (git runs what such a variable names): "+clip(command))
 	}
+	// The bound at its root: whatever part of the scan was slow, and whether or
+	// not it consulted the deadline, a scan that ends past it refuses.
+	if res.late() {
+		res.fail("a command the scan did not read within " + scanBudget.String() + ": " + clip(command))
+	}
 	return res.pushes, res.unread
+}
+
+// scanBudget is scanTime, as a variable so that a test can spend it.
+var scanBudget = scanTime
+
+// late reports a scan past its deadline.
+func (r *scanResult) late() bool {
+	return !r.deadline.IsZero() && time.Now().After(r.deadline)
 }
 
 // scanFault is a seam for a test to make the reader fail; nil in production.
@@ -832,6 +891,10 @@ func mentions(s string) bool {
 func holds(s string) bool {
 	s = strings.ToLower(asciiFold(s))
 	const name = "gitpush"
+	// plainTo is the end of the last word found plain: an occurrence glued inside
+	// it needs no second reading of the word, which keeps the whole scan linear
+	// (a word of n repetitions of the name cost n readings of itself).
+	plainTo := 0
 	for from := 0; ; {
 		i := strings.Index(s[from:], name)
 		if i < 0 {
@@ -843,6 +906,9 @@ func holds(s string) bool {
 		if (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
 			return true
 		}
+		if end <= plainTo {
+			continue
+		}
 		a, b := i, end
 		for a > 0 && !isSpace(s[a-1]) {
 			a--
@@ -853,6 +919,7 @@ func holds(s string) bool {
 		if !plainWord(s[a:b]) {
 			return true
 		}
+		plainTo = b
 	}
 }
 
@@ -907,7 +974,7 @@ func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 		s.unread(st, "nested too deeply to read")
 		return
 	}
-	if !s.res.deadline.IsZero() && time.Now().After(s.res.deadline) {
+	if s.res.late() {
 		s.unread(st, "the scan ran out of time")
 		return
 	}
@@ -1293,6 +1360,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		if slices.ContainsFunc(u.argv[1:], allexport) {
 			c.exported = append(c.exported, "set -a")
 		}
+		if physicalSet(u.argv[1:]) {
+			c.noCD = true // `set -P; cd link/..` resolves the link first
+		}
 	case shells[base]:
 		s.shell(st, u, &local)
 	case base == "eval":
@@ -1302,6 +1372,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	}
 	if base == "source" || base == "." || base == "alias" {
 		c.unknown = true // the file or the alias may change anything
+	}
+	if optionSetters[base] {
+		c.noCD = true
 	}
 	if base == "git" && c.moved == "" {
 		if m := headMover(lits(u.argv)); m != "" {
@@ -1379,7 +1452,8 @@ func (s *cmdReader) effects(st *syntax.Stmt, base string, in bool, u unwrapped, 
 	if base == "git" && setsHooksPath(u.argv[1:]) || slices.ContainsFunc(u.envs, setsHooksPathEnv) {
 		s.res.protect(s, st)
 	}
-	writes := writerCmds[base] || outputOption(base, u.argv)
+	writes := writerCmds[base] || outputOption(base, u.argv) ||
+		(base == "gofmt" && !gofmtReads(u.argv[1:])) || goWrites(base, u.argv[1:])
 	if writes {
 		s.res.wrote = true
 		if protectedWrite(s.text(st)) {

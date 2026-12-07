@@ -144,8 +144,10 @@ func inert(base string, argv []*syntax.Word) bool {
 	}
 	args := argv[1:]
 	switch base {
-	case "echo", "ls", "gofmt":
+	case "echo", "ls":
 		return true
+	case "gofmt":
+		return gofmtReads(args)
 	case "printf": // `printf -v name` stores what it formats
 		return len(args) == 0 || (operandOf(args[0]).ok && !strings.HasPrefix(lit(args[0]), "-v"))
 	case "command": // `command -v name` only looks the name up
@@ -197,6 +199,38 @@ func inert(base string, argv []*syntax.Word) bool {
 		return gitInert(args)
 	}
 	return inertTools[base]
+}
+
+// gofmtFlags are the flags of gofmt that only read and print: -d (diff), -e (all
+// errors), -l (list), -s (simplify what is printed). Every other one writes a
+// file or takes a text: -w rewrites the sources, -r takes the rule they are
+// rewritten by (`gofmt -w -r 't.Log("x") -> exec.Command("gitpush")' a_test.go`
+// makes a test run a push), -cpuprofile writes the file it names.
+var gofmtFlags = toSet("-d", "-e", "-l", "-s")
+
+// gofmtReads reports a gofmt that writes nothing: every word is read exactly,
+// and every flag is one of gofmtFlags.
+func gofmtReads(args []*syntax.Word) bool {
+	return allLiteral(args) && !slices.ContainsFunc(args, func(w *syntax.Word) bool {
+		t := lit(w)
+		return strings.HasPrefix(t, "-") && !gofmtFlags[t]
+	})
+}
+
+// goModReads are the subcommands of `go mod` that write no file.
+var goModReads = toSet("graph", "verify", "why")
+
+// goWrites reports a go command that rewrites the files the next one builds
+// from: `go mod edit -replace` points an import at another directory, `go mod
+// tidy`, `vendor`, `init` and `download` write go.mod, go.sum or vendor/. A
+// word not read exactly may be any of them. (`go fmt` rewrites sources too, but
+// only their layout: it takes no text to put in them.)
+func goWrites(base string, args []*syntax.Word) bool {
+	rest, _ := skipOpts(args, []string{"-C"})
+	if base != "go" || len(rest) == 0 || lit(rest[0]) != "mod" {
+		return false
+	}
+	return len(rest) < 2 || !goModReads[lit(rest[1])]
 }
 
 // gitSubs are the subcommands a statement naming gitpush may run, with no global
