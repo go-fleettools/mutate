@@ -366,7 +366,9 @@ func parseList(out string) ([]string, error) {
 
 // listKeep is what the test list keeps at each end: a list is data, not a log,
 // and a name cut in two matches no test.
-const listKeep = 4 << 20
+//
+// A variable, so that a test can lower it and see a truncated list refused.
+var listKeep = 4 << 20
 
 // packageName is the package clause of a Go file.
 func packageName(path string, src []byte) (string, error) {

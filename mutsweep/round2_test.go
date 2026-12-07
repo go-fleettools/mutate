@@ -69,6 +69,17 @@ func TestVisibleEscapesFormatCharactersAndRawBytes(t *testing.T) {
 	}
 }
 
+// A clean string is returned as it is: the fast path allocates nothing.
+func TestVisibleLeavesACleanStringAlone(t *testing.T) {
+	s := "a clean line, with é and ⛔"
+	if got := testing.AllocsPerRun(100, func() { _ = visible(s) }); got != 0 {
+		t.Errorf("visible of a clean string allocates %v times", got)
+	}
+	if got := testing.AllocsPerRun(100, func() { _ = visible("x\x1b") }); got == 0 {
+		t.Error("visible of an unclean string allocates nothing")
+	}
+}
+
 func TestLastOfShowsControlBytesAsEscapes(t *testing.T) {
 	short := lastOf([]byte("ok\nline\x1b[2K‮\n"))
 	if short != "ok\nline\\x1b[2K\\u202e" {

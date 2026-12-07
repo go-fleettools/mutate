@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -306,6 +307,21 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 		dir, r := good(t)
 		os.WriteFile(filepath.Join(dir, "die_test.go"), []byte("package free\n\nimport \"os\"\n\nfunc init() {\n\tfor _, a := range os.Args {\n\t\tif a == \"^(Test|Example|Fuzz)\" {\n\t\t\tos.Exit(3)\n\t\t}\n\t}\n}\n"), 0o644)
 		if got := run(dir, r); !strings.Contains(got, "cannot list its tests") {
+			t.Error(got)
+		}
+	})
+	t.Run("a test list that does not fit what is kept", func(t *testing.T) {
+		dir, r := good(t)
+		var src strings.Builder
+		src.WriteString("package free\n\nimport \"testing\"\n\n")
+		for i := 0; i < 60; i++ {
+			fmt.Fprintf(&src, "func TestListed%03d%s(t *testing.T) {}\n", i, strings.Repeat("x", 40))
+		}
+		os.WriteFile(filepath.Join(dir, "many_test.go"), []byte(src.String()), 0o644)
+		old := listKeep
+		listKeep = 200
+		defer func() { listKeep = old }()
+		if got := run(dir, r); !strings.Contains(got, "list was truncated") {
 			t.Error(got)
 		}
 	})
