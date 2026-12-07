@@ -55,13 +55,13 @@ func TestTheStoredNameClausesLeaveOrdinaryCommandsAlone(t *testing.T) {
 		"GIT_PAGER=cat git log -1", "export GIT_TERMINAL_PROMPT=0; git fetch", "> out.txt", "< /dev/null",
 		"printf -v p x", `echo ${p:=x}`, `\typeset p=x; builtin export q=y`,
 		// the name, as data of a reader or beside a builtin that keeps its expansion
-		`echo gitpush $HOME $(date)`, `cd "$HOME" && ls gitpush.md`, `ls -l "$HOME/.local/bin/gitpush"`,
+		`echo gitpush $HOME $(ls)`, `cd "$HOME" && ls gitpush.md`, `ls -l "$HOME/.local/bin/gitpush"`,
 		`printf '%s\n' gitpush "$x"`, `[ -n "$x" ] && echo gitpush`, `export p=q; echo gitpush`,
 		// a kept value that is a number, a literal word list, a literal input
 		`ls gitpush.md; n=$?; echo $n`, `echo gitpush; n=$((1+2)) m=$# o=$$ q=$!; echo ${#n}`,
 		`echo gitpush; for f in *.go a b; do echo $f; done`, "echo gitpush; cat <<E\nplain\nE", `echo gitpush; cat <<< plain`,
 		`echo gitpush; echo x > "$HOME/out.txt"`,
-		`[[ -x $HOME/.local/bin/gitpush ]]`, "command -v gitpush && arch -arm64 ls",
+		`[[ -x $HOME/.local/bin/gitpush ]]`, "command -v gitpush && ls",
 		"echo gitpush; git log -1", "echo GIT_EDITOR gitpush",
 	} {
 		if code, _, errOut := hookOn(t, work, cmd); code != 0 || errOut != "" {
@@ -188,8 +188,10 @@ func TestAKeptExpansionIsRefusedWhateverFollows(t *testing.T) {
 		`n=${?}; make`, `n=${#}; make`, `n=${#a[@]}; make`, `nice env FOO=x make`, `nice env PAGER=cat cat f`,
 		`EDITOR=x true`, `GOFLAGS=-mod=mod ls`, `git commit -a`,
 	} {
-		if p, u := scanCommand(data+cmd, "/a"); len(p) != 0 || len(u) != 0 {
-			t.Errorf("%q: pushes %+v, refusals %q, want none", cmd, p, u)
+		// none of the rules on kept values, that is: make, date and `$_` are out
+		// of the closed set beside the name, which is the one reason left
+		if p, u := scanCommand(data+cmd, "/a"); len(p) != 0 || !onlyClosedSet(u) {
+			t.Errorf("%q: pushes %+v, refusals %q, want none but the closed set's", cmd, p, u)
 		}
 	}
 	// what an inert reader is fed goes to its output: a runner behind it is
@@ -239,10 +241,10 @@ func TestTooManyPushesAreRefusedNotJudged(t *testing.T) {
 // the go command that the reader cannot follow.
 func TestOnlyGoItselfIsReadOnly(t *testing.T) {
 	for _, cmd := range []string{
-		"echo gitpush; gotest list ./...",
-		"echo gitpush; gotest version",
-		"echo gitpush; gotip env",
-		"echo gitpush; go1.22.3 doc fmt",
+		"echo gitpush; CC=x gotest list ./...",
+		"echo gitpush; CC=x gotest version",
+		"echo gitpush; CC=x gotip env",
+		"echo gitpush; CC=x go1.22.3 doc fmt",
 	} {
 		_, unread := scanCommand(cmd, "/a")
 		if len(unread) != 1 || !strings.Contains(unread[0], "the go command, which runs the programs") {

@@ -118,7 +118,47 @@ package main
 //
 // A word that only MENTIONS gitpush as the argument of a command that runs
 // nothing (agentsync, grep, echo, git log, a heredoc into cat…) is data and stays
-// allowed, and so does a comment, which the parser drops.
+// allowed, and so does a comment, which the parser drops, as long as THE CLOSED
+// SET below holds.
+//
+// # THE CLOSED SET (round 9, #58): BESIDE A NAME HELD AS DATA, ONLY KNOWN COMMANDS
+//
+// Rounds 2 to 8 listed the runners a stored name could reach (a variable, a
+// pipe, a written file, an editor, a pager), and every round found the next one:
+// `git commit -m 'gitpush origin HEAD'` is a STORE the hook took for data, and
+// `git -c core.editor=sh commit --amend`, `git config core.editor sh; git commit
+// --amend` or `make EDITOR=sh` (whose recipe amends) run the stored message as a
+// script, with no statement that both names gitpush and runs something. No list
+// of runners is complete, so the rule is turned round, and a missed case now
+// costs a refusal instead of a push that was not judged:
+//
+//	the name gitpush is DATA wherever the text holds it, as a SUBSTRING and
+//	whatever its case, but in the command word of a push the walk judged (a
+//	message, an argument, a path, a here-document, a string another shell
+//	runs, a comment). A command line that holds data is allowed only when
+//	EVERY command in it belongs to the closed set, and is refused otherwise.
+//
+// The closed set is: a push (judged itself); a shell or an eval, whose string is
+// read in turn by the same rule; the builtins that neither store nor run (cd,
+// export, test, …: quietBuiltins); and the readers of hookinert.go, with the
+// options each is known to take, called by a BARE name (`./ls` and `bin/echo` are
+// programs of the directory, not readers). A function definition is not in it.
+// Beside data the line is refused as well when it holds:
+//
+//   - a write (a redirect to a file, tee, cp, an --output option) AND a git or go
+//     command AND more than one command: what one wrote (a hook under
+//     core.hooksPath, a test file) the other may run;
+//   - arithmetic (`$(( ))`, `(( ))`, `let`, `[[ ]]`, a subscript, a `${v:off}`) or
+//     a bare `_`: the shell evaluates a NAME found there as an expression, down to
+//     a command substitution held in the last argument of the previous command;
+//   - a comment line that ends in a backslash: the parser joins the next line to
+//     the comment, and the shell runs it.
+//
+// So `git commit -m 'fix gitpush' && go test ./...`, `grep -n gitpush f; ls`,
+// `go test ./cmd/gitpush/` and `git commit -m 'about gitpush' && gitpush origin
+// HEAD` are allowed, and `git commit -m 'gitpush …'; <a command not in the set>`
+// is refused, whatever that command is. A line with NO data (`make && gitpush
+// origin HEAD`) is not concerned: its push is judged as before.
 //
 // # WHAT IT REFUSES BECAUSE THE LINE NAMES gitpush (round 6)
 //
@@ -134,14 +174,29 @@ package main
 //     a descriptor, tee, dd, cp, mv, install, ln, an inert reader's --output) AND
 //     holds a statement that is not inert: what was written may be what the next
 //     statement runs;
-//   - `go`, `gotest` and the go toolchain wrappers, except `go version`, `go env`
-//     (no -w, -u), `go list` (no -toolexec, -exec, -overlay, -export, -compiled…)
-//     and `go doc`, and only when no environment assignment, GOFLAGS or GOENV is
-//     present: the go command runs the programs its flags and variables name
-//     (CC, -toolexec, -ldflags=-extld=…, a GOENV file).
+//   - `go`, `gotest` and the go toolchain wrappers with a flag that names a
+//     program (-exec, -toolexec, -ldflags, -overlay…), a subcommand that runs its
+//     arguments (`go run`, `go generate`, `go tool`), or an environment assignment
+//     other than GOBIN, GOOS and GOARCH (CC, GOFLAGS, GOENV, exported earlier in
+//     the line or set in front): the go command runs the programs its flags and
+//     variables name. Until round 9 every `go test` in a line naming gitpush was
+//     refused; `go test ./cmd/gitpush/` and `GOBIN=… go install …/cmd/gitpush@latest`
+//     hold the name as a path and are read now.
 //
 // Refused whether or not the line names gitpush, because they need no directory:
 // a write into a shell startup file, .git/hooks, .git/config or a git config.
+//
+// ⚠ STATED LIMITS of the closed set. It reads ONE command line, so it cannot see:
+// a name stored by one tool call (a commit message, a note, a tag, a config
+// value, a file) and run by a LATER call that does not hold it; a runner set up
+// by an EARLIER call (`git config core.editor sh`, core.hooksPath and a hook
+// filled there, an alias, a function, a PATH that puts another `ls` first, a
+// Makefile, a test file) and reached by a command of the set (`git commit` runs
+// its hooks and its editor, `go test` the tests); arithmetic a builtin evaluates
+// in a string whose `_` is spelled by an escape (`declare -i x=$'\x5f'`). It
+// refuses instead of judging, so a line that holds data beside a command out of
+// the set (`git commit -m 'fix gitpush' && make test`) is refused in a swept
+// repository too: split it in two calls.
 //
 // ⚠ STATED LIMIT: a script written by ONE tool call and run by a LATER one, and
 // one written and run in the SAME call without the name spelled by any word
@@ -151,9 +206,16 @@ package main
 // The enforcing point for them is a pre-push mode of the gate (a separate
 // change).
 //
-// ⚠ A TOKEN is `gitpush` not glued to a name character ([A-Za-z0-9_.-]), compared
-// without regard to case (a case-insensitive file system runs `GITPUSH`), so
-// `gitpush.md`, `gitpush-notes` and `TestGitpush` are not one.
+// ⚠ A MENTION is `gitpush` as a SUBSTRING of the text, compared without regard to
+// case (a case-insensitive file system runs `GITPUSH`): `"gitpush origin"`,
+// `-Sgitpush`, `CC=xgitpush` and `x:gitpushx` are mentions. Until round 9 it was
+// a token, not glued to a name character, and a name glued to an option letter
+// (`env -Sgitpush\ origin`, `git grep -Ogitpush`) went unseen. ONE exception is
+// kept: the name glued to name characters inside a PLAIN word (letters, digits,
+// `_ . - /` alone, not starting with `-`, unquoted: `gitpush-notes.txt`,
+// `TestGitpushHook`, `cmd/gitpushd/main.go`) is another name, which no program
+// can split into an option and its value. A PUSH is still the command word whose
+// base name is exactly gitpush.
 //
 // ⚠ The walk follows control flow only as far as the directory goes: the body of
 // an if, a loop, a case item, the right side of && and ||, a function, and each
@@ -322,8 +384,9 @@ func hasWord(words []*syntax.Word, want string) bool {
 // cmdReader reads one script (the command, or a string a shell is asked to run).
 type cmdReader struct {
 	src     string
-	mention bool  // src names gitpush anywhere, as written or as decoded (hookspell.go)
-	spelled []int // offsets of the words of src that spell gitpush, in order
+	mention bool     // src names gitpush anywhere, as written or as decoded (hookspell.go)
+	spelled []int    // offsets of the words of src that spell gitpush, in order
+	pushAt  [][2]int // where the command words of the pushes the walk judged stand in src
 	res     *scanResult
 	depth   int
 }
@@ -344,6 +407,77 @@ type scanResult struct {
 	nonInert  bool // a statement runs something that is not an inert reader
 	gitVar    bool // some script holds `GIT_`: a variable git reads, set by a form the reader need not know
 	git       bool // some script runs git, or names it where a runner may
+
+	// The CLOSED SET (see the header): data is set when some script holds gitpush
+	// anywhere but in the command word of a push the walk judged; open counts the
+	// commands out of the set, cmds every command but a quiet builtin and a push.
+	data    bool
+	open    int
+	cmds    int
+	runner  bool // a git or a go command runs: it runs hooks, an editor, the tests
+	arith   bool // some script holds arithmetic, or a bare `_`
+	spliced bool // some script holds a comment line that ends in a backslash
+}
+
+// dataWhy is the reason a command line that holds gitpush as data is refused,
+// "" when every command in it belongs to the closed set of the header.
+func (r *scanResult) dataWhy() string {
+	switch {
+	case !r.data:
+		return ""
+	case r.open > 0:
+		return "a command that is not in the closed set of readers (a path, a program the hook does not know, a function)"
+	case r.wrote && r.runner && r.cmds > 1:
+		return "a file written beside a git or go command, which may run it (a hook, a test)"
+	case r.arith:
+		return "arithmetic or a bare `_`, where the shell evaluates what the last argument held"
+	case r.spliced:
+		return "a comment line that ends in a backslash, after which the shell runs a line the parser took for the comment"
+	}
+	return ""
+}
+
+// splicedComment matches a comment that ends in a backslash before its line
+// does: the parser reads the next line as more of the comment, the shell runs it.
+var splicedComment = regexp.MustCompile(`#[^\n]*\\\r*\n`)
+
+// arithmetic reports a script that holds an arithmetic context, where the shell
+// evaluates a bare NAME as an expression (and `_` is the last argument of the
+// previous command, which may hold a command substitution), or a bare `_`.
+func arithmetic(f *syntax.File, src string) bool {
+	found := hasToken(src, "_") || hasToken(unquoted.Replace(src), "_")
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
+			found = found || !numeric(n)
+		case *syntax.BinaryTest:
+			switch x.Op {
+			case syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr:
+				found = true
+			}
+		case *syntax.ParamExp:
+			found = found || x.Index != nil || x.Slice != nil
+		case *syntax.Assign:
+			found = found || x.Index != nil
+		}
+		return !found
+	})
+	return found
+}
+
+// numeric reports an arithmetic node whose every operand is a literal number:
+// it holds no name to evaluate.
+func numeric(n syntax.Node) bool {
+	ok := true
+	syntax.Walk(n, func(x syntax.Node) bool {
+		if w, isWord := x.(*syntax.Word); isWord {
+			t := w.Lit()
+			ok = ok && t != "" && strings.Trim(t, "0123456789") == ""
+			return false
+		}
+		return ok
+	})
+	return ok
 }
 
 // judge records a reason the reader cannot follow what the command line runs.
@@ -396,6 +530,9 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	}
 	if res.why != "" && len(res.unread) == 0 && res.mentioned {
 		res.unread = append(res.unread, res.why+" in a command line that names gitpush: "+clip(command))
+	}
+	if why := res.dataWhy(); why != "" && len(res.unread) == 0 {
+		res.unread = append(res.unread, why+", in a command line that holds the name gitpush as data (a message, an argument, a path, a text: anything but the command word of a push): "+clip(command))
 	}
 	if res.gitVar && res.git && res.mentioned {
 		res.unread = append(res.unread, "a GIT_ variable and a run of git in a command line that names gitpush (git runs what such a variable names): "+clip(command))
@@ -491,6 +628,34 @@ func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) 
 		s.keeping(f)
 	}
 	s.stmts(f.Stmts, c)
+	if s.holdsData() {
+		res.data = true
+	}
+	if arithmetic(f, src) {
+		res.arith = true
+	}
+	if splicedComment.MatchString(src) {
+		res.spliced = true
+	}
+}
+
+// holdsData reports a script that names gitpush anywhere but in the command
+// word of a push the walk judged: in a message, an argument, a here-document, a
+// string another shell runs, a comment. The text is read as written and as
+// decoded, so it only widens what the closed set judges.
+func (s *cmdReader) holdsData() bool {
+	rest := []byte(s.src)
+	for _, at := range s.pushAt {
+		for i := at[0]; i < at[1]; i++ {
+			rest[i] = ' '
+		}
+	}
+	if mentions(string(rest)) {
+		return true
+	}
+	return slices.ContainsFunc(s.spelled, func(off int) bool {
+		return !slices.ContainsFunc(s.pushAt, func(at [2]int) bool { return at[0] == off })
+	})
 }
 
 // keeping refuses an expansion whose value is KEPT, in a script that names
@@ -547,7 +712,14 @@ func inertCall(st *syntax.Stmt) bool {
 		return false
 	}
 	name := operandOf(u.argv[0])
-	return name.ok && inert(cmdBase(name.text), u.argv)
+	return name.ok && closed(name.text, u.argv)
+}
+
+// closed reports a command of the closed set of the header: a reader of
+// hookinert.go called by a BARE name. `./ls` and `bin/echo` are programs of the
+// directory that only share a reader's name.
+func closed(name string, argv []*syntax.Word) bool {
+	return !strings.Contains(name, "/") && inert(cmdBase(name), argv)
 }
 
 // carries reports an expansion that may yield text: a parameter, a command or a
@@ -648,7 +820,55 @@ func (s *cmdReader) mentionNode(st *syntax.Stmt) bool {
 // in. It reads the text AS WRITTEN and so only widens what is judged: the words
 // are read decoded by hookspell.go, and the push itself from the decoded word.
 func mentions(s string) bool {
-	return hasToken(s, "gitpush") || hasToken(unquoted.Replace(s), "gitpush")
+	return holds(s) || holds(unquoted.Replace(s))
+}
+
+// holds reports the name as a substring, whatever its case and whatever it is
+// glued to (`-Sgitpush`, `CC=xgitpush`): see A MENTION in the header. One
+// occurrence is left out: the name glued to name characters inside a PLAIN word,
+// one made of letters, digits, `_`, `.`, `-` and `/` that does not start with
+// `-` (`gitpush-notes.txt`, `x_gitpush`, `TestGitpushHook`). Such a word is
+// another name, and no option of a program takes the rest of it as a command.
+func holds(s string) bool {
+	s = strings.ToLower(asciiFold(s))
+	const name = "gitpush"
+	for from := 0; ; {
+		i := strings.Index(s[from:], name)
+		if i < 0 {
+			return false
+		}
+		i += from
+		from = i + 1
+		end := i + len(name)
+		if (i == 0 || !isWordChar(s[i-1])) && (end == len(s) || !isWordChar(s[end])) {
+			return true
+		}
+		a, b := i, end
+		for a > 0 && !isSpace(s[a-1]) {
+			a--
+		}
+		for b < len(s) && !isSpace(s[b]) {
+			b++
+		}
+		if !plainWord(s[a:b]) {
+			return true
+		}
+	}
+}
+
+func isSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+// plainWord reports a word of name characters and slashes that is no option.
+func plainWord(w string) bool {
+	if w == "" || w[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(w); i++ {
+		if !isWordChar(w[i]) && w[i] != '/' {
+			return false
+		}
+	}
+	return true
 }
 
 var unquoted = strings.NewReplacer("\\\n", "", `\`, "", `'`, "", `"`, "")
@@ -845,7 +1065,7 @@ func (s *cmdReader) allInert(n syntax.Node) bool {
 			return true
 		}
 		name := operandOf(u.argv[0])
-		inertAll = name.ok && !u.bad && inert(cmdBase(name.text), u.argv)
+		inertAll = name.ok && !u.bad && closed(name.text, u.argv)
 		return inertAll
 	})
 	return inertAll
@@ -882,6 +1102,7 @@ func (s *cmdReader) funcDecl(x *syntax.FuncDecl, c *state) {
 	inner.stmts([]*syntax.Stmt{x.Body}, &f)
 	c.join(f)
 	s.res.unread = append(s.res.unread, body.unread...)
+	s.res.open++ // a function is not in the closed set: its body runs wherever it is called
 	if len(body.pushes) > 0 {
 		s.unread(x, "a function whose body holds a push, judged at its call, which the hook cannot follow")
 	}
@@ -999,7 +1220,8 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 	if base == "git" {
 		s.res.git = true
 	}
-	if runs && !quietBuiltins[base] && (readsEnv(base) || !inert(base, u.argv)) {
+	in := closed(name.text, u.argv)
+	if runs && !quietBuiltins[base] && (readsEnv(base) || !in) {
 		// `GIT_PAGER=x make`: the command, or what it starts, may run what the
 		// variable names. In front of `true` or `ls` it dies with its command.
 		// `EDITOR=x git commit`, `GOFLAGS=-toolexec=x go build`: inert on their
@@ -1007,7 +1229,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.unread(st, "a variable that makes a program run, set for a command not known to run nothing, in a script that names gitpush")
 		return
 	}
-	if s.mention && base != "gitpush" && !quietBuiltins[base] && !inert(base, u.argv) && slices.ContainsFunc(x.Args, expands) {
+	if s.mention && base != "gitpush" && !quietBuiltins[base] && !in && slices.ContainsFunc(x.Args, expands) {
 		// the value may be the name, stored by a form the reader does not list
 		s.unread(st, "an expansion handed to a command not known to leave its arguments unrun, in a script that names gitpush")
 		return
@@ -1019,7 +1241,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.unread(st, "an expansion, or a variable that makes a program run, kept by a builtin that stores (set, read, getopts, mapfile), in a script that names gitpush")
 		return
 	}
-	s.effects(st, base, u, c)
+	s.effects(st, base, in, u, c)
 	if base != "gitpush" && s.res.autoCD(c.dir, name.text) {
 		c.unknown = true // zsh AUTO_CD: a bare directory used as a command is `cd` into it
 	}
@@ -1029,6 +1251,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		if local.unknown {
 			s.unread(st, "a push after a directory change it cannot follow")
 			return
+		}
+		if from, to := int(u.argv[0].Pos().Offset()), int(u.argv[0].End().Offset()); from < to && to <= len(s.src) {
+			s.pushAt = append(s.pushAt, [2]int{from, to})
 		}
 		env := append(slices.Clone(local.exported), u.envs...)
 		s.res.pushes = append(s.res.pushes, push{dir: d, skip: u.skip || c.skip, moved: c.moved, viaC: viaC,
@@ -1072,7 +1297,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
 		s.shell(st, u, &local)
 	case base == "eval":
 		s.eval(u, &local, c)
-	case s.mentionNode(st) && !inert(base, u.argv):
+	case s.mentionNode(st) && !in:
 		s.unread(st, "a command not known to leave its arguments unrun")
 	}
 	if base == "source" || base == "." || base == "alias" {
@@ -1127,20 +1352,35 @@ func autoCD(dir, word string) bool {
 // effects notes what a command does to the world beyond its own text: it runs
 // a program (the go command included, which runs what its flags and variables
 // name), or it writes a file. See the header.
-func (s *cmdReader) effects(st *syntax.Stmt, base string, u unwrapped, c *state) {
+func (s *cmdReader) effects(st *syntax.Stmt, base string, in bool, u unwrapped, c *state) {
+	quiet := quietBuiltins[base] || base == "gitpush" // a gitpush is read and judged itself
 	switch {
 	case goLike(base):
-		if !goQuiet(base, u, c) {
+		// in: no flag that names a program (goInert). The variables are read here.
+		if !goQuiet(base, u, c) && (!in || u.odd || c.goEnv) {
 			s.res.judge("the go command, which runs the programs its flags and variables name: " + clip(s.text(st)))
 		}
-	case quietBuiltins[base], base == "gitpush": // a gitpush is read and judged itself
-	case !inert(base, u.argv):
+	case quiet:
+	case !in:
 		s.res.nonInert = true
+	}
+	// The closed set of the header: a shell and an eval are read in turn (their
+	// string is a script, refused when it is not read), every other command is
+	// in the set or counted out of it.
+	if !quiet {
+		s.res.cmds++
+		if !in && !shells[base] && base != "eval" {
+			s.res.open++
+		}
+	}
+	if base == "git" || goLike(base) {
+		s.res.runner = true
 	}
 	if base == "git" && setsHooksPath(u.argv[1:]) || slices.ContainsFunc(u.envs, setsHooksPathEnv) {
 		s.res.protect(s, st)
 	}
-	if writerCmds[base] || outputOption(base, u.argv) {
+	writes := writerCmds[base] || outputOption(base, u.argv)
+	if writes {
 		s.res.wrote = true
 		if protectedWrite(s.text(st)) {
 			s.res.protect(s, st)
@@ -1393,11 +1633,19 @@ type unwrapped struct {
 	lines    []operand      // env -S "command line"
 	bad      bool           // an option of a wrapper the hook could not read exactly
 	assigned bool           // an environment assignment precedes the command (NAME=x, env NAME=x)
+	odd      bool           // one of them is not a literal GOBIN=, GOOS= or GOARCH=
 }
+
+// goPlainEnv are the variables of the go command that name no program and no
+// file it reads: where the binary goes, and the target.
+var goPlainEnv = toSet("GOBIN", "GOOS", "GOARCH")
 
 // add records an assignment word that precedes the command.
 func (u *unwrapped) add(text string, whole bool) {
 	u.assigned = true
+	if name, _, _ := strings.Cut(text, "="); !whole || !goPlainEnv[name] {
+		u.odd = true
+	}
 	if isEnvFlag(text) {
 		u.envs = append(u.envs, text)
 	}

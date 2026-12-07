@@ -49,6 +49,8 @@ var (
 	headSpec = optSpec{flags: "qvz", valued: "cn", longs: []string{"lines=", "bytes=", "quiet", "silent"}, digits: true}
 	sedSpec  = optSpec{flags: "nErs"}
 	cpSpec   = optSpec{flags: "fiplnRrvaX"}
+	// mkdir makes directories and runs nothing (`mkdir -p cmd/gitpush`).
+	mkdirSpec = optSpec{flags: "pv", valued: "m", longs: []string{"parents", "verbose", "mode="}}
 
 	// Looking a name or a file up: none of these options runs a program.
 	whichSpec = optSpec{flags: "as", longs: []string{"all", "skip-alias"}}
@@ -185,6 +187,9 @@ func inert(base string, argv []*syntax.Word) bool {
 	case "sed":
 		ops, ok := optionsRead(args, sedSpec)
 		return ok && len(ops) >= 1 && sedScript.MatchString(lit(ops[0]))
+	case "mkdir":
+		_, ok := optionsRead(args, mkdirSpec)
+		return ok
 	case "cp", "mv":
 		ops, ok := optionsRead(args, cpSpec)
 		return ok && len(ops) >= 2 && allLiteral(ops) && filepath.Base(lit(ops[len(ops)-1])) == "gitpush"
@@ -197,7 +202,7 @@ func inert(base string, argv []*syntax.Word) bool {
 // gitSubs are the subcommands a statement naming gitpush may run, with no global
 // option in front: a global option (-c, -C, --git-dir, --exec-path, ...) may name
 // a program or a place the hook cannot follow.
-var gitSubs = toSet("log", "show", "grep", "commit", "diff", "status", "ls-files", "blame", "ls-tree")
+var gitSubs = toSet("log", "show", "grep", "commit", "add", "diff", "status", "ls-files", "blame", "ls-tree", "rev-parse")
 
 // gitRuns are the options of a subcommand that name a program, as the long
 // names git accepts (abbreviated down to three characters, as git does).
@@ -279,16 +284,19 @@ func goInert(base string, args []*syntax.Word) bool {
 	if !allLiteral(args) {
 		return false
 	}
+	sub := ""
 	if base != "gotest" {
 		rest, _ := skipOpts(args, []string{"-C"})
 		if len(rest) == 0 || !goSubs[lit(rest[0])] {
 			return false
 		}
+		sub = lit(rest[0])
 	}
 	for _, w := range args {
 		t := strings.TrimPrefix(strings.TrimPrefix(lit(w), "-"), "-")
 		name, _, _ := strings.Cut(t, "=")
-		if goRuns[name] {
+		// `go env -w` and `-u` write the configuration the next go command reads
+		if goRuns[name] || (sub == "env" && lit(w) != t && (name == "w" || name == "u")) {
 			return false
 		}
 	}
@@ -315,9 +323,9 @@ func (s *cmdReader) stores(n syntax.Node) bool {
 			_, spelled := slices.BinarySearch(s.spelled, int(v.Pos().Offset()))
 			found = found || spelled
 		case *syntax.Lit:
-			found = found || hasToken(v.Value, "gitpush")
+			found = found || holds(v.Value)
 		case *syntax.SglQuoted:
-			found = found || hasToken(v.Value, "gitpush")
+			found = found || holds(v.Value)
 		}
 		return !found
 	})
@@ -329,7 +337,9 @@ func (s *cmdReader) stores(n syntax.Node) bool {
 func runsProgram(name string) bool {
 	switch name {
 	case "PAGER", "EDITOR", "VISUAL", "LESSOPEN", "LESSCLOSE", "BASH_ENV", "ENV", "ZDOTDIR",
-		"PROMPT_COMMAND", "GOFLAGS":
+		"PROMPT_COMMAND", "GOFLAGS",
+		// make reads assignments and options from these, and makefiles from the last
+		"MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES":
 		return true
 	}
 	return strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_")
@@ -353,8 +363,32 @@ func (s *cmdReader) runsProgramEnv(x *syntax.CallExpr) bool {
 	if len(x.Args) > 0 && cmdBase(lit(x.Args[0])) == "env" && slices.ContainsFunc(x.Args[1:], sets) {
 		return true
 	}
+	// make takes NAME=value (and NAME:=value, NAME+=value, NAME?=value…) as an
+	// ARGUMENT and exports it to every recipe (GNU make manual, 5.7.2), and
+	// --eval reads its argument as makefile text, which may `export` anything.
+	if len(u.argv) > 0 && makes[cmdBase(lit(u.argv[0]))] && slices.ContainsFunc(u.argv[1:], makeSets) {
+		return true
+	}
 	// the words unwrap removed: `nice env PAGER=x make`, `brief -- env PAGER=x make`
 	return slices.ContainsFunc(x.Args[:len(x.Args)-len(u.argv)], sets)
+}
+
+// makes are the names GNU make is installed under.
+var makes = toSet("make", "gmake")
+
+// makeSets reports an argument of make that sets a variable which makes a
+// program run, or that is makefile text (--eval, and its abbreviations down to
+// --ev, as getopt_long accepts them).
+func makeSets(w *syntax.Word) bool {
+	t := lit(w)
+	if opt, _, _ := strings.Cut(t, "="); len(opt) >= len("--ev") && strings.HasPrefix("--eval", opt) {
+		return true
+	}
+	if strings.HasPrefix(t, "-") && !strings.HasPrefix(t, "--") && strings.Contains(t, "E") {
+		return true // -E text, the short form of --eval, alone or in a cluster (-kE)
+	}
+	name, _, ok := strings.Cut(t, "=")
+	return ok && runsProgram(strings.TrimRight(name, ":+?!"))
 }
 
 // readsEnv reports a command the inert rules judge on its arguments alone, and

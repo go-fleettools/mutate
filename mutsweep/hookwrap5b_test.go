@@ -43,12 +43,12 @@ func TestFileWritesBesideARunningStatementAreJudged(t *testing.T) {
 		"git log --output=f && make", "git log --out=f && make",
 	)
 	checkJudged(t, false,
-		"echo x > f", "echo x > /dev/null && make", "echo x 2>&1 && make",
-		"echo x >&- && make", "echo x >&2 && make", "echo x 2>/dev/null; make",
-		"ls && make", "git log --oneline",
-		// not an inert reader: its -o / --output is its own business
-		"sort -o f x && make", "make --output-sync && make",
+		"echo x > f", "echo x > /dev/null && ls", "echo x 2>&1 && ls",
+		"echo x >&- && ls", "echo x >&2 && ls", "echo x 2>/dev/null; ls",
+		"ls && cat f", "git log --oneline",
 	)
+	// make is out of the closed set beside the name, with or without a write
+	checkJudged(t, true, "ls && make", "echo x > /dev/null && make", "sort -o f x && make", "make --output-sync && make")
 }
 
 // A write into a startup file or a git hook is judged even alone.
@@ -78,11 +78,10 @@ func TestProtectedWritesAreJudgedAlone(t *testing.T) {
 // go runs what its variables and flags name: only the read-only forms are inert.
 func TestGoIsJudgedExceptTheReadOnlyForms(t *testing.T) {
 	checkJudged(t, true,
-		"go build ./...", "go test ./...", "go install ./cmd/x", "go run .", "go vet ./...",
-		"gotest -run X", "go1.22 test ./...", "go1.22rc1 build", "gotip build",
-		"go env -w X=1", "go env -u X", "go list -toolexec=x ./...", "go list -exec x ./...",
-		"go list -overlay x ./...", "go list -export ./...", "go list -ldflags=-x ./...",
-		"go list -test ./...", "go list -vettool=x ./...",
+		"go run .", "go generate ./...", "go tool x", "go build -toolexec x ./...", "gotest -exec x",
+		"go env -w X=1", "go env -u X", "gotip env -w X=1", "go list -toolexec=x ./...", "go list -exec x ./...",
+		"go list -overlay x ./...", "go list -ldflags=-x ./...",
+		"go list -vettool=x ./...",
 		"GOFLAGS=-x go list ./...", "CC=x go version", "GOENV=f go env",
 		"export CC=x; go version", "declare CGO_ENABLED=1; go env", "export GOFLAGS; go list",
 		"go version $x", "go",
@@ -90,6 +89,10 @@ func TestGoIsJudgedExceptTheReadOnlyForms(t *testing.T) {
 	checkJudged(t, false,
 		"go version", "go env", "go env GOPATH", "go list ./...", "go list -m all",
 		"go doc fmt", "go -C d list ./...",
+		// round 9: no flag and no variable that names a program
+		"go build ./...", "go test ./...", "go install ./cmd/x", "go vet ./...",
+		"gotest -run X", "go1.22 test ./...", "go1.22rc1 build", "gotip build",
+		"go list -export ./...", "go list -test ./...", "go env -json",
 	)
 	// not a read-only subcommand; and any touch of a go variable taints the line
 	checkJudged(t, true, "go help", "unset GOFLAGS; go version", "read GOFLAGS; go version",
