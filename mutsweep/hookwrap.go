@@ -273,12 +273,14 @@ type walkState struct {
 	skip     bool     // MUTSWEEP_SKIP=1 was set for the shell that runs this text
 	noCD     bool     // a function named like a directory command was defined: no cd can be followed
 	goEnv    bool     // GOFLAGS, GOENV, CC… was set for what follows: `go` may run what it names
+	hops     []hop    // the directory changes followed to dir, for the file system to confirm
 }
 
-// fork is a copy that cannot write into the original's slice.
+// fork is a copy that cannot write into the original's slices.
 func (c *walkState) fork() walkState {
 	f := *c
 	f.exported = slices.Clip(c.exported)
+	f.hops = slices.Clip(c.hops)
 	return f
 }
 
@@ -350,11 +352,15 @@ func (c *walkState) chdir(arg operand) {
 		return
 	}
 	absolute := strings.HasPrefix(t, "/") || t == "~" || strings.HasPrefix(t, "~/")
-	if !arg.ok || t == "-" || strings.ContainsAny(t, "*?[{") || (strings.HasPrefix(t, "~") && !absolute) {
+	if !arg.ok || t == "-" || strings.ContainsAny(t, "*?[{") || (strings.HasPrefix(t, "~") && !absolute) || len(c.hops) >= maxHops {
 		c.unknown = true
 		return
 	}
-	c.dir = resolveDir(c.dir, t)
+	// followed on the text; the push is judged there only once the file system
+	// has confirmed the change (proven)
+	to := resolveDir(c.dir, t)
+	c.hops = append(c.hops, hop{rawDir(c.dir, t), to})
+	c.dir = to
 	if absolute {
 		c.unknown = false
 	}
@@ -364,25 +370,27 @@ func (c *walkState) chdir(arg operand) {
 func (c *walkState) dirCmd(base string, args []*syntax.Word) {
 	rest, taken := skipOpts(args, nil)
 	switch {
-	case base == "popd" || base == "chdir" || slices.ContainsFunc(taken, physicalFlag):
+	case base == "popd" || base == "chdir" || slices.ContainsFunc(taken, isOption):
 		// `cd -P link/..` lands in the parent of the link's TARGET (bash(1) and
-		// zshbuiltins(1), cd), where a path cleaned as text does not go
+		// zshbuiltins(1), cd), where a path cleaned as text does not go; an option
+		// the shell does not know makes the cd fail, and the shell stay. No option
+		// is followed, whatever it is.
 		c.unknown = true
 	case base == "cd" && len(rest) == 0:
 		c.chdir(operand{"~", true}) // `cd` alone goes home
 	case base == "cd" && len(rest) > 1:
 		c.unknown = true // zsh: `cd old new` substitutes in the current directory
-	case len(rest) == 0 || (base == "pushd" && (hasWord(taken, "-n") || strings.HasPrefix(lit(rest[0]), "+"))):
+	case len(rest) == 0 || (base == "pushd" && strings.HasPrefix(lit(rest[0]), "+")):
 		c.unknown = true // pushd with no directory swaps, +N rotates the stack
 	default:
 		c.chdir(operandOf(rest[0]))
 	}
 }
 
-// physicalFlag reports an option word of cd or pushd that holds -P, or that is
-// not read exactly and so may hold it.
-func physicalFlag(w *syntax.Word) bool {
-	return !operandOf(w).ok || strings.Contains(lit(w), "P")
+// isOption reports an option word of cd or pushd: any word in front of the
+// directory but the `--` that ends the options.
+func isOption(w *syntax.Word) bool {
+	return operandOf(w) != operand{"--", true}
 }
 
 // setLetters are the single-letter options of `set` that leave cd alone, and
@@ -422,10 +430,6 @@ func physicalSet(args []*syntax.Word) bool {
 // optionSetters change the options of the shell by name, CHASE_LINKS and
 // `physical` among them: no cd is followed after one.
 var optionSetters = toSet("setopt", "unsetopt", "shopt", "emulate")
-
-func hasWord(words []*syntax.Word, want string) bool {
-	return slices.ContainsFunc(words, func(w *syntax.Word) bool { return lit(w) == want })
-}
 
 // cmdReader reads one script (the command, or a string a shell is asked to run).
 type cmdReader struct {
@@ -1239,6 +1243,9 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *walkState) {
 	}
 	u := unwrap(x.Args, x.Assigns)
 	local := c.fork() // where THIS command runs: env -C moves it
+	// a commit made by text this command runs (sh -c, env -S, eval) is made
+	// before the next command of the line all the same
+	defer func() { c.absorbMoved(local) }()
 	for _, d := range u.dirs {
 		local.chdir(d)
 	}
@@ -1314,7 +1321,12 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *walkState) {
 	}
 	switch {
 	case base == "gitpush":
-		d, viaC := dirOptions(local.dir, u.argv[1:])
+		d, raw, viaC, own := dirOptions(local.dir, u.argv[1:])
+		hops := local.hops
+		if viaC {
+			hops = append(hops, hop{raw, d}) // local is a fork: its slices are clipped
+		}
+		ref, form := pushForm(own)
 		if local.unknown {
 			s.unread(st, "a push after a directory change it cannot follow")
 			return
@@ -1324,7 +1336,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *walkState) {
 		}
 		env := append(slices.Clone(local.exported), u.envs...)
 		s.res.pushes = append(s.res.pushes, push{dir: d, skip: u.skip || c.skip, moved: c.moved, viaC: viaC,
-			gitEnv: strings.Join(env, " ")})
+			gitEnv: strings.Join(env, " "), route: &route{hops: hops, args: form, ref: ref}})
 		return
 	case base == "cd" || base == "pushd" || base == "popd" || base == "chdir":
 		if slices.ContainsFunc(slices.Concat(c.exported, u.envs), isCDPath) {
@@ -1377,9 +1389,7 @@ func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *walkState) {
 		c.noCD = true
 	}
 	if base == "git" && c.moved == "" {
-		if m := headMover(lits(u.argv)); m != "" {
-			c.moved = "git " + m
-		}
+		c.moved = gitMoves(u.argv)
 	}
 }
 
@@ -1672,8 +1682,7 @@ func (s *cmdReader) eval(u unwrapped, f, c *walkState) {
 	}
 	before := len(f.exported) + len(u.envs)
 	s.run(operand{strings.Join(words, " "), true}, f, u)
-	c.dir, c.unknown = f.dir, f.unknown
-	c.absorbMoved(*f)
+	c.dir, c.unknown, c.hops = f.dir, f.unknown, f.hops
 	c.goEnv = c.goEnv || f.goEnv
 	c.exported = append(c.exported, f.exported[before:]...)
 }
@@ -2096,36 +2105,37 @@ func ansiC(s string) (string, bool) {
 // dirOptions reads gitpush's leading -C <dir> / --dir <dir> / --dir=<dir>
 // options, repeatable like git's: each is relative to the previous. viaC is true
 // when any was present; a missing or unreadable value leaves dir "", which is no
-// work tree.
-func dirOptions(dir string, args []*syntax.Word) (d string, viaC bool) {
-	d = dir
+// work tree. raw is the same path as the system resolves it, each value joined
+// to the previous uncleaned, and rest the words after these options.
+func dirOptions(dir string, args []*syntax.Word) (d, raw string, viaC bool, rest []*syntax.Word) {
+	d, raw = dir, dir
 	for i := 0; i < len(args); i++ {
 		switch w := lit(args[i]); {
 		case w == "-C" || w == "--dir":
 			viaC = true
-			prev := d
-			d = "" // a missing value is no directory
+			prev, prevRaw := d, raw
+			d, raw = "", "" // a missing value is no directory
 			if i+1 < len(args) {
 				i++
-				d = optDir(prev, operandOf(args[i]))
+				d, raw = optDir(prev, prevRaw, operandOf(args[i]))
 			}
 		case strings.HasPrefix(w, "--dir="):
 			viaC = true
-			d = optDir(d, operandOf(args[i]).after("="))
+			d, raw = optDir(d, raw, operandOf(args[i]).after("="))
 		default:
-			return d, viaC
+			return d, raw, viaC, args[i:]
 		}
 	}
-	return d, viaC
+	return d, raw, viaC, nil
 }
 
-// optDir is the directory an option value names, from prev; "" for a value the
-// hook cannot read.
-func optDir(prev string, v operand) string {
+// optDir is the directory an option value names, from prev, cleaned and as the
+// system resolves it; "" for a value the hook cannot read.
+func optDir(prev, prevRaw string, v operand) (d, raw string) {
 	if !v.ok {
-		return ""
+		return "", ""
 	}
-	return resolveDir(prev, v.text)
+	return resolveDir(prev, v.text), rawDir(prevRaw, v.text)
 }
 
 // isWorkTree reports whether dir is inside a git work tree.

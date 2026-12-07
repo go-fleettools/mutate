@@ -734,8 +734,22 @@ correct code. A gate that must always be waived teaches waiving.
 
 ⚠ **What it does not see**, said rather than implied:
 
-* it judges **HEAD**, so `gitpush origin other-branch` from another checkout is
-  judged by the wrong commit;
+* it judges **HEAD**, so it reads a push only in the form `gitpush [-u] [remote]
+  [HEAD | the branch checked out]` (with `-q`, `-v`, `--progress`, `-n`, `-f`,
+  `--force-with-lease`). Every other form — another branch, a refspec, a tag,
+  `--tags`, `--delete`, `--mirror`, two refs — is **refused as unread**, not
+  judged by the wrong commit. With no ref named, WHAT is sent is git's
+  configuration (`push.default`, a remote's push refspecs), which it does not
+  read;
+* a directory change in front of a push (`cd d && gitpush`, `gitpush -C d`) is
+  believed only once the file system confirms it — every directory on the way
+  exists and the path lands where its text says — and with no option on the
+  `cd`; otherwise the push is refused. A `cd` that fails on PERMISSIONS, or one
+  resolved through `CDPATH`, is still not seen;
+* a `git` command joined in front of a push is taken to move HEAD unless it is a
+  known reader (`log`, `show`, `grep`, `diff`, `status`, `ls-files`, `blame`,
+  `ls-tree`, `rev-parse`, `add`, a plain `fetch`): `git stash && gitpush` is
+  refused, run the push in its own call;
 * it does not see `ghmerge`, which merges by number with no tree here to hash —
   a branch merged that way was pushed, and the push is where it was judged;
 * a record is keyed by the guarded file only, so **deleting the test** that held

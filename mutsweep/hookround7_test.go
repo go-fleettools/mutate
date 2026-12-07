@@ -226,10 +226,13 @@ func TestDashCJudgesTheTargetNotTheSessionDirectory(t *testing.T) {
 	if code, _, why := hookOn(t, work, "gitpush origin feature"); code != 2 {
 		t.Fatalf("control: the unswept session directory is not refused (exit %d)\n%s", code, why)
 	}
+	// The clean clone has main checked out: a push names the branch checked out
+	// where it runs, or it is refused as unread (security review of b4f1ebf).
 	for _, cmd := range []string{
-		"gitpush -C " + cl + " -u origin feature",
-		"gitpush --dir " + cl + " -u origin feature",
-		"gitpush -C ../clean -u origin feature",
+		"gitpush -C " + cl + " -u origin main",
+		"gitpush --dir " + cl + " -u origin main",
+		"gitpush -C ../clean -u origin main",
+		"gitpush -C ../clean",
 	} {
 		if code, _, why := hookOn(t, work, cmd); code != 0 {
 			t.Errorf("%q from the unswept directory: exit %d, want 0 (the target is clean)\n%s", cmd, code, why)

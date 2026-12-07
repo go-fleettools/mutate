@@ -105,13 +105,16 @@ func TestAPhysicalCdIsNotFollowed(t *testing.T) {
 	dir := t.TempDir()
 	for line, unknown := range map[string]bool{
 		"cd sub":          false,
-		"cd -L sub":       false,
+		"cd -- sub":       false,
+		"cd -L sub":       true, // any option but --: the gate does not list what each shell gives cd
 		"cd -P sub":       true,
 		"cd -LP sub":      true,
 		"cd -P /abs":      true, // an absolute path does not make it known again
 		"pushd -P sub":    true,
 		"pushd sub":       false,
-		"cd -q sub":       false,
+		"cd -q sub":       true,
+		"pushd -n sub":    true,
+		"pushd -- sub":    false,
 		"x=1; cd -$x sub": true, // an option that is not read exactly
 	} {
 		_, c := r4walk(t, line, dir)

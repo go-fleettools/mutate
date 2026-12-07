@@ -91,6 +91,11 @@ func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {
 			continue
 		}
 		for i := range got {
+			// The route (hops, push words) has its own tests in hooksec4_test.go.
+			if got[i].route == nil {
+				t.Errorf("%q: push %d has no route", tc.cmd, i)
+			}
+			got[i].route = nil
 			if got[i] != tc.want[i] {
 				t.Errorf("%q: push %d = %+v, want %+v", tc.cmd, i, got[i], tc.want[i])
 			}
