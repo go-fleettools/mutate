@@ -262,7 +262,9 @@ func (t *triager) measure(pkgDir, tag string, overlay map[string]string, tests [
 func minCost(ctx context.Context, dir, bin, run string) (cost, error) {
 	var best cost
 	for i := 0; i < triageRuns; i++ {
-		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1")
+		// -test.paniconexit0, as go test passes it: a test that calls os.Exit(0)
+		// panics instead of ending the run early after printing a forged marker.
+		out, err := runIt(ctx, dir, bin, "-test.run", run, "-test.count=1", "-test.paniconexit0")
 		if err != nil {
 			return cost{}, fmt.Errorf("%s failed alone: %s", run, failureText(out))
 		}

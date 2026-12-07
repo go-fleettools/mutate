@@ -598,7 +598,14 @@ func visible(s string) string {
 // it quotes back. One half rune makes the report invalid UTF-8, and grep then
 // treats the whole file as binary and matches in silence. See lastOf.
 func trim(s string, n int) string {
-	return visible(trimRaw(s, n))
+	v := visible(trimRaw(s, n))
+	// An escape is wider than the byte it stands for: shorten the cut, still
+	// between characters of s, until the escaped text fits n.
+	for k := n; k > 1 && utf8.RuneCountInString(v) > n; {
+		k = max(k-(utf8.RuneCountInString(v)-n), 1)
+		v = visible(trimRaw(s, k))
+	}
+	return v
 }
 
 // trimRaw is trim before the result is made visible: the cut falls between
@@ -687,15 +694,31 @@ func (b *cappedBuffer) Bytes() []byte {
 // leftOut ends the line that says output was dropped between the two ends.
 const leftOut = "bytes left out]"
 
-// wasCut reports whether a capped output lost its middle. A test can print the
-// line itself; that only turns a verdict toward the stricter reading.
+// wasCut reports whether a capped output lost its middle: either by this
+// package's cappedBuffer ("[N bytes left out]" on a line of its own) or by
+// mutate's exitset.Capped, whose marker starts a line and is followed by the
+// tail on the same line. Both halves of a marker must sit on ONE line. A test can
+// print such a line itself; that only turns a verdict toward the stricter reading.
 func wasCut[S ~string | ~[]byte](out S) bool {
-	return strings.Contains(string(out), "\n[") && strings.Contains(string(out), " "+leftOut+"\n")
+	s := string(out)
+	for len(s) > 0 {
+		var line string
+		var ended bool
+		line, s, ended = strings.Cut(s, "\n")
+		if rest, ok := strings.CutPrefix(line, exitset.DroppedOpen); ok && strings.Contains(rest, exitset.DroppedClose) {
+			return true
+		}
+		if ended && strings.HasPrefix(line, "[") && strings.HasSuffix(line, " "+leftOut) {
+			return true
+		}
+	}
+	return false
 }
 
-// mutateKeep is what a mutant's run keeps at each end: mutate bounds the
-// command's output at 1 MiB + 1 MiB itself, so nothing of it is dropped here and
-// the verdict reader sees all of it.
+// mutateKeep is what a mutant's run keeps at each end. mutate bounds the
+// command's output at 1 MiB + 1 MiB itself and says so with exitset's marker, so
+// this keeps all of what mutate echoes (at most 2 MiB plus the marker, under
+// the 2 + 2 MiB kept here); wasCut reads mutate's marker as well as its own.
 const mutateKeep = 2 << 20
 
 // runBounded runs the command and, if the context ends first, kills what it

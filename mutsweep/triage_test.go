@@ -405,8 +405,15 @@ func TestATriageThatCannotRunSaysSo(t *testing.T) {
 	t.Run("a test that exits before the line is printed", func(t *testing.T) {
 		dir, r := good(t)
 		os.WriteFile(filepath.Join(dir, "exit_test.go"), []byte("package free\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestExit(t *testing.T) { os.Exit(0) }\n"), 0o644)
-		if got := run(dir, r); !strings.Contains(got, "printed no allocation line") {
+		if got := run(dir, r); !strings.Contains(got, "failed alone") || !strings.Contains(got, "os.Exit(0)") {
 			t.Error(got)
+		}
+	})
+	t.Run("a test that forges the line and exits", func(t *testing.T) {
+		dir, r := good(t)
+		os.WriteFile(filepath.Join(dir, "forge_test.go"), []byte("package free\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestForge(t *testing.T) {\n\tfmt.Fprintln(os.Stderr, \"\\nMUTSWEEP-ALLOCS 0 0\")\n\tos.Exit(0)\n}\n"), 0o644)
+		if got := run(dir, r); !strings.Contains(got, "failed alone") {
+			t.Errorf("a forged marker was believed: %s", got)
 		}
 	})
 	t.Run("no go.mod to build in", func(t *testing.T) {
