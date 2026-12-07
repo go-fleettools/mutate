@@ -1293,7 +1293,10 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	for i, g := range gone {
 		fresh, owed := gains(was, head, g.most, swept, g.fn, g.cond, g.body)
-		asked := -owed
+		// Whether the condition is still ASKED is a question of every copy, swept
+		// or not: the same count with each copy of the head taken as held.
+		stands, short := gains(was, head, g.most, func(fn, id string) int { return len(head[fn][id]) }, g.fn, g.cond, g.body)
+		asked := -short
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
 			room, asks := max(0, fresh[fn]), 0
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
@@ -1333,7 +1336,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					edges[i] = append(edges[i], s.first+k)
 				}
 			}
-			asked += min(asks, max(0, fresh[fn]))
+			asked += min(asks, max(0, stands[fn]))
 		}
 		// Its condition is asked by more copies than the base lost: one is new.
 		edited[i] = edited[i] || asked > 0
