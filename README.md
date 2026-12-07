@@ -827,7 +827,10 @@ held the first name: sweep the guard again under its new name, or make the
 rename a commit of its own. No move is followed from or onto a function the
 base holds: a base function the push gave a swept guard and then renamed is
 refused as a removal under its first name, and so is a branch function moved
-onto a name the base holds.
+onto a name the base holds. The working tree is read through a symbolic link:
+when the push's last commit does not exist yet, a file that is a link is judged
+on the text behind it, though the commit records the link; the next push reads
+what git recorded.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test

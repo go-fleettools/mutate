@@ -142,6 +142,10 @@ package main
 //     its body and that the sweep holds (4): which one "replaced" it is not known.
 //   - a guard whose condition AND body both changed is another guard: the old one
 //     is a removal, answered by a Refusal-Removed trailer.
+//   - the working tree is read THROUGH a symbolic link (worktree): a file that is
+//     a link reads as the file it points to, while the commit records the link. A
+//     push whose last commit does not exist yet is judged on the text behind the
+//     link; the next push reads the blob git recorded.
 //   - a push of more than maxRange commits is UNREAD while the ledger holds entries.
 //   - two sessions sweeping the same repository at the same instant can lose one's
 //     entries (read, add, rename).
