@@ -1054,7 +1054,12 @@ func alone(edges [][]int, rights int) []int {
 // does not have spares none (the eighth review, of #65): the base's guard
 // rewritten, then put back under another name or in another file, is the base's
 // guard lost AND the rewritten one lost, and it was read as neither.
-func gains(was, head, most state, in, cond, body string) (fresh map[string]int, owed int) {
+//
+// ⛔ A copy no sweep holds (swept says how many of a function's copies one does)
+// answers nothing, so it makes up for no loss of the base and spares none (the
+// ninth review, of #65): one unswept guard written where the base's stood paid
+// for the base's guard, which then answered, moved, for the swept one removed.
+func gains(was, head, most state, swept func(fn, id string) int, in, cond, body string) (fresh map[string]int, owed int) {
 	fresh = map[string]int{}
 	could := func(id string) bool {
 		c, b, _ := strings.Cut(id, "\x00")
@@ -1063,14 +1068,14 @@ func gains(was, head, most state, in, cond, body string) (fresh map[string]int, 
 	for fn, ids := range head {
 		for id, at := range ids {
 			if could(id) {
-				fresh[fn] += max(0, len(at)-len(was[fn][id]))
+				fresh[fn] += max(0, min(len(at)-len(was[fn][id]), swept(fn, id)))
 			}
 		}
 	}
 	spare := 0
 	for id, at := range head[in] {
 		if could(id) {
-			spare += max(0, len(at)-len(most[in][id]))
+			spare += max(0, min(len(at)-len(most[in][id]), swept(in, id)))
 		}
 	}
 	for fn, ids := range was {
@@ -1273,8 +1278,21 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	answer, rights := map[string]slots{}, 0
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
+	holds := map[string]int{} // the copies of the head a sweep holds, read once
+	swept := func(fn, id string) int {
+		n, counted := holds[fn+"\x00"+id]
+		if !counted {
+			for _, p := range head[fn][id] {
+				if sweepHolds(p) {
+					n++
+				}
+			}
+			holds[fn+"\x00"+id] = n
+		}
+		return n
+	}
 	for i, g := range gone {
-		fresh, owed := gains(was, head, g.most, g.fn, g.cond, g.body)
+		fresh, owed := gains(was, head, g.most, swept, g.fn, g.cond, g.body)
 		asked := -owed
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
 			room, asks := max(0, fresh[fn]), 0
@@ -1291,11 +1309,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
 					s.first = rights
-					for _, p := range head[fn][id] {
-						if sweepHolds(p) {
-							s.n++
-						}
-					}
+					s.n = swept(fn, id)
 					s.back = min(len(head[fn][id])-s.n, len(was[fn][id]))
 					rights += s.n + s.back
 					answer[fn+"\x00"+id] = s

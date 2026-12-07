@@ -88,6 +88,37 @@ func TestGainsTwoKindsMovedTogetherAreEachAnsweredByTheirOwn(t *testing.T) {
 var gainsBack = strings.ReplaceAll(r7Tightened, "\tif with == nil || *with < 0 {",
 	"\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif with == nil || *with < 0 {")
 
+// gainsThird is O with one guard of a third condition and the body of the base's.
+var gainsThird = strings.ReplaceAll(r5Base, "if with == nil {", "if with != nil && *with > 99 {")
+
+// The branch writes a tightened twin beside the base's guard of O, swept, then
+// replaces both with one guard of a third condition, swept clean. The tree that
+// held the twin held the base's guard too, so the base's guard is lost by this
+// push and the one new copy pays for it: nothing is left to answer for the twin.
+func TestGainsABaseGuardTheTreeStillHeldIsNotSpared(t *testing.T) {
+	work := r5Repo(t)
+	ciPut(t, work, "o.go", gainsBack)
+	ciSweep(t, work, "o.go", gainsBack)
+	ciCommit(t, work, "o.go", gainsBack)
+	ciWant(t, judged(t, work))
+	ciPut(t, work, "o.go", gainsThird)
+	ciClean(t, "o.go", gainsThird)
+	ciCommit(t, work, "o.go", gainsThird)
+	if got := removedOf(judged(t, work)); !slices7(got, "o.go:O  if with == nil || *with < 0") {
+		t.Errorf("the guard O lost is not refused: %q", got)
+	}
+}
+
+// The second rewrite of the base's guard, in its own function, held by no sweep:
+// it spares nothing and answers nothing, and the swept guard it replaced is gone.
+func TestGainsABaseGuardRewrittenTwiceUnsweptIsRefused(t *testing.T) {
+	work := gainsStart(t)
+	ciCommit(t, work, "o.go", gainsLoose)
+	if got := removedOf(judged(t, work)); !slices7(got, "o.go:O  if with == nil || *with < 0") {
+		t.Errorf("the guard O lost is not refused: %q", got)
+	}
+}
+
 // O's base guard was rewritten beside the guard One held; the push then puts the
 // base's guard back in O and takes One's out. The copy put back is the base's and
 // the rewritten one stood beside One's guard: neither answers for it, though O
