@@ -851,3 +851,32 @@ func TestEnsureRestoredSaysWhyItCouldNot(t *testing.T) {
 		t.Errorf("file = %q, want it restored", got)
 	}
 }
+
+// ⛔ An absolute -dir with a relative -run-in lost its leading "/": pathFrom has
+// no relative name for it, and filepath.Join(".", "/abs/x.go") is "abs/x.go", so
+// the sweep reported "cannot read Users/…/x.go".
+func TestAnAbsoluteDirWithARelativeRunInIsStillFound(t *testing.T) {
+	bin := stubMutate(t)
+	t.Setenv("STUB_EXIT", "7")
+	t.Setenv("STUB_OUT", "")
+	dir := t.TempDir()
+	write(t, dir, "x.go", oneGuard)
+	g := oneGuardOf(t, dir)[0]
+	if !filepath.IsAbs(g.dir) {
+		t.Fatalf("the fixture's dir %q is not absolute", g.dir)
+	}
+	got := oneMutation(config{dir: dir, runIn: ".", timeout: time.Minute, mutate: bin}, g, []string{"true"})
+	if strings.Contains(got.note, "cannot read") {
+		t.Errorf("verdict %q, note %q", got.verdict, got.note)
+	}
+}
+
+func TestUnderRunInKeepsAnAbsoluteNameAndJoinsARelativeOne(t *testing.T) {
+	abs := filepath.Join(t.TempDir(), "f.go")
+	if got := underRunIn(".", abs); got != abs {
+		t.Errorf("underRunIn(., %q) = %q", abs, got)
+	}
+	if got, want := underRunIn("run", "f.go"), filepath.Join("run", "f.go"); got != want {
+		t.Errorf("underRunIn = %q, want %q", got, want)
+	}
+}

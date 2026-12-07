@@ -782,3 +782,14 @@ func pathFrom(dir, runIn, file string) string {
 }
 
 func (g guard) pathFrom(runIn string) string { return pathFrom(g.dir, runIn, g.file) }
+
+// underRunIn is where the file is on disk, given what pathFrom returned. That is
+// relative to runIn, except when no relative name exists (an absolute -dir with
+// a relative -run-in): filepath.Join(".", "/abs/f.go") is "abs/f.go", the
+// leading slash silently dropped, so an absolute name is kept as it is.
+func underRunIn(runIn, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(runIn, p)
+}
