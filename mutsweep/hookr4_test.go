@@ -23,9 +23,9 @@ func r4args(t *testing.T, line string) (string, []*syntax.Word) {
 
 // r4walk reads a line as scanScript does, with no deadline, and returns what
 // the walk left: the result and the state.
-func r4walk(t *testing.T, line, dir string) (*scanResult, state) {
+func r4walk(t *testing.T, line, dir string) (*scanResult, walkState) {
 	t.Helper()
-	res, c := &scanResult{}, state{dir: dir}
+	res, c := &scanResult{}, walkState{dir: dir}
 	scanScript(res, line, &c, 0, false)
 	if len(res.unread) != 0 {
 		t.Fatalf("%q: unread with no deadline and no name: %q", line, res.unread)

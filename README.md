@@ -33,7 +33,7 @@ mutsweep: 38 refusals, 3m0s each at most, through "go test ./..."
 [15/38] SURVIVED    blob.go:347  used <= 0  12s
 ...
 
-38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung
+38 mutations: 15 caught, 0 caught by PANIC, 21 not mutants, 2 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED   blob.go:347  used <= 0
@@ -66,7 +66,7 @@ mutsweep: 5 refusals, 2m0s each at most, through "go test -count 1 ./..."
 [4/5] SURVIVED     map.go:861  !ok  13s
 [5/5] SURVIVED     map.go:1002  len(b) == 0  14s
 
-5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung
+5 mutations: 2 caught, 0 caught by PANIC, 0 not mutants, 2 survived, 1 hung, 0 unread
 ```
 
 That is a real run, and it is the answer to a report: those five lines were
@@ -224,10 +224,91 @@ The baseline costs one run of the command, against one per guard.
 | **SURVIVED** | the suite stayed green: nothing holds it |
 | **not a mutant** | neither mutation compiled (the deletion, then `false && (C)`, see below). Before the fallback this was often **half** of everything tried — 242 of 574 — and counting it either way is wrong |
 | **HUNG** | no answer in time. The guard is load-bearing *and* nothing says so: a timeout names no cause and costs a runner its whole budget |
+| **UNREAD** | the command's exit status says nothing about the mutation (runner down or busy, signal, unknown code, see below): no verdict, the sweep is incomplete, exit 5 |
 
 `caught`, `caught by PANIC`, `SURVIVED` and `HUNG` are the ones that decide the
 exit status: it is **non-zero** when anything survived, hung, or was caught only
 by a panic, so a sweep can stand as a CI gate.
+
+#### A non-zero exit is not always a failed test: UNREAD
+
+`go test` prints a final `FAIL` status when a package test fails
+([cmd/go, Test packages](https://pkg.go.dev/cmd/go#hdr-Test_packages); the page
+gives no number, and the exit status 1 is what the tool does in practice).
+A remote runner such as `offload test` exits 71 to 77 when its host is
+unreachable, overloaded, out of slots, or spoke a bad protocol, from the
+sysexits range 64 to 78 ([sysexits(3)](https://man.freebsd.org/cgi/man.cgi?query=sysexits)).
+Reading those as "the suite went red" counted a mutant nobody ran as **caught**,
+a false green. Now the exit status of the command is classified:
+
+| status | read as |
+| --- | --- |
+| 0 | the suite passed: SURVIVED |
+| in `-caught-exit` (default `1`) | a test failed: caught |
+| in `-unread-exit` (default `64-78`; wins over `-caught-exit`) | **UNREAD**: says nothing about the mutation |
+| killed by a signal, command not started, any other status (2, 99, 137...) | **UNREAD** |
+
+Lists are comma-separated numbers and ranges (`64-78,137`); overlapping lists or a
+malformed one are refused with exit 2. `mutate` itself exits **5** for an UNREAD
+mutant. `mutsweep` then reports the sweep as **INCOMPLETE**: exit **5** (it outranks
+survived), **no record is filed** (the older one is left alone, and the `-hook`
+gate does not clear), and each unread guard is listed with the last lines of its
+output. A baseline run with such a status is reported as infrastructure, not as
+a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
+
+**Limits, stated.** The status must reach `mutate` unwrapped.
+
+- A wrapper that collapses statuses defeats the classification: `go run ./wrapper`
+  exits 1 when its child exits 75, and `go test` exits 1 when its test binary is
+  killed by SIGKILL or the OOM killer. `mutate` reads the go command's own
+  output for these two: behind `go run` it classifies the `exit status N` line
+  the go command prints for the child (no such line, and no build failure, is
+  UNREAD: a child killed by a signal prints none), and for `go test` it requires
+  positive evidence before status 1 is a failed test: a `--- FAIL` line, a
+  `panic:` line, a `fatal error:` line (stack overflow, concurrent map writes),
+  a failed-test `-json` event, or a package `FAIL<TAB>pkg<TAB>0.1s` line with no
+  `signal:` line (code that calls `log.Fatal` prints only that; a killed binary
+  prints the same line, but beside `signal: killed`). Without it the mutant is
+  UNREAD. The go command is found at any position of the command, in command
+  position only (a word of the form `NAME=value`, or a path such as `/src:/go`
+  handed to `docker run`, is not it; the word must be followed by a go
+  subcommand), so `env GOPATH=$HOME/go go test`, `nice go test` and `go -C dir
+  test` are read too, as are `go1.N`, `go1.NrcM`, `gotip`, `GO.EXE` and
+  `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
+  reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
+  Any other wrapper (a shell script that exits 1 on any error, `make`)
+  is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
+  the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
+  a wrapper that fails silently is UNREAD.
+- The evidence is TEXT a test can print: a test that prints `panic: x` at the
+  start of a line and then gets killed reads as failed. It is exact only with
+  `go test -json`, whose events carry the test's own result.
+- `panic: test timed out` (`go test -timeout`) is no evidence: a slow suite is
+  not a held guard, so it is UNREAD, even beside a panic line, even after a
+  partial line (`working...panic: test timed out`). A test that printed
+  `--- FAIL:` BEFORE the timeout did fail: that is a verdict. A binary ended by
+  a signal (`signal: killed`, `SIGQUIT: quit`) is UNREAD before any
+  `[build failed]` text is read.
+- The output kept for the reading is capped at its first and last 1 MiB each.
+  On a capped output, the package `FAIL` line alone is not evidence (the timeout
+  panic that would withdraw it may be among the dropped bytes): only a failed
+  test, a panic or a `fatal error:` that survived counts.
+- A test binary run directly exits **2** on a panic. That is UNREAD unless you
+  pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
+  126 and above (a runner's or a shell's statuses, never a test's).
+- On Windows, statuses above 255 (NTSTATUS codes) cannot be listed and are
+  UNREAD, and a killed process may exit 1.
+- `mutate`'s own statuses are read first: status 5 is UNREAD whatever the
+  command printed (the phrase "DID NOT COMPILE" in a suite's output does not turn
+  it into "not a mutant"), and a status `mutate` does not define is UNREAD.
+
+**Records.** A record now stores a schema `version` and the `caught` and `unread`
+lists its sweep used. The `-hook` gate refuses a record whose `caught` list holds
+a status in 64-78 or 126 and above, refuses a record with a newer schema than it
+reads, and refuses a verdict it does not know. Records written before this
+change have no version and are still accepted (a known transition: they may
+hold false greens from the old reading, and cannot be told apart); re-sweep a
+file to replace its record.
 
 #### When the machine fails, there is no verdict
 
@@ -270,7 +351,7 @@ silently. So a red suite is read once more:
 ```console
 [5/5] caught by PANIC kn_fast.go:102  x < knFastMaxX  [< to <=]  1s  no test failed by an assertion (read from go test -json events)
 
-5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung
+5 mutations: 3 caught, 1 caught by PANIC, 0 not mutants, 1 survived, 0 hung, 0 unread
 
 what nothing holds:
   SURVIVED         kn_fast.go:89  s <= math.MaxFloat64  [<= to <]
@@ -711,6 +792,56 @@ is not gone when
   still has as many refusals of its own, and the edited line is what the sweep
   judges anyway.
 
+A refusal the branch itself wrote is in no base, so every sweep also files what it
+asked about in a ledger of the repository, and the push is judged against that
+too. There a refusal is identified **by its content in its function**: its
+normalised condition and the tokens of its body, in the file and the function
+that hold it. The line, the name of the branch and the commit the sweep ran at
+are no part of it.
+
+* An entry **counts** only while a tree the push held has, in one function, more
+  copies of that content than the base has there. The trees are those of the
+  commits of base..HEAD, and of the commits this branch was at, by its reflog,
+  that an amend, a reset or a rebase took out of the push. Which refs reach such
+  a commit is never asked: a backup branch, a tag or a stash hides nothing. A
+  draft no commit held and a guard of another unmerged branch of the same clone
+  remove nothing.
+* A content that counts is **gone** from its function when the head holds fewer
+  copies of it there than the push held at its most. A copy elsewhere does not
+  stand for it: not in another function, not in a file the build leaves out
+  (`//go:build ignore`, a foreign `_GOOS` suffix, a tag nobody sets), not in a
+  file built on fewer platforms. A function that moves whole, under another name
+  or into another file built at least where the old one was, keeps its guards.
+* It is **answered** only by a guard the head gained since, with the same
+  condition or the same body, that a sweep of the head's own bytes holds (a body
+  extended, a condition tightened, and swept again), or, when the push edited a
+  guard of the base and took the edit back, by that base guard. Anything else is
+  `refusal removed`.
+* A ledger, a commit or a file that cannot be read is **unread**, and unread is
+  refused, never judged as "nothing removed".
+
+What it costs: one `git ls-tree` per commit read and hundred files the push
+touches, one `git cat-file` per distinct blob, the reflogs, and three reads of
+refs. The commits taken out of the push are read in bulk, whatever their number
+(a rebase drops every commit of a branch once more): two git processes per
+hundred of them and one for all their files. A read is bounded at 1000 git
+processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
+commits; over a bound the push is **unread**, never judged in part and never
+left to the hook's timeout. The ledger is not pruned.
+Known limits: a commit amended away is read only while git still has it and one
+of three reflogs names it: HEAD's, back to its last checkout from another
+commit; the checked-out branch's; and that of each local branch standing on a
+commit of the push. Nothing else is read, so it is no longer seen after `git
+reflog expire` or `git gc`, once the branch that was at it is deleted or stands
+outside the push, or when reflogs were switched off while it was made; this
+guards against a mistake and a shortcut, not against someone who arranges the
+refs of a clone. A HEAD with no reflog is unread. What the remote's default
+branch reaches is upstream's: a rebase onto it that is undone removed nothing.
+A branch made
+by `checkout -b` at a commit holds what that commit holds; a file behind a
+custom build tag holds no copy; a function that moves and has a guard edited in
+the same commit is not followed.
+
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
 that asserts both sides of it, add a seam so a test can force the path, or
@@ -722,7 +853,9 @@ trailer in a commit of the pushed range:
 
 `<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
 to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable.
+reason answers nothing, and there is no variable. When two commits of the range
+answer for the same key, the newest is the one read: a later commit corrects a
+reason without rewriting history.
 
 ⚠ **Limits**, said rather than implied:
 

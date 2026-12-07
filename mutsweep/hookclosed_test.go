@@ -186,12 +186,12 @@ func TestNestedEvalIsRefusedFast(t *testing.T) {
 func TestScanRefusesAPanicAndATimeout(t *testing.T) {
 	var res scanResult
 	res.deadline = time.Now().Add(-time.Second) // already past
-	scanScript(&res, "true; gitpush origin feature", &state{}, 0, true)
+	scanScript(&res, "true; gitpush origin feature", &walkState{}, 0, true)
 	if len(res.unread) == 0 || !strings.Contains(strings.Join(res.unread, "\n"), "ran out of time") {
 		t.Errorf("a scan past its deadline must refuse: %v", res.unread)
 	}
 	res2 := scanResult{}
-	scanScript(&res2, "gitpush origin feature "+strings.Repeat("x", maxParsed+1), &state{}, 0, true)
+	scanScript(&res2, "gitpush origin feature "+strings.Repeat("x", maxParsed+1), &walkState{}, 0, true)
 	if len(res2.unread) == 0 {
 		t.Error("text beyond the parse budget must be refused")
 	}
@@ -243,7 +243,7 @@ func TestEvalPastTheParseBudgetIsRefusedUnjoined(t *testing.T) {
 	var res scanResult
 	res.deadline = time.Now().Add(time.Minute)
 	res.parsed = maxParsed - 10
-	scanScript(&res, "eval gitpush origin feature", &state{}, 0, false)
+	scanScript(&res, "eval gitpush origin feature", &walkState{}, 0, false)
 	if len(res.unread) == 0 {
 		t.Error("an eval whose text would exceed the budget must be refused")
 	}
@@ -251,13 +251,13 @@ func TestEvalPastTheParseBudgetIsRefusedUnjoined(t *testing.T) {
 	var past scanResult
 	past.deadline = time.Now().Add(time.Minute)
 	past.parsed = maxParsed - 5
-	scanScript(&past, "gitpush origin feature", &state{}, 0, false)
+	scanScript(&past, "gitpush origin feature", &walkState{}, 0, false)
 	if len(past.unread) != 1 || !strings.Contains(past.unread[0], "more text than the reader will parse") {
 		t.Errorf("text past the parse budget: %v", past.unread)
 	}
 	var ok scanResult
 	ok.deadline = time.Now().Add(time.Minute)
-	scanScript(&ok, "eval gitpush origin feature", &state{}, 0, false)
+	scanScript(&ok, "eval gitpush origin feature", &walkState{}, 0, false)
 	if len(ok.pushes) != 1 || len(ok.unread) != 0 {
 		t.Errorf("a small eval is read: %v %v", ok.pushes, ok.unread)
 	}

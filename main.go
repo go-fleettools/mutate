@@ -33,9 +33,14 @@
 //
 // It exits 0 only when the command FAILED, which is the point: a mutation
 // the tests survive is a hole, and this says so in those words.
+//
+// "Failed" means a status in -caught-exit (default 1, `go test`'s). Any other
+// non-zero status -- a remote runner's 71-77, a signal, an unknown 99 -- is
+// UNREAD: exit 5, never a kill. See -unread-exit.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -49,6 +54,7 @@ import (
 	"syscall"
 
 	"github.com/go-fleettools/mutate/internal/atomicwrite"
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -64,7 +70,22 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		"on a caught mutation, print the command's output to stdout. For mutsweep, which reads it to tell an assertion from a panic")
 	wantPass := fs.Bool("expect-pass", false,
 		"invert: succeed when the command still PASSES. For a mutation that must NOT matter")
+	unreadList := fs.String("unread-exit", exitset.DefaultUnread,
+		"exit statuses of the command that say NOTHING about the mutation (a remote runner's host-unreachable,\n"+
+			"overloaded, protocol failure): exit 5 instead of 0 or 1. LIST is `71-77,99`")
+	caughtList := fs.String("caught-exit", exitset.DefaultCaught,
+		"exit statuses that mean a test FAILED (go test: 1). Any other non-zero status is unread")
 	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	unread, uerr := exitset.Parse(*unreadList, exitset.DefaultUnread)
+	caught, cerr := exitset.Parse(*caughtList, exitset.DefaultCaught)
+	if err := errors.Join(uerr, cerr); err != nil {
+		fmt.Fprintln(stderr, "mutate:", err)
+		return 2
+	}
+	if n := exitset.Overlap(caught, unread); n != 0 {
+		fmt.Fprintf(stderr, "mutate: exit status %d is in both -caught-exit and -unread-exit\n", n)
 		return 2
 	}
 	cmd := fs.Args()
@@ -94,20 +115,57 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	}
 
 	c := exec.Command(cmd[0], cmd[1:]...)
-	out, runErr := c.CombinedOutput()
+	// The output is bounded: a suite that floods under a mutant must not take
+	// mutate down (and read as a crash). The head and the tail are kept.
+	buf := &exitset.Capped{Head: outputHead, Tail: outputTail}
+	c.Stdout, c.Stderr = buf, buf
+	runErr := c.Run()
+	out := buf.Bytes()
 	if err := m.restore(); err != nil {
 		// 4: the file still holds the mutation, whatever the command said.
 		return exitRestore
+	}
+
+	// ⛔ A NON-ZERO STATUS IS NOT YET "THE TEST FAILED". A remote runner exits
+	// 71-77 when its host is unreachable or overloaded, a killed command has no
+	// status at all, and read as failures they are kills: a false green sweep.
+	// Only a status the caller names as a test failure (default 1, go test's)
+	// counts; anything else is UNREAD, and says so with its own exit status.
+	// Read FIRST, before the output: the status is the authority, and text the
+	// command printed (a suite that mentions a compile error) must not outrank it.
+	unreadAnswer := func(why string) int {
+		fmt.Fprintf(stderr, "mutate: %s — UNREAD: the command %s, which is not a test failure (-caught-exit %s); "+
+			"this says nothing about the mutation\n", m.label(), why, *caughtList)
+		fmt.Fprint(stderr, indent(lastLines(string(out), 5)))
+		return exitUnread
+	}
+	if runErr != nil {
+		if why := unreadReason(cmd, runErr, out, buf, caught, unread); why != "" {
+			return unreadAnswer(why)
+		}
 	}
 
 	// A mutant that does not COMPILE is not a failing test, it is no test
 	// at all — and in a grep for FAIL the two look the same. Told apart
 	// here, because a compile error means the mutation was the wrong
 	// shape and has to be rewritten, not that the suite is sound.
-	if looksLikeBuildFailure(string(out)) {
+	// ⛔ Not when the binary was killed or timed out: a suite that printed
+	// `[build failed]` or an unindented `x.go:3:7: undefined: x` then died of
+	// SIGKILL would read as a mutation to rewrite, and says nothing instead.
+	if runErr != nil && exitset.Sub(cmd) == "test" && buf.EndedBySignal() {
+		return unreadAnswer("was ended by a signal or a -timeout expiry (its output says so, and shows no failed test)")
+	}
+	if runErr != nil && looksLikeBuildFailure(string(out)) {
 		fmt.Fprintf(stderr, "mutate: %s DID NOT COMPILE — rewrite the mutation, this proves nothing\n", m.label())
 		fmt.Fprint(stderr, indent(string(out)))
 		return 2
+	}
+
+	// ⛔ Status 1 from `go test` is a verdict only with a failed test or a panic
+	// to show for it: a test binary killed by SIGKILL exits 1 too.
+	if runErr != nil && noEvidence(cmd, buf) {
+		return unreadAnswer(fmt.Sprintf("exited with status %d but its output shows no failed test, no panic, no fatal error "+
+			"and no package FAIL line without a signal (a killed test binary)", exitCode(runErr)))
 	}
 
 	passed := runErr == nil
@@ -219,12 +277,90 @@ func (m *mutation) apply() error {
 	return nil
 }
 
+// How much of the command's output is kept: the first and the last MiB.
+const (
+	outputHead = 1 << 20
+	outputTail = 1 << 20
+)
+
 // Exit codes that say the MACHINE failed, apart from 1 (the suite survived) and
 // 2 (the mutation or the command line is wrong). mutsweep reads them.
 const (
 	exitEnvironment = 3 // the mutation could not be written
 	exitRestore     = 4 // the file could not be put back and still holds the mutation
+	exitUnread      = 5 // the command exited with a status that is not a test failure
 )
+
+func exitCode(err error) int {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode() // -1 when a signal ended it
+	}
+	return -1 // it never started
+}
+
+// unreadReason returns why the command's failure is not a test failure, or ""
+// when it is one.
+//
+// ⛔ Status alone is not enough for the go command, which collapses statuses:
+// `go run` exits 1 for any non-zero child and states the child's own status in
+// `exit status N`, which is the one classified; `go test` exits 1 when its test
+// binary is killed by a signal, so status 1 needs a failed test or a panic in the
+// output before it is a verdict about the code.
+func unreadReason(cmd []string, runErr error, out []byte, buf *exitset.Capped, caught, unread exitset.Set) string {
+	code := exitCode(runErr)
+	if exitset.Sub(cmd) == "run" && code == 1 {
+		if child, ok := exitset.ChildStatus(out); ok {
+			code = child
+			// ⛔ A wrapper's own `exit status 1` is a verdict of the wrapper, not of a
+			// test: a build error or a crash of the wrapper exits 1 too. Like
+			// `go test`, it needs the output of a failed run to be a failure.
+			if code == 1 && !buf.ShowsFailure() {
+				return "exited with status 1 behind go run, and its output shows no failed test, no panic, " +
+					"no fatal error and no package FAIL line without a signal"
+			}
+		} else if !looksLikeBuildFailure(string(out)) {
+			// ⛔ go run exits 1 for a child ended by a signal too, and then prints
+			// `signal: killed`, not `exit status N`. No status line, no build
+			// failure of the wrapper (the next step reads that): no verdict.
+			return "exited with status 1 behind go run, which printed no `exit status N` line for its child " +
+				"(a child ended by a signal, or a failure that is not its own)"
+		}
+	}
+	if exitset.Classify(code, caught, unread) == exitset.Unread {
+		if code != exitCode(runErr) {
+			return fmt.Sprintf("exited with status %d behind go run (go run itself exited %d)", code, exitCode(runErr))
+		}
+		return describeExit(runErr)
+	}
+	return ""
+}
+
+// noEvidence says that a `go test` failure shows neither a failed test nor a
+// panic, so its status 1 is not known to be a verdict about the code.
+func noEvidence(cmd []string, buf *exitset.Capped) bool {
+	return exitset.Sub(cmd) == "test" && !buf.ShowsFailure()
+}
+
+func describeExit(err error) string {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return "could not be started: " + err.Error()
+	}
+	if ee.ExitCode() < 0 {
+		return "was ended by a signal (" + ee.ProcessState.String() + ")"
+	}
+	return fmt.Sprintf("exited with status %d", ee.ExitCode())
+}
+
+// lastLines is the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
 
 func (m *mutation) restore() error {
 	m.mu.Lock()

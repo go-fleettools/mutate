@@ -68,7 +68,7 @@ func TestAWordWithoutABackslashIsNotCopied(t *testing.T) {
 // A plain literal word holds no substitution, and is passed over without a walk
 // of its tree: the same budget as above.
 func TestAPlainWordIsNotWalked(t *testing.T) {
-	s, c, w := &cmdReader{res: &scanResult{}}, &state{}, firstWord(t, "plain y")
+	s, c, w := &cmdReader{res: &scanResult{}}, &walkState{}, firstWord(t, "plain y")
 	if n := testing.AllocsPerRun(100, func() { s.substs(w, c) }); n != 0 {
 		t.Errorf("substs of a plain word allocates %v times", n)
 	}

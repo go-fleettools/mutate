@@ -264,8 +264,8 @@ func refuseUnreadPush(stderr io.Writer, segs []string) {
 	fmt.Fprintln(stderr, "a script written and run in the same line): run the push in its own call.")
 }
 
-// state is what the statements before a point have left behind.
-type state struct {
+// walkState is what the statements before a point have left behind.
+type walkState struct {
 	dir      string   // where the next command runs
 	unknown  bool     // dir cannot be told
 	exported []string // GIT_*, HOME=, XDG_CONFIG_HOME= and PATH= set for what follows
@@ -276,7 +276,7 @@ type state struct {
 }
 
 // fork is a copy that cannot write into the original's slice.
-func (c *state) fork() state {
+func (c *walkState) fork() walkState {
 	f := *c
 	f.exported = slices.Clip(c.exported)
 	return f
@@ -284,7 +284,7 @@ func (c *state) fork() state {
 
 // join takes what a branch that MAY have run left behind: a directory it
 // changed makes the directory unknown, the rest accumulates.
-func (c *state) join(f state) {
+func (c *walkState) join(f walkState) {
 	if f.unknown || f.dir != c.dir {
 		c.unknown = true
 	}
@@ -295,7 +295,7 @@ func (c *state) join(f state) {
 }
 
 // absorbMoved keeps a HEAD move from a scope whose other effects do not leak.
-func (c *state) absorbMoved(f state) {
+func (c *walkState) absorbMoved(f walkState) {
 	if c.moved == "" {
 		c.moved = f.moved
 	}
@@ -303,14 +303,14 @@ func (c *state) absorbMoved(f state) {
 
 // export records a word that sets a variable git (or the lookup of gitpush)
 // reads, when it is one.
-func (c *state) export(text string) {
+func (c *walkState) export(text string) {
 	c.mark("", text)
 }
 
 // mark records that a command (export, unset, read, a for loop) touches a
 // variable named by text (NAME or NAME=value): one git reads, or one the go
 // command reads.
-func (c *state) mark(verb, text string) {
+func (c *walkState) mark(verb, text string) {
 	if isEnvFlag(text) {
 		c.exported = append(c.exported, strings.TrimPrefix(verb+" "+text, " "))
 	}
@@ -328,7 +328,7 @@ func goEnvName(text string) bool {
 
 // exportWord records an export whose name the hook cannot read: it may be any
 // of the variables git reads.
-func (c *state) exportWord(w *syntax.Word) {
+func (c *walkState) exportWord(w *syntax.Word) {
 	if t, ok := wordText(w); !ok && !strings.Contains(t, "=") {
 		c.exported = append(c.exported, "an export it cannot read")
 		c.goEnv = true
@@ -343,7 +343,7 @@ type operand struct {
 }
 
 // chdir applies `cd arg` to the state.
-func (c *state) chdir(arg operand) {
+func (c *walkState) chdir(arg operand) {
 	t := arg.text
 	if c.noCD {
 		c.unknown = true
@@ -361,7 +361,7 @@ func (c *state) chdir(arg operand) {
 }
 
 // dirCmd applies cd, pushd, popd and chdir.
-func (c *state) dirCmd(base string, args []*syntax.Word) {
+func (c *walkState) dirCmd(base string, args []*syntax.Word) {
 	rest, taken := skipOpts(args, nil)
 	switch {
 	case base == "popd" || base == "chdir" || slices.ContainsFunc(taken, physicalFlag):
@@ -569,7 +569,7 @@ func scanCommand(command, cwd string) (pushes []push, unread []string) {
 	if scanFault != nil {
 		scanFault()
 	}
-	c := state{dir: cwd}
+	c := walkState{dir: cwd}
 	scanScript(res, command, &c, 0, false)
 	if res.wrote && res.nonInert {
 		res.judge("a command line that writes a file and runs something that is not an inert reader")
@@ -652,7 +652,7 @@ var openers = toSet("if", "while", "until", "case", "for", "select", "time", "fu
 // of the tool (zsh) reads constructs this parser (Bash's grammar) does not.
 // inherit is true for a string run by a script that names gitpush: what it runs
 // may be the name, passed as an argument.
-func scanScript(res *scanResult, src string, c *state, depth int, inherit bool) {
+func scanScript(res *scanResult, src string, c *walkState, depth int, inherit bool) {
 	if len(src) > maxScript || tooDeep(src) {
 		res.fail("a command too long or too deeply nested to read: " + clip(src))
 		return
@@ -947,14 +947,14 @@ func (s *cmdReader) unread(n syntax.Node, why string) {
 	}
 }
 
-func (s *cmdReader) stmts(list []*syntax.Stmt, c *state) {
+func (s *cmdReader) stmts(list []*syntax.Stmt, c *walkState) {
 	for _, st := range list {
 		s.stmt(st, c)
 	}
 }
 
 // branch walks statements that may or may not run.
-func (s *cmdReader) branch(list []*syntax.Stmt, c *state) {
+func (s *cmdReader) branch(list []*syntax.Stmt, c *walkState) {
 	f := c.fork()
 	s.stmts(list, &f)
 	c.join(f)
@@ -962,13 +962,13 @@ func (s *cmdReader) branch(list []*syntax.Stmt, c *state) {
 
 // scoped walks statements whose effects stay inside them (a subshell, a command
 // substitution): only a HEAD move is seen from outside.
-func (s *cmdReader) scoped(list []*syntax.Stmt, c *state) {
+func (s *cmdReader) scoped(list []*syntax.Stmt, c *walkState) {
 	f := c.fork()
 	s.stmts(list, &f)
 	c.absorbMoved(f)
 }
 
-func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
+func (s *cmdReader) stmt(st *syntax.Stmt, c *walkState) {
 	// a bound reached is a command not read whole: refused whatever it names
 	if s.depth >= maxDepth {
 		s.unread(st, "nested too deeply to read")
@@ -1005,7 +1005,7 @@ func (s *cmdReader) stmt(st *syntax.Stmt, c *state) {
 	s.cmd(st, c)
 }
 
-func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
+func (s *cmdReader) cmd(st *syntax.Stmt, c *walkState) {
 	switch x := st.Cmd.(type) {
 	case *syntax.CallExpr:
 		s.call(st, x, c)
@@ -1070,7 +1070,7 @@ func (s *cmdReader) cmd(st *syntax.Stmt, c *state) {
 	}
 }
 
-func (s *cmdReader) ifClause(x *syntax.IfClause, c *state) {
+func (s *cmdReader) ifClause(x *syntax.IfClause, c *walkState) {
 	s.stmts(x.Cond, c)
 	s.branch(x.Then, c)
 	if x.Else != nil {
@@ -1082,7 +1082,7 @@ func (s *cmdReader) ifClause(x *syntax.IfClause, c *state) {
 
 // binary walks && || | |&. The left side of && and || runs, the right side may
 // not; both sides of a pipe run in subshells.
-func (s *cmdReader) binary(b *syntax.BinaryCmd, c *state) {
+func (s *cmdReader) binary(b *syntax.BinaryCmd, c *walkState) {
 	if b.Op != syntax.Pipe && b.Op != syntax.PipeAll {
 		s.stmt(b.X, c)
 		s.branch([]*syntax.Stmt{b.Y}, c)
@@ -1155,7 +1155,7 @@ func (s *cmdReader) stdinMentions(st *syntax.Stmt) bool {
 // funcDecl reads a function definition. The body runs where the function is
 // CALLED, in a state the hook does not follow, so a body that holds a push (or
 // one the hook cannot read) is refused at the definition.
-func (s *cmdReader) funcDecl(x *syntax.FuncDecl, c *state) {
+func (s *cmdReader) funcDecl(x *syntax.FuncDecl, c *walkState) {
 	if x.Name != nil { // an anonymous function has none
 		switch x.Name.Value {
 		case "cd", "pushd", "popd", "chdir":
@@ -1177,7 +1177,7 @@ func (s *cmdReader) funcDecl(x *syntax.FuncDecl, c *state) {
 
 // substs walks the command and process substitutions inside a node, each as a
 // scope of its own.
-func (s *cmdReader) substs(node syntax.Node, c *state) {
+func (s *cmdReader) substs(node syntax.Node, c *walkState) {
 	if w, ok := node.(*syntax.Word); ok && len(w.Parts) == 1 {
 		if _, plain := w.Parts[0].(*syntax.Lit); plain { // nothing to run: the common case
 			return
@@ -1206,7 +1206,7 @@ func (s *cmdReader) substs(node syntax.Node, c *state) {
 }
 
 // call reads a simple command.
-func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *state) {
+func (s *cmdReader) call(st *syntax.Stmt, x *syntax.CallExpr, c *walkState) {
 	for _, a := range x.Assigns {
 		s.substs(a, c)
 	}
@@ -1425,7 +1425,7 @@ func autoCD(dir, word string) bool {
 // effects notes what a command does to the world beyond its own text: it runs
 // a program (the go command included, which runs what its flags and variables
 // name), or it writes a file. See the header.
-func (s *cmdReader) effects(st *syntax.Stmt, base string, in bool, u unwrapped, c *state) {
+func (s *cmdReader) effects(st *syntax.Stmt, base string, in bool, u unwrapped, c *walkState) {
 	quiet := quietBuiltins[base] || base == "gitpush" // a gitpush is read and judged itself
 	switch {
 	case goLike(base):
@@ -1507,7 +1507,7 @@ func setsHooksPath(args []*syntax.Word) bool {
 // goQuiet reports a go command that runs nothing: see goReadOnly. An
 // environment assignment, a GOFLAGS or a GOENV makes any go command run what
 // they name.
-func goQuiet(base string, u unwrapped, c *state) bool {
+func goQuiet(base string, u unwrapped, c *walkState) bool {
 	return !u.assigned && !c.goEnv && goReadOnly(base, u.argv[1:])
 }
 
@@ -1603,7 +1603,7 @@ func lits(words []*syntax.Word) []string {
 
 // run reads a command line given as text, in a scope of its own, with what the
 // command that runs it sets for it.
-func (s *cmdReader) run(line operand, f *state, u unwrapped) {
+func (s *cmdReader) run(line operand, f *walkState, u unwrapped) {
 	if !line.ok {
 		s.res.judge("a command line it cannot read")
 		if s.mention && len(s.res.unread) < maxUnread {
@@ -1617,7 +1617,7 @@ func (s *cmdReader) run(line operand, f *state, u unwrapped) {
 }
 
 // sub reads a script held in a string.
-func (s *cmdReader) sub(src string, f *state) {
+func (s *cmdReader) sub(src string, f *walkState) {
 	// the depth bound is held by stmt, which refuses what the script names
 	scanScript(s.res, src, f, s.depth+1, s.mention)
 }
@@ -1628,7 +1628,7 @@ var shellValued = []string{"-o", "-O", "--rcfile", "--init-file"}
 // shell reads `sh -c "…"` by parsing the string; any other way of running text
 // (a script on stdin, a heredoc, a file named after gitpush) is refused when the
 // statement names gitpush.
-func (s *cmdReader) shell(st *syntax.Stmt, u unwrapped, f *state) {
+func (s *cmdReader) shell(st *syntax.Stmt, u unwrapped, f *walkState) {
 	rest, taken := skipOpts(u.argv[1:], shellValued)
 	if len(rest) > 0 && slices.ContainsFunc(taken, isDashC) {
 		if s.stdinMentions(st) {
@@ -1654,7 +1654,7 @@ func isDashC(w *syntax.Word) bool {
 }
 
 // eval reads its arguments, joined, as a command line of the SAME shell.
-func (s *cmdReader) eval(u unwrapped, f, c *state) {
+func (s *cmdReader) eval(u unwrapped, f, c *walkState) {
 	args := u.argv[1:]
 	if len(args) > 0 && lit(args[0]) == "--" {
 		args = args[1:]
