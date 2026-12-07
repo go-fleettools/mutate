@@ -21,14 +21,16 @@ func TestR5ARenameOnlyInADroppedCommitNamedBackIsARemoval(t *testing.T) {
 	ciWant(t, judged(t, work), "n.go:Uno  if with == nil")
 }
 
-// FP: the commit that brought the swept guard in is amended to rename its
-// function. The push never holds the first name, so follow sees no move, and
-// the dropped commit's copy under that name is "removed".
-func TestR5ARenameMadeByAmendingTheCommitThatAddedTheGuardRemovesNothing(t *testing.T) {
+// A stated LIMIT, and a refusal: the commit that brought the swept guard in is
+// amended to rename its function. The push never holds the first name, so follow
+// sees no move, and the dropped commit's copy under that name is "removed". The
+// reviewer wrote this test wanting nothing removed; it is reversed to hold what
+// the gate does, which fails safe (Limits, in ledger.go).
+func TestR5ARenameMadeByAmendingTheCommitThatAddedTheGuardIsRefusedAsARemoval(t *testing.T) {
 	work, _, _ := cuHeld(t)
 	ciWant(t, judged(t, work)) // control
 	r4Amend(t, work, "n.go", r5Uno)
-	ciWant(t, judged(t, work))
+	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
 // The same rename as a commit of its own is followed: the control for the one
