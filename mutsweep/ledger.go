@@ -1432,8 +1432,10 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// and stands for that guard, and nothing else: one copy, one guard of the base.
 	open := func(slots []int, to int) []int {
 		return slices.DeleteFunc(slots, func(r int) bool {
-			i, taken := sparer[r]
-			return taken && i != to
+			if i, taken := sparer[r]; taken && i != to {
+				return true
+			}
+			return false
 		})
 	}
 	// One slot is named once to a demand, however many removals it counts for.
