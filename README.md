@@ -835,7 +835,13 @@ lost is read as moved to one swept copy of that kind the head gained elsewhere,
 and the other new copies answer. So when a push takes a swept guard of the
 branch out, deletes or edits a base guard and writes a guard of that kind new,
 one new copy answers nothing, and a `Refusal-Removed` trailer answers the
-removal; a push that only moves a base guard removes nothing here. A function that leaves is held by any new function
+removal; a push that only moves a base guard removes nothing here. The base's
+loss is paid once for the whole push, before any removal is answered: one new
+copy never pays it for one removal and answers another, wherever its file sorts.
+An edit of a base guard where it stands that no sweep holds is a base guard
+lost as well: beside the changed refusal never swept, the ledger also names a
+removal that a new copy of that kind would have answered, until the edit is
+swept. A function that leaves is held by any new function
 arriving in the same commit with the same guards: a rename that drops a swept
 guard, in the commit that adds an unrelated function holding a copy of it,
 reads as a move and is not refused. The working tree is read through a symbolic link:
