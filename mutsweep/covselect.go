@@ -276,6 +276,7 @@ func goflagsVet(env string) string {
 		return "the value is quoted, which is not read"
 	}
 	words := strings.FieldsFunc(env, goflagsSep)
+	hasRun, hasSkip := false, false
 	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if !strings.HasPrefix(w, "-") || w == "-" {
@@ -288,6 +289,12 @@ func goflagsVet(env string) string {
 		// -skip stays in the environment of every command below, so the
 		// selection skips what the full command skips; it needs no reading.
 		case valueFlags[name] || name == "run" || name == "skip":
+			if name == "run" {
+				hasRun = true
+			}
+			if name == "skip" {
+				hasSkip = true
+			}
 			if !hasValue {
 				i++
 				if i >= len(words) {
@@ -297,6 +304,11 @@ func goflagsVet(env string) string {
 		default:
 			return "the flag " + w + " is not one coverage selection understands"
 		}
+	}
+	// Both narrow the set of tests: a test -run lists can be one -skip removes,
+	// which then leaves no profile and would read as "no test covers the line".
+	if hasRun && hasSkip {
+		return "-run and -skip together select tests that are not read"
 	}
 	return ""
 }

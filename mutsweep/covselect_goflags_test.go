@@ -62,7 +62,9 @@ func TestGoflagsVet(t *testing.T) {
 		{"-u", true},
 		{"-w", true},
 		{"-changed", true},
-		{"-run=^TestKill$ -skip=^TestKill$", false},
+		{"-run=^TestKill$ -skip=^TestKill$", true},
+		{"-test.skip=B --run A", true},
+		{"-skip=B -skip=C", false},
 		{"-skip ^TestKill$ -test.skip=^B$", false},
 		{"-skip", true},
 		{"-count", true},
@@ -150,6 +152,24 @@ func TestCollectCoverageRunsItsGoCommandsUnderTheVettedGOFLAGS(t *testing.T) {
 				t.Errorf("GOFLAGS after: %q, want %q", got, c.env)
 			}
 		})
+	}
+}
+
+// A file system is asked once however many of the three directories name it, and
+// an unset GOCACHE is not asked: whatever the environment the suite runs in.
+func TestCheckFreeSpaceAsksEachDirectoryOnce(t *testing.T) {
+	old := freeBytes
+	t.Cleanup(func() { freeBytes = old })
+	dir := t.TempDir()
+	for _, cache := range []string{"", dir} {
+		t.Setenv("TMPDIR", dir)
+		t.Setenv("GOCACHE", cache)
+		var asked []string
+		freeBytes = func(d string) (uint64, error) { asked = append(asked, d); return 1 << 40, nil }
+		cfg := config{dir: dir, runIn: dir, minFreeMB: 1}
+		if err := checkFreeSpace(cfg); err != nil || len(asked) != 1 {
+			t.Errorf("GOCACHE=%q: err %v, asked %v, want one question", cache, err, asked)
+		}
 	}
 }
 
