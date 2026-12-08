@@ -69,6 +69,28 @@
 // A baseline with such a status is reported as infrastructure, not as a red
 // suite. HUNG keeps its own meaning (the per-mutant timeout).
 //
+// # A TEST THAT STOPS A PANIC IS REFUSED
+//
+// A test that recovers a panic and reports it with t.Errorf turns a PANIC kill
+// into an assertion kill, so "caught" would be printed for a mutant that died by
+// luck. The sweep exits 2 before running anything, naming every file:line, and
+// files no record, when it reads in the *_test.go files of the swept directory
+// and of every package of the module that reaches it and that the command runs,
+// in the production helper functions only the tests use, or in a helper package
+// of the same module that the tests import and production does not: a call of
+// the builtin recover(); testify's or gomega's panic assertions (Panics,
+// NotPanics, Panic...); or a defer or t.Cleanup function that reaches Fatal,
+// Skip, Goexit, os.Exit or testify's require, followed by name through the
+// module. It does NOT see a helper outside the module or a function value passed
+// as a parameter. The command is read by an allowlist of go test flags, GO*
+// variables and local package patterns: -overlay, -modfile, -toolexec, -exec,
+// -json and GOTRACEBACK are refused, and so is a file it cannot parse or a tree
+// over its read bounds. The push gate runs the same scan on
+// the commit it judges. A test that deliberately asserts a production panic
+// waives its own line with `// mutsweep:recover-ok <reason>` on the line of the
+// call; a waiver on a line with none is refused too. There is no switch. See
+// recover.go for the exact rules and limits.
+//
 // # BOUNDARY MUTATIONS
 //
 //	mutsweep -mutate boundary -- go test ./...
@@ -222,6 +244,18 @@ func run(argv []string, stdout, stderr io.Writer) int {
 			}
 		}
 		return code
+	}
+	why, inScope := readCommand(cmd, cfg.runIn)
+	if why == "" {
+		why = runInRefusal(guards, cfg.runIn)
+	}
+	if why != "" {
+		fmt.Fprintln(stderr, "mutsweep:", why)
+		return 2
+	}
+	if err := newScanner(diskSource).refuse(guards, inScope); err != nil {
+		fmt.Fprintln(stderr, "mutsweep:", err)
+		return 2
 	}
 	return sweep(cfg, guards, cmd, stdout, stderr)
 }

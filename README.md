@@ -277,7 +277,10 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
   reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
   Any other wrapper (a shell script that exits 1 on any error, `make`)
-  is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
+  is not read and is trusted by `mutate`. `mutsweep` does not sweep with one: its
+  command must be `go test` or `offload test` (see the recover() scan below),
+  because a wrapper can set build flags the scan never sees. Behind `go run`, a
+  child's `exit status 1` needs
   the same evidence as `go test` (a wrapper's build error or crash exits 1 too):
   a wrapper that fails silently is UNREAD.
 - The evidence is TEXT a test can print: a test that prints `panic: x` at the
@@ -295,7 +298,9 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   test, a panic or a `fatal error:` that survived counts.
 - A test binary run directly exits **2** on a panic. That is UNREAD unless you
   pass `-caught-exit 1,2`. mutsweep refuses a `-caught-exit` holding 64-78 or
-  126 and above (a runner's or a shell's statuses, never a test's).
+  126 and above (a runner's or a shell's statuses, never a test's). Since
+  mutsweep refuses a command that is not `go test` or `offload test`, a runner
+  with statuses of its own reaches a sweep only through `offload test`.
 - On Windows, statuses above 255 (NTSTATUS codes) cannot be listed and are
   UNREAD, and a killed process may exit 1.
 - `mutate`'s own statuses are read first: status 5 is UNREAD whatever the
@@ -429,6 +434,110 @@ hand:
   unchanged: it is something a test *printed*. Found by
   `FuzzReadersKeepAVerdictAboutATest`; measured in `panic_test.go`, where the
   whole suite was green on the old code for both inputs.
+
+#### A test that calls `recover()` is refused
+
+`recover()` in the swept package's tests turns the panic of a deleted guard back
+into an ordinary failure: the test reports it with `t.Errorf`, the run prints
+`--- FAIL`, and the mutant reads as **caught by assertion** when the guard is in
+truth held only by the panic. Measured on `weft-ha-postgresql` v0.7.0, which had
+`recover()` in four test helpers: 12 of 12 mutants "caught"; with the `recover()`
+removed (v0.7.1) the same 12 were `PANIC`. mutsweep cannot tell, from the output
+of a run, a failure the test meant from one it caught on the way down, so it does
+not print a verdict it cannot vouch for: it **refuses the sweep**.
+
+- It reads, with `go/ast`, four kinds of site: a call of the builtin `recover()`;
+  testify's `Panics`, `PanicsWithValue`, `PanicsWithError`, `NotPanics` (and `f`
+  variants) in a file that imports testify, and gomega's `Panic`/`PanicWith`; a
+  `defer`, or a `Cleanup` call, whose function **reaches** something that ends
+  the goroutine or the process (`Fatal*`, `FailNow`, `Skip*`, `Goexit`, `Exit`,
+  anything of testify's `require`, or a third-party function whose source is not
+  read); and a fail-now method, a recovering assertion or `Cleanup` held as a
+  **value** (`f := t.Fatal`, `check := assert.NotPanics`, an assertion in a
+  table, `later := t.Cleanup`), because it is called later under another name. Reach is followed by name
+  through the functions, methods, package variables and local bindings of the
+  module (`fail := func() { t.FailNow() }; defer fail()`), not by a list of
+  spellings. The kinds match by name, so they over-report; a selector the type
+  checker resolves to a struct **field** (a field named `Skip`) is not a site.
+- Where: every `*_test.go` of the swept files' directory **and of every package
+  of the module that can reach the swept one and that the command runs**
+  (internal and external `_test` packages alike, built or not, because a tag that
+  is on in CI makes it live); the functions of those directories' non-test files
+  that a test mentions, or that non-test code does not mention outside their own
+  declaration; and every non-test file of a package **of the same module** that
+  the tests import and production does not. A package of the module that the
+  tests **and** production both import is read as production files are: for the
+  functions a test mentions. Only a file with no build condition
+  makes a package "production", makes a selector a field, hides a
+  dot-imported name behind a declaration of the package, or counts as
+  production using a function: the condition is asked of `go/build` for a platform that does not
+  exist, so a `//go:build` line, a `_GOOS`/`_GOARCH` suffix (every one the
+  toolchain knows), cgo, and a name the go command ignores (`_x.go`, `.x.go`)
+  all leave the file out. A `recover()` in production code stays allowed.
+- It refuses rather than guess: a `.go` file of the module that does not parse
+  (test or not, any package), a `go.mod` that is not a regular file or whose
+  `module` directive (line or block form) it cannot read (the file is cut into
+  tokens as the go command cuts it; two `module` directives, a block left open,
+  a parenthesis out of place, a `/* */` comment or a string with a backslash
+  refuse), a directory that the pushed commit holds as a symbolic link, a
+  submodule or a file (`-hook` reads the commit, which has nothing below it),
+  a path the commit cannot answer for (`-hook` only: no `go.mod` in the
+  commit at or above the directory, an imported directory of the module that the commit does not
+  hold under that exact spelling, case included, or a commit with two
+  directories or two `.go` files that differ by case only: a file system that
+  folds case builds what the commit does not show), a `-run-in` directory
+  in another module, more than 20000 files or 8 MiB per file in one directory,
+  or more than 100000 files and directories or 256 MiB in all.
+- A package-level `recover` never exempts a call (whether it holds depends on the
+  build, which the scan cannot read; waive the rare legitimate case); a local or a
+  parameter named `recover` shadows it, a method `x.recover()` is not a call.
+- Refusal is exit 2, `file:line` for every site on stderr, **no** baseline, no
+  mutant run, no verdict, no record filed. `-hook` runs the same scan on the
+  commit it judges (`HEAD`, not the working tree) for every pushed file whose
+  guards the push changed, and refuses; a push that changes only tests is not
+  judged. The command must be `[env K=V...] go test ...` or `offload test
+  [offload flags] ...`; any other (a shell, a Makefile) is refused because it may
+  set build flags this tool cannot read. The program is the bare name `go` or
+  `offload`, or the absolute path of the file that name finds on this tool's
+  `PATH`: another file called `go` is a wrapper (`go.exe` is the bare name on
+  Windows only), and `PATH` set through `env` is refused. `GOTOOLCHAIN` can
+  make the go command run another file of the `PATH`: unless `go env
+  GOTOOLCHAIN` (with the command's own variables) answers `local`, a `PATH`
+  entry named `go1...` or `...-go1...` is refused, as is a `PATH` directory
+  that cannot be listed; `env GOTOOLCHAIN=local go test ...` clears it. The
+  host an `offload test` runs on is not checked for this. The command is read
+  by an **allowlist**:
+  the `go test` flags this tool knows (`-v`, `-race`, `-short`, `-failfast`,
+  `-cover*`, `-count`, `-run`, `-skip`, `-timeout`, `-tags`, `-p`, `-parallel`,
+  `-cpu`, `-shuffle`, `-bench*`, `-vet`, `-mod`, `-buildvcs`, `-trimpath`,
+  `-fullpath`, `-msan`, `-asan`, `-modcacherw`, `-a`), in the command and in
+  `GOFLAGS` (the variable itself and `go env GOFLAGS`), and the package patterns
+  `.`, `./dir`, `./dir/...`. Every other flag is refused: `-overlay`, `-modfile`
+  and `-C` change the sources, `-toolexec` and `-exec` the programs, `-c`, `-o`
+  and `-list` whether tests run, `-json` the lines the verdict is read from;
+  flags of the test binary go after `-args`. A `GO*` variable set by the command
+  outside a short list (`GOMAXPROCS`, `GOGC`, `GODEBUG`, `GOOS`, `GOARCH`...) is
+  refused too, `GOTRACEBACK` first: `none` removes the goroutine trace that tells
+  a panic from an assertion. The sweep also sets `GOTRACEBACK=single` for the
+  runs it starts, and reads a panic printed with no trace as a panic. For
+  offload, forwarding `GOFLAGS` is refused, and the remote GOFLAGS is pinned
+  empty by offload's agent. The scan refuses a `.go` name that is not a regular
+  file.
+- The waiver is a comment **on the same line as the site** (physical line,
+  `//line` directives are ignored): `// mutsweep:recover-ok <reason>`. The reason
+  is required (a bare `mutsweep:recover-ok` waives nothing), `/* */` is not read,
+  and a waiver on a line of a test or helper package with no site is itself
+  refused, so a waiver cannot outlive the call it excused. There is no environment
+  variable and no flag that skips the check.
+- **Not seen**: a helper outside the module (`replace` and workspace directives
+  are not followed), a function of a package production also imports that no
+  test names, a function value
+  received as a parameter, held in a struct field or behind an interface, a
+  method of a type declared outside the module, a test that re-executes its own
+  binary, cgo, the files of the remote host of `offload test`, or a site added to
+  the tests after a sweep: a record is keyed by the guarded file's bytes alone
+  (see `-hook`). This is a lint: a verdict no test could erase would need the
+  mutant to leave a marker, which mutsweep does not instrument.
 
 #### Known false alarms (safe direction)
 
@@ -693,7 +802,11 @@ package with its own `TestMain` is reported as "triage not run".
 
 The triage builds the package's tests with the sweep command's build tags: the
 `-tags` of a `go test` command, or `-tags a,b` of mutsweep itself when the
-command is a wrapper (`go run ./internal/testboth`) that passes a tag. A test
+command has no `-tags` flag of its own (the last one in the command is read,
+in either spelling). A
+wrapper that passes a tag itself (`go run ./internal/testboth`) is refused
+before the sweep starts, like every command that is not `go test` or
+`offload test`. A test
 behind a tag is invisible to a build without it; with no test under the tags
 tried, the line says "triage not run: ... has no test under <the tags tried>".
 

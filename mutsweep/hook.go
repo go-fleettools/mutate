@@ -43,7 +43,11 @@ package main
 // ⚠ It judges what HEAD is, so `gitpush origin other-branch` from a checkout of
 // a different branch is judged by the wrong commit. ⚠ It does not see `ghmerge`,
 // which merges by number with no tree here to hash; a branch merged that way
-// was pushed, and the push is where it was judged. ⚠ A record is keyed by the
+// was pushed, and the push is where it was judged. ⚠ For each file it judges it
+// also runs the recover() scan (recover.go) on the commit's tree and refuses a
+// tree whose tests stop a panic, whatever the record says; a push that changes
+// only tests, with no refusal changed in a non-test file, is not judged at all.
+// ⚠ A record is keyed by the
 // guarded file only (record.go says why): deleting the test that held a guard
 // does not invalidate the record.
 //
@@ -244,6 +248,7 @@ type verdictOf struct {
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	scan      *recScan            // the recover() scan of the commit: one listing and one read budget for the push
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -423,6 +428,16 @@ func judgeFile(v *verdictOf, base, f string) {
 	}
 	if len(mine) == 0 {
 		return // the push changed no refusal here: nothing of its own to cover
+	}
+	// The recover() scan, on the commit the push sends: a record made while the
+	// tests were clean must not vouch for tests that now stop a panic. A scan that
+	// cannot read refuses, like the sweep.
+	if v.scan == nil {
+		v.scan = newScanner(gitSource(v.root))
+	}
+	if err := v.scan.refuse([]guard{{dir: d, file: name}}, nil); err != nil {
+		v.refused[f] = append(v.refused[f], err.Error())
+		return
 	}
 	rec, ok, err := lookupRecord(contentKey(src))
 	if err != nil {
