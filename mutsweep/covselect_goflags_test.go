@@ -62,7 +62,9 @@ func TestGoflagsVet(t *testing.T) {
 		{"-u", true},
 		{"-w", true},
 		{"-changed", true},
-		{"-run=^TestKill$ -skip=^TestKill$", true},
+		{"-run=^TestKill$ -skip=^TestKill$", false},
+		{"-skip ^TestKill$ -test.skip=^B$", false},
+		{"-skip", true},
 		{"-count", true},
 		{"-run", true},
 		{"-list", true},
@@ -148,5 +150,31 @@ func TestCollectCoverageRunsItsGoCommandsUnderTheVettedGOFLAGS(t *testing.T) {
 				t.Errorf("GOFLAGS after: %q, want %q", got, c.env)
 			}
 		})
+	}
+}
+
+// -json may come from GOFLAGS; the last one wins, GOFLAGS being read first.
+func TestAsksForJSONReadsGOFLAGS(t *testing.T) {
+	t.Setenv("GOENV", "off")
+	for _, c := range []struct {
+		flags string
+		cmd   string
+		want  bool
+	}{
+		{"-json", "go test ./...", true},
+		{"--json=true -v", "go test ./...", true},
+		{"-json=false", "go test ./...", false},
+		{"-json=maybe", "go test ./...", false},
+		{"-json", "go test -json=false ./...", false},
+		{"-json=false", "go test -json ./...", true},
+		{"-json", "go test -run X -- -json=false", true},
+		{"-json", "go vet ./...", false},
+		{"-v", "go test ./...", false},
+		{"", "go test ./...", false},
+	} {
+		t.Setenv("GOFLAGS", c.flags)
+		if got := asksForJSON(strings.Fields(c.cmd)); got != c.want {
+			t.Errorf("GOFLAGS=%q %q: %v, want %v", c.flags, c.cmd, got, c.want)
+		}
 	}
 }

@@ -285,7 +285,9 @@ func goflagsVet(env string) string {
 		name = strings.TrimPrefix(name, "test.")
 		switch {
 		case boolFlags[name]:
-		case valueFlags[name] || name == "run":
+		// -skip stays in the environment of every command below, so the
+		// selection skips what the full command skips; it needs no reading.
+		case valueFlags[name] || name == "run" || name == "skip":
 			if !hasValue {
 				i++
 				if i >= len(words) {

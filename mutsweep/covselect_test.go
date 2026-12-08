@@ -432,7 +432,7 @@ func TestCollectCoverageFallsBack(t *testing.T) {
 	}{
 		{"not go test", func(*tool) {}, []string{"make", "test"}, "not `go test`"},
 		{"GOFLAGS holds a word of another subcommand", func(f *tool) { f.goflags = "-u -run=^TestA$" }, cmd, "GOFLAGS: the flag -u is not one"},
-		{"GOFLAGS holds a -skip", func(f *tool) { f.goflags = "-skip=^TestA$" }, cmd, "GOFLAGS: the flag -skip=^TestA$ is not one"},
+		{"GOFLAGS holds a -skip with no value", func(f *tool) { f.goflags = "-skip" }, cmd, "GOFLAGS: the flag -skip has no value"},
 		{"GOFLAGS selects subtests", func(f *tool) { f.goflags = "-mod=mod -run=^TestA$/x" }, cmd, "GOFLAGS: -run ^TestA$/x selects subtests"},
 		{"GOFLAGS selects no test", func(f *tool) { f.goflags = "-run=^TestZ$" }, cmd, "lists no test"},
 		{"go list fails", func(f *tool) { f.modErr = errors.New("exit 1") }, cmd, "`go list -m` failed"},
