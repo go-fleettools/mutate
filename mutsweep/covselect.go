@@ -201,7 +201,7 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 		}
 		if !hasValue {
 			if i+1 >= len(words) {
-				return nil, "-run has no value"
+				return nil, w + " has no value"
 			}
 			val = words[i+1]
 		}
@@ -218,6 +218,101 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 		return nil, "-run " + pat + " is not a regular expression: " + err.Error()
 	}
 	return re, ""
+}
+
+// effectiveGOFLAGS is the GOFLAGS the go command would use, read without running
+// one: `go env GOFLAGS` is itself steered by GOFLAGS (a word such as -u or -w is
+// a flag of go env, which then prints nothing or rewrites the go env file). Like
+// cmd/go/internal/cfg, a non-empty process variable wins; otherwise the last
+// GOFLAGS line of the go env file (GOENV, "off" for none, else
+// <user config dir>/go/env) is read, never written. GOROOT/go.env is not read:
+// the default one holds no GOFLAGS.
+func effectiveGOFLAGS() string {
+	if v := os.Getenv("GOFLAGS"); v != "" {
+		return v
+	}
+	file := os.Getenv("GOENV")
+	switch file {
+	case "off":
+		return ""
+	case "":
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		file = filepath.Join(dir, "go", "env")
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	return goflagsFromEnvFile(string(data))
+}
+
+// goflagsFromEnvFile is the last GOFLAGS= line of a go env file, which the go
+// command reads line by line and skips when it has no "=" or does not start with
+// an upper-case letter.
+func goflagsFromEnvFile(data string) string {
+	val := ""
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" || line[0] < 'A' || line[0] > 'Z' {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok && k == "GOFLAGS" {
+			val = v
+		}
+	}
+	return val
+}
+
+// goflagsVet says why a GOFLAGS value cannot be left to steer the collection's
+// own go commands, empty when every word is a flag of the tables above (or -run,
+// which goflagsRun reads). The go command ignores in `go test` a flag that
+// only another subcommand has, so an unknown word may change what the full
+// command runs and the selection does not: the full command runs instead.
+func goflagsVet(env string) string {
+	if strings.ContainsAny(env, "\"'") {
+		return "the value is quoted, which is not read"
+	}
+	words := strings.FieldsFunc(env, goflagsSep)
+	for i := 0; i < len(words); i++ {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") || w == "-" {
+			return "the word " + w + " is not a flag"
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
+		name = strings.TrimPrefix(name, "test.")
+		switch {
+		case boolFlags[name]:
+		case valueFlags[name] || name == "run":
+			if !hasValue {
+				i++
+				if i >= len(words) {
+					return "the flag " + w + " has no value"
+				}
+			}
+		default:
+			return "the flag " + w + " is not one coverage selection understands"
+		}
+	}
+	return ""
+}
+
+// withGOFLAGS runs f with the process GOFLAGS set to the vetted value, so that
+// the go commands f starts read it from the environment, which wins over the go
+// env file, and not from a file a later edit could change.
+func withGOFLAGS(value string, f func()) {
+	old, had := os.LookupEnv("GOFLAGS")
+	_ = os.Setenv("GOFLAGS", value)
+	defer func() {
+		if had {
+			_ = os.Setenv("GOFLAGS", old)
+		} else {
+			_ = os.Unsetenv("GOFLAGS")
+		}
+	}()
+	f()
 }
 
 // goflagsSep reports whether the go command splits GOFLAGS at r: these four
@@ -618,16 +713,23 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 	// per-test and selected run gives on its command line wins over a -run there:
 	// the full command would run the tests GOFLAGS names and the selection others.
 	// So the tests the selection may name are the ones that -run names.
-	flags, err := run([]string{tc.bin, "env", "GOFLAGS"})
-	if err != nil {
-		return nil, fmt.Sprintf("`go env GOFLAGS` failed: %v: %s", err, lastOf(flags))
+	// It is read from the environment and the go env file, never through a go
+	// command that GOFLAGS steers, and the two go commands below run under the
+	// value vetted here.
+	flags := effectiveGOFLAGS()
+	if why := goflagsVet(flags); why != "" {
+		return nil, "GOFLAGS: " + why
 	}
-	only, why := goflagsRun(string(flags))
+	only, why := goflagsRun(flags)
 	if why != "" {
 		return nil, "GOFLAGS: " + why
 	}
 
-	out, err := run(append([]string{tc.bin, "list"}, append(tc.listFlags(), "-m", "-json")...))
+	var out []byte
+	var err error
+	withGOFLAGS(flags, func() {
+		out, err = run(append([]string{tc.bin, "list"}, append(tc.listFlags(), "-m", "-json")...))
+	})
 	if err != nil {
 		return nil, fmt.Sprintf("`go list -m` failed: %v: %s", err, lastOf(out))
 	}
@@ -644,7 +746,7 @@ func collectCoverage(cfg config, cmd []string, guards []guard, stdout io.Writer)
 	}
 	names := profileNames(mods, runIn, guards)
 
-	out, err = run(tc.argv(false, "-list", ".*"))
+	withGOFLAGS(flags, func() { out, err = run(tc.argv(false, "-list", ".*")) })
 	if err != nil {
 		return nil, fmt.Sprintf("listing the tests failed: %v: %s", err, lastOf(out))
 	}
