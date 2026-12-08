@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGoflagsFromEnvFile(t *testing.T) {
@@ -110,5 +111,42 @@ func TestRunBoundedMaxZeroIsUnbounded(t *testing.T) {
 		if err != nil || !strings.HasPrefix(string(out), "go version") {
 			t.Errorf("max %d: %q, %v", max, out, err)
 		}
+	}
+}
+
+// The go commands of the collection run under the vetted GOFLAGS, whether it came
+// from the process or from the go env file, and the process's own value is back
+// afterwards.
+func TestCollectCoverageRunsItsGoCommandsUnderTheVettedGOFLAGS(t *testing.T) {
+	for _, c := range []struct{ name, env, file, want string }{
+		{"process", "-count=1", "GOFLAGS=-v\n", "-count=1"},
+		{"go env file", "", "GOFLAGS=-tags=x\n", "-tags=x"},
+		{"none", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "x.go"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			f := &tool{mod: modJSON(dir), list: "TestA\n", goflags: c.env,
+				profile: map[string]string{"TestA": "mode: set\nx/x.go:3.1,5.2 1 1\n"}}
+			f.install(t)
+			file := filepath.Join(t.TempDir(), "env")
+			if err := os.WriteFile(file, []byte(c.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOENV", file)
+			sel, why := collectCoverage(config{dir: dir, timeout: time.Minute}, []string{"go", "test", "./..."},
+				[]guard{{dir: dir, file: "x.go", line: 4}}, &discard{})
+			if sel == nil {
+				t.Fatalf("unavailable: %s", why)
+			}
+			if len(f.seenGOFLAGS) != 2 || f.seenGOFLAGS[0] != c.want || f.seenGOFLAGS[1] != c.want {
+				t.Errorf("GOFLAGS at go list and -list: %q, want %q twice", f.seenGOFLAGS, c.want)
+			}
+			if got := os.Getenv("GOFLAGS"); got != c.env {
+				t.Errorf("GOFLAGS after: %q, want %q", got, c.env)
+			}
+		})
 	}
 }

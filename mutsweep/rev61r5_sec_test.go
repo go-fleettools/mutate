@@ -42,8 +42,11 @@ func TestRev61r5ASkipFlagFromGOFLAGSStaysApplied(t *testing.T) {
 	write(t, dir, "x_test.go", "package x\n\nimport \"testing\"\n\nfunc TestTouch(t *testing.T) { _ = Clamp(50) }\n\nfunc TestKill(t *testing.T) {\n\tif Clamp(50) != 10 {\n\t\tt.Fatal(\"Clamp\")\n\t}\n}\n")
 	t.Setenv("GOFLAGS", "-skip=^TestKill$")
 	cmd := []string{"go", "test", "./..."}
+	// A word of GOFLAGS outside the tables (-skip here) makes the selection
+	// unavailable and the full command runs, which keeps the -skip: rev61r7Sweep
+	// does not call that fallback a failure.
 	off, logOff := sweepWith(t, dir, false, cmd)
-	on, logOn := sweepWith(t, dir, true, cmd)
+	on, logOn := rev61r7Sweep(t, dir, true, cmd)
 	if off != "SURVIVED" || (on != "SURVIVED" && on != "NOT COVERED") {
 		t.Errorf("full %q, -cover-select %q\n%s\n%s", off, on, logOff, logOn)
 	}

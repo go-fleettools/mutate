@@ -293,27 +293,29 @@ func TestProfileNamesSeams(t *testing.T) {
 // per-test run from the fields, and records what it was asked.
 type tool struct {
 	mod, list      string
-	goflags        string // what `go env GOFLAGS` prints
+	goflags        string // the GOFLAGS of the process, with no go env file
 	modErr, lstErr error
-	envErr         error
 	testErr        map[string]error
 	profile        map[string]string // by test name
 	asked          [][]string
+	seenGOFLAGS    []string // the GOFLAGS of the process at `go list` and `-list`
 }
 
 func (f *tool) install(t *testing.T) {
 	t.Helper()
 	oldRun, oldRead := runTool, readFile
 	t.Cleanup(func() { runTool, readFile = oldRun, oldRead })
+	t.Setenv("GOFLAGS", f.goflags)
+	t.Setenv("GOENV", "off")
 	last := ""
 	runTool = func(_ context.Context, _ string, argv []string) ([]byte, error) {
 		f.asked = append(f.asked, argv)
 		switch {
-		case argv[1] == "env":
-			return []byte(f.goflags), f.envErr
 		case argv[1] == "list":
+			f.seenGOFLAGS = append(f.seenGOFLAGS, os.Getenv("GOFLAGS"))
 			return []byte(f.mod), f.modErr
 		case containsArg(argv, "-list"):
+			f.seenGOFLAGS = append(f.seenGOFLAGS, os.Getenv("GOFLAGS"))
 			return []byte(f.list), f.lstErr
 		}
 		for _, a := range argv {
@@ -429,7 +431,8 @@ func TestCollectCoverageFallsBack(t *testing.T) {
 		why  string
 	}{
 		{"not go test", func(*tool) {}, []string{"make", "test"}, "not `go test`"},
-		{"go env fails", func(f *tool) { f.envErr = errors.New("exit 1") }, cmd, "`go env GOFLAGS` failed"},
+		{"GOFLAGS holds a word of another subcommand", func(f *tool) { f.goflags = "-u -run=^TestA$" }, cmd, "GOFLAGS: the flag -u is not one"},
+		{"GOFLAGS holds a -skip", func(f *tool) { f.goflags = "-skip=^TestA$" }, cmd, "GOFLAGS: the flag -skip=^TestA$ is not one"},
 		{"GOFLAGS selects subtests", func(f *tool) { f.goflags = "-mod=mod -run=^TestA$/x" }, cmd, "GOFLAGS: -run ^TestA$/x selects subtests"},
 		{"GOFLAGS selects no test", func(f *tool) { f.goflags = "-run=^TestZ$" }, cmd, "lists no test"},
 		{"go list fails", func(f *tool) { f.modErr = errors.New("exit 1") }, cmd, "`go list -m` failed"},
