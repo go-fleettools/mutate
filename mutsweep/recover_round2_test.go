@@ -436,16 +436,28 @@ func TestGitSource(t *testing.T) {
 	if _, err := src.read(filepath.Join(work, "absent.go")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("an absent path: %v", err)
 	}
-	// A directory that is not in the commit lists as empty; one that git cannot
-	// read at all is an error.
-	if es, err := src.list(filepath.Join(work, "nowhere")); err != nil || len(es) != 0 {
-		t.Errorf("absent directory: %v %v", es, err)
+	// A directory that is not in the commit is refused (it listed as empty
+	// until the fourth security round); one that git cannot read at all is an
+	// error.
+	if es, err := src.list(filepath.Join(work, "nowhere")); err == nil || !strings.Contains(err.Error(), "is not a directory of the commit") {
+		t.Errorf("absent directory: %v %v, want a refusal", es, err)
 	}
-	if _, err := gitSource(filepath.Join(t.TempDir(), "notarepo")).list("x"); err == nil {
-		t.Error("a git failure was read as an empty listing")
+	// The paths are inside the root, so the failure is git's and not the
+	// refusal of a path outside the repository.
+	notARepo := filepath.Join(t.TempDir(), "notarepo")
+	gitFailed := func(err error) bool {
+		return err != nil && !errors.Is(err, fs.ErrNotExist) &&
+			!strings.Contains(err.Error(), "is outside the repository at") &&
+			!strings.Contains(err.Error(), "is not a directory of the commit")
 	}
-	if _, err := gitSource(filepath.Join(t.TempDir(), "notarepo")).read("x"); err == nil || errors.Is(err, fs.ErrNotExist) {
+	if _, err := gitSource(notARepo).list(notARepo); !gitFailed(err) {
+		t.Errorf("a git failure was read as a listing: %v", err)
+	}
+	if _, err := gitSource(notARepo).read(filepath.Join(notARepo, "x")); !gitFailed(err) {
 		t.Errorf("a git failure was read as an absent file: %v", err)
+	}
+	if _, err := gitSource(notARepo).tree(notARepo); !gitFailed(err) {
+		t.Errorf("a git failure was read as a tree: %v", err)
 	}
 }
 

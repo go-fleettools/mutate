@@ -408,8 +408,12 @@ type pkgDir struct {
 	files  []*srcFile
 	funcs  map[string][]fnRef  // functions and methods, by name
 	vars   map[string][]valRef // values of package-level variables, by name
-	names  map[string]bool     // every top-level name
-	sels   map[*ast.SelectorExpr]*types.Selection
+	// solid: the top-level names of the files every build includes, by package
+	// clause. It is the one table that says a name is NOT a dot import's: a
+	// declaration in a file a build may leave out, or of the other package of
+	// the directory (x and x_test), hides nothing.
+	solid map[string]map[string]bool
+	sels  map[*ast.SelectorExpr]*types.Selection
 }
 
 // recScan reads each directory once, whatever the number of swept directories,
@@ -528,15 +532,24 @@ func (s *recScan) fill(pd *pkgDir, dir string) error {
 }
 
 // parse indexes the files of a directory: its functions, package-level values
-// and top-level names.
+// and top-level names. The functions and values are those of EVERY file, since
+// following one more can only report one more site; the names that hide a dot
+// import are those of the always-built files of one package (see pkgDir.solid).
 func (s *recScan) parse(pd *pkgDir) {
 	if pd.parsed {
 		return
 	}
-	funcs, vars, names := map[string][]fnRef{}, map[string][]valRef{}, map[string]bool{}
+	funcs, vars, solid := map[string][]fnRef{}, map[string][]valRef{}, map[string]map[string]bool{}
 	var files []*srcFile
 	for _, rf := range pd.raw {
 		f := rf.f
+		names := map[string]bool{} // of a file a build may leave out: filled, and dropped
+		if rf.uncond {
+			if solid[f.Name.Name] == nil {
+				solid[f.Name.Name] = map[string]bool{}
+			}
+			names = solid[f.Name.Name]
+		}
 		sf := &srcFile{path: rf.path, f: f, isTest: rf.isTest, uncond: rf.uncond, pd: pd, imps: map[string]string{}, unresolved: map[*ast.Ident]bool{}}
 		for _, id := range f.Unresolved {
 			sf.unresolved[id] = true
@@ -575,7 +588,7 @@ func (s *recScan) parse(pd *pkgDir) {
 		}
 		files = append(files, sf)
 	}
-	pd.files, pd.funcs, pd.vars, pd.names, pd.parsed = files, funcs, vars, names, true
+	pd.files, pd.funcs, pd.vars, pd.solid, pd.parsed = files, funcs, vars, solid, true
 }
 
 // importName is the name a package is used by when the import gives none: the
@@ -791,9 +804,11 @@ func (s *recScan) universe(own *pkgDir, inScope func(dir string) bool) (tested [
 func (s *recScan) scanDir(pd *pkgDir, tested, helper bool, testMentioned map[string]bool) (calls, stray []site) {
 	// mentioned: a name some non-test code uses OUTSIDE the declaration that
 	// carries it (a helper that names itself is not used).
+	// Only the files every build includes say so: a use written in a file the
+	// build leaves out would otherwise take a site away.
 	mentioned := map[string]bool{}
 	for _, sf := range pd.files {
-		if sf.isTest {
+		if sf.isTest || !sf.uncond {
 			continue
 		}
 		for _, d := range sf.f.Decls {
@@ -1008,8 +1023,14 @@ func (r *reach) val(e ast.Expr, sf *srcFile, top ast.Node, depth int) bool {
 		}
 	}
 	fns := r.callees(c.Fun, sf)
-	if len(fns) == 0 {
-		return r.run(c.Fun, sf, top, depth)
+	// No function of the directory to read, or a name that may be that of a dot
+	// import: the callee is judged as code that runs, which follows the dot
+	// import. A function of the same name in a file the build leaves out is
+	// read below as well, and answers for nothing.
+	if len(fns) == 0 || r.dotCall(c.Fun, sf) {
+		if r.run(c.Fun, sf, top, depth) {
+			return true
+		}
 	}
 	found := false
 	for _, fn := range fns {
@@ -1051,6 +1072,25 @@ func (r *reach) callees(fun ast.Expr, sf *srcFile) []fnRef {
 		return r.methods(f.Sel.Name, sf)
 	}
 	return nil
+}
+
+// dotted are the dot imports an identifier may name: all those of its file, for
+// a name the file does not resolve, the always-built files of its package do not
+// declare and the language does not predeclare; none otherwise. Every reader of
+// "is this name a dot import's" asks here, so that one table decides.
+func (r *reach) dotted(x *ast.Ident, sf *srcFile) []string {
+	if sf.unresolved[x] && !sf.pd.solid[sf.f.Name.Name][x.Name] && types.Universe.Lookup(x.Name) == nil {
+		return sf.dots
+	}
+	return nil
+}
+
+// dotCall reports a called name that may be that of a dot import. What is called
+// through anything but a name is no identifier the file leaves unresolved, so
+// dotted answers for it too.
+func (r *reach) dotCall(fun ast.Expr, sf *srcFile) bool {
+	id, _ := ast.Unparen(fun).(*ast.Ident)
+	return len(r.dotted(id, sf)) > 0
 }
 
 // dir is the parsed directory of a package of the module, or nil for any other
@@ -1174,13 +1214,11 @@ func (r *reach) ident(x *ast.Ident, sf *srcFile, top ast.Node, depth int) bool {
 			return true
 		}
 	}
-	// A name no declaration of the file or of the directory explains, in a file
-	// with dot imports, is a name of one of them.
-	if sf.unresolved[x] && !sf.pd.names[x.Name] && types.Universe.Lookup(x.Name) == nil {
-		for _, p := range sf.dots {
-			if r.imported(p, x.Name, depth) {
-				return true
-			}
+	// A name no declaration of the file or of the always-built files of its
+	// package explains, in a file with dot imports, is a name of one of them.
+	for _, p := range r.dotted(x, sf) {
+		if r.imported(p, x.Name, depth) {
+			return true
 		}
 	}
 	return false
@@ -1227,7 +1265,10 @@ func (s *recScan) bindings(top ast.Node) map[string][]ast.Expr {
 
 // moduleOf finds the go.mod at or above dir: its directory and module path. No
 // go.mod at all is "" (the directory is read alone). A go.mod whose module path
-// cannot be read is an error: no package of the module could be told.
+// cannot be read is an error: no package of the module could be told. A source
+// that cannot look above its own root (a commit) refuses there instead of
+// answering "absent", so "no module" is said only by a source that read every
+// directory up to the root of the file system.
 func moduleOf(src scanSource, dir string) (root, mod string, err error) {
 	for d, prev := absDir(dir), ""; d != prev; d, prev = filepath.Dir(d), d {
 		p := filepath.Join(d, "go.mod")
@@ -1417,19 +1458,40 @@ func gitSource(root string) scanSource {
 			return nil, err
 		}
 		m := map[string]entry{}
+		// folded: the directories and .go files by their name in one case. Two
+		// that differ by case only are one on a file system that folds case
+		// (the default on macOS and Windows): the go command builds there a
+		// directory the commit holds as two, so this scan reads neither.
+		folded := map[string]string{}
 		for _, rec := range strings.Split(string(out), "\x00") {
 			meta, name, _ := strings.Cut(rec, "\t")
 			if f := strings.Fields(meta); len(f) == 4 {
 				size, _ := strconv.ParseInt(f[3], 10, 64)
 				m[name] = entry{f[0], f[1], size}
+				if f[1] != "tree" && !strings.HasSuffix(name, ".go") {
+					continue
+				}
+				low := strings.ToLower(name)
+				if other, twice := folded[low]; twice {
+					return nil, fmt.Errorf("the commit of %s holds %s and %s, which differ by case only: a file system that folds case "+
+						"builds them as one, so the recover() scan does not answer", root, other, name)
+				}
+				folded[low] = name
 			}
 		}
 		idx = m
 		return idx, nil
 	}
-	rel := func(p string) string {
-		r, _ := filepath.Rel(root, p)
-		return filepath.ToSlash(r)
+	// rel is a path inside the commit. A path outside the repository is not
+	// "absent": the commit says nothing about it, so no reader may conclude
+	// from it (that no go.mod is above the directory, that a directory is empty).
+	rel := func(p string) (string, error) {
+		r, err := filepath.Rel(root, p)
+		if r = filepath.ToSlash(r); err != nil || r == ".." || strings.HasPrefix(r, "../") {
+			return "", fmt.Errorf("%s is outside the repository at %s: the commit does not hold it, and the recover() scan "+
+				"does not read the working tree in its place, so it does not answer", p, root)
+		}
+		return r, nil
 	}
 	// through refuses a directory the commit does not hold as a directory: r or
 	// one of the directories above it is a symbolic link, a submodule or a file.
@@ -1446,13 +1508,23 @@ func gitSource(root string) scanSource {
 	}
 	return scanSource{
 		list: func(dir string) ([]goEntry, error) {
+			r, err := rel(dir)
+			if err != nil {
+				return nil, err
+			}
 			m, err := index()
 			if err != nil {
 				return nil, err
 			}
-			r := rel(dir)
 			if err := through(m, r); err != nil {
 				return nil, err
+			}
+			// A directory the commit does not hold is not an empty one: an import
+			// that names it in another case is built where the file system folds
+			// case, and "no file there" would read as "nothing to report".
+			if _, held := m[r]; !held && r != "." {
+				return nil, fmt.Errorf("%s is not a directory of the commit (its name is compared byte for byte, case included): "+
+					"the recover() scan cannot read it, so it does not answer", dir)
 			}
 			var es []goEntry
 			for name, e := range m {
@@ -1464,11 +1536,14 @@ func gitSource(root string) scanSource {
 			return es, nil
 		},
 		read: func(p string) ([]byte, error) {
+			r, err := rel(p)
+			if err != nil {
+				return nil, err
+			}
 			m, err := index()
 			if err != nil {
 				return nil, err
 			}
-			r := rel(p)
 			if err := through(m, path.Dir(r)); err != nil {
 				return nil, err
 			}
@@ -1485,11 +1560,14 @@ func gitSource(root string) scanSource {
 			return gitOut(root, "show", "HEAD:"+r)
 		},
 		tree: func(modRoot string) ([]string, error) {
+			r, err := rel(modRoot)
+			if err != nil {
+				return nil, err
+			}
 			m, err := index()
 			if err != nil {
 				return nil, err
 			}
-			r := rel(modRoot)
 			set := map[string]bool{}
 			for name, e := range m {
 				d := name

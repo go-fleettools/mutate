@@ -468,8 +468,9 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   the tests import and production does not. A package of the module that the
   tests **and** production both import is read as production files are: for the
   functions a test mentions. Only a file with no build condition
-  makes a package "production", and only such a file can make a selector a
-  field: the condition is asked of `go/build` for a platform that does not
+  makes a package "production", makes a selector a field, hides a
+  dot-imported name behind a declaration of the package, or counts as
+  production using a function: the condition is asked of `go/build` for a platform that does not
   exist, so a `//go:build` line, a `_GOOS`/`_GOARCH` suffix (every one the
   toolchain knows), cgo, and a name the go command ignores (`_x.go`, `.x.go`)
   all leave the file out. A `recover()` in production code stays allowed.
@@ -480,7 +481,11 @@ not print a verdict it cannot vouch for: it **refuses the sweep**.
   a parenthesis out of place, a `/* */` comment or a string with a backslash
   refuse), a directory that the pushed commit holds as a symbolic link, a
   submodule or a file (`-hook` reads the commit, which has nothing below it),
-  a `-run-in` directory
+  a path the commit cannot answer for (`-hook` only: no `go.mod` in the
+  commit at or above the directory, an imported directory of the module that the commit does not
+  hold under that exact spelling, case included, or a commit with two
+  directories or two `.go` files that differ by case only: a file system that
+  folds case builds what the commit does not show), a `-run-in` directory
   in another module, more than 20000 files or 8 MiB per file in one directory,
   or more than 100000 files and directories or 256 MiB in all.
 - A package-level `recover` never exempts a call (whether it holds depends on the

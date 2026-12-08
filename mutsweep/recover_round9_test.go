@@ -264,8 +264,10 @@ func TestR9GitSourceRefusesToReadThroughWhatIsNotADirectory(t *testing.T) {
 	if _, err := src.read(at("absent", "go.mod")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("read below an absent directory: %v, want fs.ErrNotExist", err)
 	}
-	if _, err := src.read(filepath.Join(filepath.Dir(root), "go.mod")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("read above the root: %v, want fs.ErrNotExist", err)
+	// Above the root the commit has no answer (it read as absent until the
+	// fourth security round).
+	if _, err := src.read(filepath.Join(filepath.Dir(root), "go.mod")); err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "is outside the repository at") {
+		t.Errorf("read above the root: %v, want a refusal", err)
 	}
 }
 
@@ -351,11 +353,21 @@ func TestR9ToolchainRefusal(t *testing.T) {
 func TestR9CommandWithAToolchainFileOnThePath(t *testing.T) {
 	run := moduleDir(t)
 	r9Path(t, r9Dir(t, "go1.99.9"))
+	// The ambient setting is the test's own: CI runs with GOTOOLCHAIN=local,
+	// under which nothing is selected and nothing is to refuse.
+	t.Setenv("GOTOOLCHAIN", "auto")
 	if why := buildRefusal([]string{"go", "test", "./..."}, run); !strings.Contains(why, "go1.99.9 is on the PATH") {
-		t.Errorf("ambient setting: %q", why)
+		t.Errorf("ambient setting auto: %q", why)
 	}
 	if why := buildRefusal([]string{"env", "GOTOOLCHAIN=local", "go", "test", "./..."}, run); why != "" {
 		t.Errorf("GOTOOLCHAIN=local: refused: %s", why)
+	}
+	t.Setenv("GOTOOLCHAIN", "local")
+	if why := buildRefusal([]string{"go", "test", "./..."}, run); why != "" {
+		t.Errorf("ambient setting local: refused: %s", why)
+	}
+	if why := buildRefusal([]string{"env", "GOTOOLCHAIN=auto", "go", "test", "./..."}, run); !strings.Contains(why, "go1.99.9 is on the PATH") {
+		t.Errorf("GOTOOLCHAIN=auto over an ambient local: %q", why)
 	}
 }
 
