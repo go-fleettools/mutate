@@ -414,9 +414,10 @@ func TestARestoreDoesNotEraseAnEditMadeWhileMutated(t *testing.T) {
 	if !strings.Contains(errb.String(), path) || !strings.Contains(errb.String(), side) {
 		t.Errorf("it said %q, which does not name the file and the saved copy", errb.String())
 	}
-	// A second restore has nothing to do.
-	if err := m.restore(); err != nil {
-		t.Errorf("second restore = %v", err)
+	// A second restore does nothing more, and repeats the refusal (a signal
+	// after a refused restore must still exit with the restore code).
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Errorf("second restore = %v, want the first refusal again", err)
 	}
 }
 
