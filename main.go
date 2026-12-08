@@ -232,6 +232,7 @@ type mutation struct {
 	original             []byte
 	mutant               []byte // the last bytes this process wrote to path
 	applied              bool
+	restoreErr           error // the first restore's outcome, returned by every later call
 	stderr               io.Writer
 	// ⛔ ONE LOCK ACROSS EVERY WRITE. The signal handler restores on its own
 	// goroutine and then exits; the main goroutine restores when the command
@@ -384,16 +385,29 @@ func (m *mutation) restore() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.applied {
-		return nil
+		// ⛔ A LATER CALL ANSWERS WITH THE FIRST ONE'S ERROR. The signal handler
+		// can take the lock after the main goroutine's restore was refused; it
+		// finds applied false and used to return nil, so a refused restore left
+		// the process exiting 130 ("interrupted, file back") instead of 4.
+		return m.restoreErr
 	}
 	m.applied = false
+	m.restoreErr = m.restoreLocked()
+	return m.restoreErr
+}
+
+// restoreLocked is the one restore; the caller holds the lock and has cleared applied.
+func (m *mutation) restoreLocked() error {
 	// ⛔ ONLY OVER WHAT THIS PROCESS WROTE. The file can be edited by someone
 	// else while the command runs (an editor, another session, a formatter), and
 	// writing the saved original back would silently erase that edit. If the
 	// file no longer holds the mutant, the original is kept BESIDE it and the
-	// file is left as the other writer made it. It is not "left mutated": the
-	// mutation is gone with their edit.
-	if now, err := os.ReadFile(m.path); err != nil || !bytes.Equal(now, m.mutant) {
+	// file is left as the other writer made it. That file MAY STILL HOLD THE
+	// MUTATION: an edit made on top of the mutant (a formatter, a reloaded
+	// editor) carries the defect along, so the message says so.
+	// Read bounded and only a regular file: a FIFO or symlink put at the path
+	// would block here holding the lock, or answer with another file's bytes.
+	if now, err := atomicwrite.ReadBounded(m.path, max(len(m.mutant), len(m.original))); err != nil || !bytes.Equal(now, m.mutant) {
 		if err == nil && bytes.Equal(now, m.original) {
 			return nil // someone put it back already
 		}
@@ -420,12 +434,12 @@ func (m *mutation) keepApart(readErr error) error {
 	if readErr != nil {
 		why = "it cannot be read: " + readErr.Error()
 	}
-	side, err := atomicwrite.SaveBeside(m.path, m.original, sourcePerm)
+	side, err := atomicwrite.SaveBeside(m.path, m.original, 0o600)
 	if err != nil {
-		fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED, and the original could NOT be saved: %v\n", m.path, why, err)
+		fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED (it may still hold the mutation), and the original could NOT be saved: %v\n", m.path, why, err)
 		return errors.Join(errChangedUnderneath, err)
 	}
-	fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED. Its original bytes are in %s\n", m.path, why, side)
+	fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED, and it MAY STILL HOLD THE MUTATION. Its original bytes are in %s\n", m.path, why, side)
 	return errChangedUnderneath
 }
 

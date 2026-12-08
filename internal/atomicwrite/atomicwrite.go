@@ -25,9 +25,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // tempFile is the part of *os.File that Write uses.
@@ -121,27 +123,140 @@ func WriteNew(path string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 	defer os.Remove(name)
-	if err := os.Link(name, path); err != nil {
+	err = link(name, path)
+	if err != nil && !errors.Is(err, fs.ErrExist) && linkUnsupported(err) {
+		// The filesystem has no hard links (FAT, exFAT, some network volumes).
+		// O_EXCL still refuses a taken name atomically; what it gives up is
+		// that the content appears in one step, so a failure removes the file.
+		err = createExcl(path, data, perm)
+	}
+	if err != nil {
 		return fmt.Errorf("atomicwrite %s: %w", path, err)
 	}
 	return nil
 }
 
-// SaveBeside keeps original in path+OrigSuffix and says where. It never
-// overwrites: a file already there is an earlier save of something, and
-// replacing it could destroy the one copy that matters. The one case that is
-// not a refusal is that file already holding exactly these bytes (the same save,
-// made by the other half of the tool).
+// link is os.Link behind a name, so a test can make links unsupported.
+var link = os.Link
+
+// linkUnsupported reports whether err says the filesystem cannot make the
+// link at all, as opposed to the name being taken or the directory unwritable.
+func linkUnsupported(err error) bool {
+	if errors.Is(err, errors.ErrUnsupported) {
+		return true
+	}
+	var no syscall.Errno
+	if errors.As(err, &no) {
+		// EPERM is what Linux answers for link(2) on FAT and some SMB mounts.
+		return no == syscall.EPERM || no == syscall.ENOSYS || no == syscall.ENOTSUP || no == syscall.EOPNOTSUPP
+	}
+	return false
+}
+
+// createExcl creates path with O_EXCL (it fails with ErrExist when the name is
+// taken), writes data and sets perm. A failure removes what it created.
+func createExcl(path string, data []byte, perm fs.FileMode) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			os.Remove(path)
+		}
+	}()
+	if _, err = f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	// OpenFile applied perm through the umask; chmod carries it exactly, as stage does.
+	return chmod(path, perm)
+}
+
+// SaveBeside keeps original beside path and says where. It never overwrites: a
+// file already at path+OrigSuffix is an earlier save of something, and replacing
+// it could destroy the one copy that matters. If it already holds exactly these
+// bytes (the same save, made by the other half of the tool) that is the answer;
+// if it holds other bytes, or cannot be read, the original goes to a UNIQUE name
+// (path+OrigSuffix+"."+n, created with O_EXCL) so it is always saved, and the
+// returned path names where.
+//
+// ⛔ THE COPY NEVER HAS A WIDER MODE THAN path. It holds the full contents, so a
+// private file (0600) must not leave a world-readable copy. perm is used only
+// when path cannot be stat'ed, and then only its owner bits.
 func SaveBeside(path string, original []byte, perm fs.FileMode) (string, error) {
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	} else {
+		perm &= 0o600
+	}
 	side := path + OrigSuffix
 	err := WriteNew(side, original, perm)
-	if errors.Is(err, fs.ErrExist) {
-		if have, rerr := os.ReadFile(side); rerr == nil && bytes.Equal(have, original) {
-			return side, nil
+	if !errors.Is(err, fs.ErrExist) {
+		return side, err
+	}
+	if have, rerr := ReadBounded(side, len(original)); rerr == nil && bytes.Equal(have, original) {
+		return side, nil
+	}
+	for n := 1; n <= maxUnique; n++ {
+		alt := fmt.Sprintf("%s.%d", side, n)
+		err := WriteNew(alt, original, perm)
+		if err == nil {
+			return alt, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return alt, err
+		}
+		if have, rerr := ReadBounded(alt, len(original)); rerr == nil && bytes.Equal(have, original) {
+			return alt, nil
 		}
 	}
-	return side, err
+	return side, fmt.Errorf("atomicwrite %s: %d earlier copies already exist: %w", path, maxUnique, fs.ErrExist)
 }
+
+// ErrNotRegular is answered by ReadBounded for a path that is not a regular
+// file (a symlink, a FIFO, a device, a directory).
+var ErrNotRegular = errors.New("not a regular file")
+
+// ErrTooLong is answered by ReadBounded for a file longer than the limit.
+var ErrTooLong = errors.New("longer than expected")
+
+// ReadBounded reads path for a COMPARISON against contents of at most limit
+// bytes. It Lstats first and refuses anything that is not a regular file: a
+// FIFO blocks a reader for ever (holding the caller's lock), and a symlink
+// answers with the bytes of whatever it points to. It reads at most limit+1
+// bytes, so a longer file comes back one byte too long -- unequal to anything of
+// limit bytes -- instead of being read whole.
+func ReadBounded(path string, limit int) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w (%v)", path, ErrNotRegular, fi.Mode().Type())
+	}
+	if fi.Size() > int64(limit) {
+		// Longer than anything it is compared with: unequal, and not read.
+		return nil, fmt.Errorf("%s: %w (%d bytes, at most %d expected)", path, ErrTooLong, fi.Size(), limit)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, int64(limit)+1))
+}
+
+// maxUnique bounds the search for a free copy name.
+// A variable so a test can shrink it.
+var maxUnique = 1000
 
 // stage writes data to a temporary file in path's own directory, carrying the
 // mode path has, and returns its name. On an error the temporary is already

@@ -616,7 +616,7 @@ func ensureRestored(path string, before, mutant []byte, readErr error) error {
 		return nil
 	}
 	if !bytes.Equal(now, mutant) {
-		side, err := atomicwrite.SaveBeside(path, before, 0o644)
+		side, err := atomicwrite.SaveBeside(path, before, 0o600)
 		if err != nil {
 			return &restoreFailure{path, fmt.Sprintf("NOT RESTORED: %s was changed by someone else during the sweep, "+
 				"and its original could not be saved beside it (%v); it is left as it is", path, err)}

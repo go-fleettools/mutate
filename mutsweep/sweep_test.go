@@ -724,10 +724,14 @@ func TestARestoreNeverErasesAnEditMadeDuringTheSweep(t *testing.T) {
 		t.Errorf("err = %q does not say where the original is", err)
 	}
 	// The same save made by mutate (same bytes) is not a second failure to explain;
-	// a DIFFERENT original over an existing copy is refused, and the copy survives.
+	// a DIFFERENT original over an existing copy goes to a unique name, named in
+	// the failure, and the earlier copy survives.
 	err = ensureRestored(path, []byte("package y\n"), []byte("package x // mutant\n"), nil)
-	if !errors.As(err, &rf) || !strings.Contains(err.Error(), "could not be saved") {
-		t.Fatalf("err = %v, want a refusal to overwrite the earlier copy", err)
+	if !errors.As(err, &rf) || !strings.Contains(err.Error(), side+".1") {
+		t.Fatalf("err = %v, want a refusal that names %s.1", err, side)
+	}
+	if got, _ := os.ReadFile(side + ".1"); string(got) != "package y\n" {
+		t.Errorf("the unique copy holds %q", got)
 	}
 	if got, _ := os.ReadFile(side); string(got) != "package x\n" {
 		t.Errorf("the earlier copy was overwritten: %q", got)

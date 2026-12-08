@@ -465,9 +465,9 @@ func TestARestoreOfAFileAlreadyBackToTheOriginalIsQuiet(t *testing.T) {
 	}
 }
 
-// An existing copy is never overwritten: the refusal is said, names the file, and
-// the edit is still left alone.
-func TestARestoreRefusesToOverwriteAnEarlierSavedCopy(t *testing.T) {
+// An existing copy is never overwritten: the original goes to a unique name that
+// the message names, and the edit is still left alone.
+func TestARestoreNeverOverwritesAnEarlierSavedCopy(t *testing.T) {
 	path := write(t, t.TempDir(), "g.go", "keep me\n")
 	side := write(t, filepath.Dir(path), "g.go"+atomicwrite.OrigSuffix, "an older original\n")
 	var errb bytes.Buffer
@@ -478,8 +478,8 @@ func TestARestoreRefusesToOverwriteAnEarlierSavedCopy(t *testing.T) {
 	if err := os.WriteFile(path, []byte("their edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.restore(); !errors.Is(err, errChangedUnderneath) || !errors.Is(err, fs.ErrExist) {
-		t.Fatalf("restore = %v, want a refusal that names the existing copy", err)
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Fatalf("restore = %v, want a refusal", err)
 	}
 	if b, _ := os.ReadFile(side); string(b) != "an older original\n" {
 		t.Errorf("the earlier copy holds %q", b)
@@ -487,8 +487,11 @@ func TestARestoreRefusesToOverwriteAnEarlierSavedCopy(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != "their edit\n" {
 		t.Errorf("the file holds %q", b)
 	}
-	if !strings.Contains(errb.String(), "could NOT be saved") {
-		t.Errorf("it said %q", errb.String())
+	if b, _ := os.ReadFile(side + ".1"); string(b) != "keep me\n" {
+		t.Errorf("the original was not saved under a unique name: %q", b)
+	}
+	if !strings.Contains(errb.String(), side+".1") {
+		t.Errorf("the message does not name the unique copy: %q", errb.String())
 	}
 }
 

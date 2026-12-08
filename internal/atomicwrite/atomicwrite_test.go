@@ -2,13 +2,53 @@ package atomicwrite
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestReadBoundedRefusesWhatIsNotAComparableRegularFile(t *testing.T) {
+	posixOnly(t)
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "r")
+	if err := os.WriteFile(reg, []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadBounded(reg, 3); err != nil || string(got) != "abc" {
+		t.Errorf("exact size = %q, %v", got, err)
+	}
+	if got, err := ReadBounded(reg, 10); err != nil || string(got) != "abc" {
+		t.Errorf("shorter file = %q, %v", got, err)
+	}
+	if _, err := ReadBounded(reg, 2); !errors.Is(err, ErrTooLong) {
+		t.Errorf("longer file = %v, want ErrTooLong", err)
+	}
+	if _, err := ReadBounded(reg, 0); !errors.Is(err, ErrTooLong) {
+		t.Errorf("limit 0 = %v, want ErrTooLong (never equal to an empty original)", err)
+	}
+	link := filepath.Join(dir, "l")
+	if err := os.Symlink(reg, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBounded(link, 3); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("symlink = %v, want ErrNotRegular", err)
+	}
+	fifo := filepath.Join(dir, "f")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadBounded(fifo, 3); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("fifo = %v, want ErrNotRegular (and no block)", err)
+	}
+	if _, err := ReadBounded(filepath.Join(dir, "none"), 3); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing = %v", err)
+	}
+}
 
 // posixOnly skips what only a POSIX filesystem can be asked.
 //
@@ -475,12 +515,136 @@ func TestSaveBesideKeepsTheOriginalAndRefusesAnotherOneOverIt(t *testing.T) {
 	if _, err := SaveBeside(path, []byte("orig\n"), 0o644); err != nil {
 		t.Errorf("an identical earlier save was refused: %v", err)
 	}
-	// Other bytes: an earlier save of something else must survive.
-	if _, err := SaveBeside(path, []byte("other\n"), 0o644); !errors.Is(err, fs.ErrExist) {
-		t.Errorf("a different original over an existing save = %v, want ErrExist", err)
+	// Other bytes: an earlier save of something else must survive, and the new
+	// original goes to a unique name.
+	alt, err := SaveBeside(path, []byte("other\n"), 0o644)
+	if err != nil || alt != side+".1" {
+		t.Fatalf("a different original over an existing save = %q, %v, want %q", alt, err, side+".1")
 	}
 	if got, _ := os.ReadFile(side); string(got) != "orig\n" {
 		t.Errorf("the earlier save now holds %q", got)
+	}
+	if got, _ := os.ReadFile(alt); string(got) != "other\n" {
+		t.Errorf("the unique copy holds %q", got)
+	}
+	// The same bytes again find the unique copy; a third original takes .2.
+	if again, err := SaveBeside(path, []byte("other\n"), 0o644); err != nil || again != alt {
+		t.Errorf("a repeated save = %q, %v, want %q", again, err, alt)
+	}
+	if third, err := SaveBeside(path, []byte("third\n"), 0o644); err != nil || third != side+".2" {
+		t.Errorf("a third original = %q, %v, want %q", third, err, side+".2")
+	}
+}
+
+// When every unique name is taken the save is refused, never overwritten.
+func TestSaveBesideGivesUpWhenEveryUniqueNameIsTaken(t *testing.T) {
+	oldMax := maxUnique
+	maxUnique = 5
+	t.Cleanup(func() { maxUnique = oldMax })
+	path := filepath.Join(t.TempDir(), "g.go")
+	side := path + OrigSuffix
+	if err := os.WriteFile(side, []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= maxUnique; n++ {
+		if err := os.WriteFile(fmt.Sprintf("%s.%d", side, n), []byte("b"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SaveBeside(path, []byte("c"), 0o644); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("SaveBeside with every name taken = %v, want ErrExist", err)
+	}
+}
+
+// The copy never has a wider mode than the file it is a copy of, and never more
+// than the owner's bits when that file cannot be stat'ed.
+func TestSaveBesideCopiesTheSourceModeAndNeverWidensIt(t *testing.T) {
+	posixOnly(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "g.go")
+	if err := os.WriteFile(path, []byte("x"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	side, err := SaveBeside(path, []byte("x"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o640 {
+		t.Errorf("copy mode %v, want 0640", fi.Mode().Perm())
+	}
+	gone := filepath.Join(dir, "gone.go")
+	side, err = SaveBeside(gone, []byte("x"), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o600 {
+		t.Errorf("copy of an unreadable source has mode %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+// Where hard links are unsupported the name is still taken atomically with
+// O_EXCL; where the name is taken the answer stays ErrExist.
+func TestWriteNewFallsBackToExclusiveCreateWhenLinksAreUnsupported(t *testing.T) {
+	old := link
+	t.Cleanup(func() { link = old })
+	link = func(_, new string) error {
+		return &os.LinkError{Op: "link", New: new, Err: syscall.EPERM}
+	}
+	path := filepath.Join(t.TempDir(), "n")
+	if err := WriteNew(path, []byte("one"), 0o600); err != nil {
+		t.Fatalf("fallback failed: %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "one" {
+		t.Errorf("holds %q", got)
+	}
+	if err := WriteNew(path, []byte("two"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("a taken name = %v, want ErrExist", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "one" {
+		t.Errorf("the taken file now holds %q", got)
+	}
+	// Another link failure is not "unsupported" and is reported, not worked around.
+	link = func(_, new string) error {
+		return &os.LinkError{Op: "link", New: new, Err: syscall.EIO}
+	}
+	other := filepath.Join(filepath.Dir(path), "o")
+	if err := WriteNew(other, []byte("x"), 0o600); !errors.Is(err, syscall.EIO) {
+		t.Errorf("an I/O error = %v", err)
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Errorf("the file was created despite the failed link")
+	}
+}
+
+// A failed exclusive create removes the file it made.
+func TestCreateExclRemovesWhatItMadeOnAFailure(t *testing.T) {
+	old := chmod
+	t.Cleanup(func() { chmod = old })
+	chmod = func(string, fs.FileMode) error { return errors.New("boom") }
+	path := filepath.Join(t.TempDir(), "n")
+	if err := createExcl(path, []byte("x"), 0o600); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("createExcl = %v", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Errorf("the failed create left its file")
+	}
+}
+
+func TestLinkUnsupported(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{&os.LinkError{Err: syscall.EPERM}, true},
+		{&os.LinkError{Err: syscall.ENOTSUP}, true},
+		{&os.LinkError{Err: syscall.ENOSYS}, true},
+		{&os.LinkError{Err: syscall.EOPNOTSUPP}, true},
+		{&os.LinkError{Err: syscall.EIO}, false},
+		{errors.New("x"), false},
+	} {
+		if got := linkUnsupported(c.err); got != c.want {
+			t.Errorf("linkUnsupported(%v) = %v", c.err, got)
+		}
 	}
 }
 
@@ -495,7 +659,8 @@ func TestSaveBesideRefusesAnUnreadableExistingSave(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0o000 file")
 	}
-	if _, err := SaveBeside(path, []byte("orig\n"), 0o644); !errors.Is(err, fs.ErrExist) {
-		t.Errorf("an unreadable existing save = %v, want ErrExist", err)
+	// Never reported as the existing copy, and never overwritten: a unique name.
+	if got, err := SaveBeside(path, []byte("orig\n"), 0o644); err != nil || got != side+".1" {
+		t.Errorf("an unreadable existing save = %q, %v, want %q", got, err, side+".1")
 	}
 }

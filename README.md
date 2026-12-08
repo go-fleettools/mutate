@@ -886,14 +886,20 @@ target, so at each instant the file holds either all of its old contents or
 all of the new ones. The pattern was already here, in `mutsweep/record.go`:
 the ledger was written atomically and the source code was not.
 
-⛔ **A restore never erases an edit made by someone else.** Before writing the
-original back, `mutate` (and the sweep's last-resort restore) compares the file
-with the mutant it wrote. If the file holds anything else (an editor, another
-session, a formatter changed it while the command ran, or it vanished), the
-file is **left as the other writer made it**, the original bytes are saved
-beside it as `<file>.mutsweep-orig` (atomically, never over an existing,
-different copy), and the run exits **4** naming the file. Delete the `.mutsweep-orig`
-once you have merged the two. A file already back to its original is a quiet no-op.
+⛔ **A restore narrows the window in which someone else's edit can be erased; it
+does not close it.** Before writing the original back, `mutate` (and the sweep's
+last-resort restore) compares the file with the mutant it wrote. If the file holds
+anything else (an editor, another session, a formatter changed it while the
+command ran, or it vanished), the file is **left as the other writer made it**,
+the original bytes are saved beside it as `<file>.mutsweep-orig` (never over an
+existing, different copy: then `<file>.mutsweep-orig.1`, `.2`, … and the message
+names the path; the copy has the file's own mode, never wider, `0600` when the
+file is gone), and the run exits **4** naming the file. That file **may still
+hold the mutation** (an edit made on top of the mutant keeps it): check it.
+Delete the copy once you have merged the two. A file already back to its original
+is a quiet no-op. A file that is not a regular file (a FIFO, a symlink) is never
+read. The compare and the rename are still two steps, so an edit landing between
+them is erased; POSIX has no way to make that one step.
 
 ⚠ The file that was emptied happened to be committed, so nothing was lost. An
 hour of uncommitted work would have been.
