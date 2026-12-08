@@ -1086,11 +1086,9 @@ func gains(was, head, most state, swept func(fn, id string) int, in, cond, body 
 	for fn, ids := range was {
 		// In order: which guard is spared must not change from one run to the next.
 		for _, id := range slices.Sorted(maps.Keys(ids)) {
-			if at := ids[id]; could(id) {
-				n := max(0, len(at)-len(head[fn][id]))
-				if n == 0 {
-					continue
-				}
+			// A guard the head holds as many copies of is no loss, and is not listed.
+			if at := ids[id]; could(id) && len(at) > len(head[fn][id]) {
+				n := len(at) - len(head[fn][id])
 				if fn == in {
 					spared := min(n-max(0, min(len(at), len(most[fn][id]))-len(head[fn][id])), spare)
 					spare -= spared
