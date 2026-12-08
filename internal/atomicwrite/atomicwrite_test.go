@@ -609,6 +609,33 @@ func TestWriteNewFallsBackToExclusiveCreateWhenLinksAreUnsupported(t *testing.T)
 	}
 }
 
+// A symlink at the side name is never followed: even when it points at a file
+// with the same bytes, the original is saved to a unique regular file.
+func TestSaveBesideDoesNotTrustASymlinkAtTheSideName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.go")
+	if err := os.WriteFile(path, []byte("cur"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.WriteFile(elsewhere, []byte("orig"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, path+OrigSuffix); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	got, err := SaveBeside(path, []byte("orig"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != path+OrigSuffix+".1" {
+		t.Fatalf("saved to %s, want the unique name beside the symlink", got)
+	}
+	if fi, err := os.Lstat(got); err != nil || !fi.Mode().IsRegular() {
+		t.Errorf("the saved copy is not a regular file: %v %v", fi, err)
+	}
+}
+
 // A failure other than "taken" while looking for a free unique name is
 // reported, not retried.
 func TestSaveBesideReportsAnErrorOtherThanATakenUniqueName(t *testing.T) {
