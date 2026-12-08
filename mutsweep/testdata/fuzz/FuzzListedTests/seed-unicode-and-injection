@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("TestÉgal\nTestA|TestB\nTest x\nFuzzY\nExampleZ\nok  \tx\t0.01s\n")

@@ -93,6 +93,29 @@ type record struct {
 	Lines   []int     `json:"lines,omitempty"` // empty: a full sweep of Guards refusals
 	Needed  []entry   `json:"needed"`          // SURVIVED, HUNG, caught by PANIC
 	At      time.Time `json:"at"`
+	// SweepMS is the wall time of the sweep that wrote this record, and Mutants
+	// the time each refusal took. Both are absent from records older than #59,
+	// which read as zero values; nothing judges them.
+	SweepMS int64    `json:"sweep_ms,omitempty"`
+	Mutants []timing `json:"mutants,omitempty"`
+}
+
+// timing is how long one refusal's mutant took.
+type timing struct {
+	Line int   `json:"line"`
+	MS   int64 `json:"ms"`
+}
+
+func timings(rs []result) []timing {
+	var out []timing
+	for _, r := range rs {
+		out = append(out, timing{Line: r.line, MS: r.took.Milliseconds()})
+	}
+	return out
+}
+
+func newEntry(r result) entry {
+	return entry{Line: r.line, Verdict: recordedVerdict(r.verdict), Cond: r.cond, Triage: r.triage}
 }
 
 // recordVersion is the schema written now. 1 added Caught and Unread.
@@ -162,7 +185,18 @@ func contentKey(src []byte) string {
 
 // needsReading is the set report() lists under "what nothing holds".
 func needsReading(v verdict) bool {
-	return v == survived || v == hung || v == caughtByPanic || v == unread
+	return v == survived || v == hung || v == caughtByPanic || v == uncovered || v == unread
+}
+
+// recordedVerdict is the verdict a record carries. A refusal no test executes is
+// filed as SURVIVED: the push gate (hook.go) judges those three verdicts and
+// ignores one it does not know, so "NOT COVERED" under its own name would read
+// as held. The report and the triage text still say why.
+func recordedVerdict(v verdict) verdict {
+	if v == uncovered {
+		return survived
+	}
+	return v
 }
 
 // lookupRecord returns the record for a content key, and whether there is one.
@@ -286,11 +320,11 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		key := contentKey(src)
 		rs := byFile[p]
 		if len(cfg.only) == 0 {
-			rec := record{SHA256: key, File: p, Guards: len(rs), At: now}
+			rec := record{SHA256: key, File: p, Guards: len(rs), At: now, SweepMS: cfg.wall.Milliseconds(), Mutants: timings(rs)}
 			rec.stamp(cfg, true)
 			for _, r := range rs {
 				if needsReading(r.verdict) {
-					rec.Needed = append(rec.Needed, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond, Triage: r.triage})
+					rec.Needed = append(rec.Needed, newEntry(r))
 				}
 			}
 			if err := storeRecord(rec); err != nil {
@@ -351,10 +385,10 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		}
 		for _, r := range rs {
 			if needsReading(r.verdict) {
-				kept = append(kept, entry{Line: r.line, Verdict: r.verdict, Cond: r.cond, Triage: r.triage})
+				kept = append(kept, newEntry(r))
 			}
 		}
-		rec.Needed, rec.At = kept, now
+		rec.Needed, rec.At, rec.SweepMS, rec.Mutants = kept, now, cfg.wall.Milliseconds(), timings(rs)
 		rec.stamp(cfg, !ok)
 		if err := storeRecord(rec); err != nil {
 			return err

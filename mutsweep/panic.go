@@ -80,15 +80,44 @@ func asksForJSON(cmd []string) bool {
 	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
 		return false
 	}
-	for _, a := range cmd[2:] {
+	// The go command reads GOFLAGS first and the command line after it, the last
+	// -json winning; GOFLAGS is read as the collection reads it, never by `go env`.
+	json := false
+	if on, set := jsonWord(strings.FieldsFunc(effectiveGOFLAGS(), goflagsSep)); set {
+		json = on
+	}
+	args := cmd[2:]
+	for i, a := range args {
 		if a == "--" {
-			return false
-		}
-		if a == "-json" || a == "--json" || a == "-json=true" || a == "--json=true" {
-			return true
+			args = args[:i]
+			break
 		}
 	}
-	return false
+	if on, set := jsonWord(args); set {
+		json = on
+	}
+	return json
+}
+
+// jsonWord is the last -json (or --json, -json=<bool>) among words, and whether
+// there is one.
+func jsonWord(words []string) (on, set bool) {
+	for _, w := range words {
+		name, val, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "=")
+		if !strings.HasPrefix(w, "-") || name != "json" {
+			continue
+		}
+		v := true
+		if hasValue {
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				continue
+			}
+			v = b
+		}
+		on, set = v, true
+	}
+	return on, set
 }
 
 // outLine is one line of a suite's output with the test that printed it.
