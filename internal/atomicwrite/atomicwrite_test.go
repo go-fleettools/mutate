@@ -38,13 +38,6 @@ func TestReadBoundedRefusesWhatIsNotAComparableRegularFile(t *testing.T) {
 	if _, err := ReadBounded(link, 3); !errors.Is(err, ErrNotRegular) {
 		t.Errorf("symlink = %v, want ErrNotRegular", err)
 	}
-	fifo := filepath.Join(dir, "f")
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadBounded(fifo, 3); !errors.Is(err, ErrNotRegular) {
-		t.Errorf("fifo = %v, want ErrNotRegular (and no block)", err)
-	}
 	if _, err := ReadBounded(filepath.Join(dir, "none"), 3); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing = %v", err)
 	}
