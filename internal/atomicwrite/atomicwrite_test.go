@@ -609,6 +609,29 @@ func TestWriteNewFallsBackToExclusiveCreateWhenLinksAreUnsupported(t *testing.T)
 	}
 }
 
+// A failure other than "taken" while looking for a free unique name is
+// reported, not retried.
+func TestSaveBesideReportsAnErrorOtherThanATakenUniqueName(t *testing.T) {
+	old := link
+	t.Cleanup(func() { link = old })
+	path := filepath.Join(t.TempDir(), "p.go")
+	if err := os.WriteFile(path, []byte("cur"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+OrigSuffix, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link = func(_, new string) error {
+		if new == path+OrigSuffix {
+			return &os.LinkError{Op: "link", New: new, Err: fs.ErrExist}
+		}
+		return &os.LinkError{Op: "link", New: new, Err: syscall.EIO}
+	}
+	if _, err := SaveBeside(path, []byte("orig"), 0o600); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("SaveBeside = %v, want the I/O error", err)
+	}
+}
+
 // A failed exclusive create removes the file it made.
 func TestCreateExclRemovesWhatItMadeOnAFailure(t *testing.T) {
 	old := chmod

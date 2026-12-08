@@ -165,19 +165,18 @@ func createExcl(path string, data []byte, perm fs.FileMode) (err error) {
 			os.Remove(path)
 		}
 	}()
-	if _, err = f.Write(data); err != nil {
-		f.Close()
-		return err
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
 	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	if err = f.Close(); err != nil {
-		return err
+	if err == nil {
+		// OpenFile applied perm through the umask; chmod carries it exactly, as stage does.
+		err = chmod(path, perm)
 	}
-	// OpenFile applied perm through the umask; chmod carries it exactly, as stage does.
-	return chmod(path, perm)
+	return err
 }
 
 // SaveBeside keeps original beside path and says where. It never overwrites: a
