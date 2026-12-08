@@ -200,10 +200,11 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 			continue
 		}
 		if !hasValue {
-			if i+1 >= len(words) {
+			next, ok := nextWord(words, i)
+			if !ok {
 				return nil, w + " has no value"
 			}
-			val = words[i+1]
+			val = next
 		}
 		pat, found = val, true
 	}
@@ -218,6 +219,14 @@ func goflagsRun(env string) (*regexp.Regexp, string) {
 		return nil, "-run " + pat + " is not a regular expression: " + err.Error()
 	}
 	return re, ""
+}
+
+// nextWord is the word after words[i], if there is one. A range, not an index:
+// a missing word is the end of the list and not a crash, so the guard on ok is
+// held by an assertion and not by a panic.
+func nextWord(words []string, i int) (string, bool) {
+	rest := words[i+1:]
+	return strings.Join(rest[:min(1, len(rest))], ""), len(rest) > 0
 }
 
 // effectiveGOFLAGS is the GOFLAGS the go command would use, read without running
@@ -242,10 +251,9 @@ func effectiveGOFLAGS() string {
 		}
 		file = filepath.Join(dir, "go", "env")
 	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return ""
-	}
+	// A file that cannot be read has no GOFLAGS line: ReadFile returns no data
+	// with its error, which reads as none.
+	data, _ := os.ReadFile(file)
 	return goflagsFromEnvFile(string(data))
 }
 

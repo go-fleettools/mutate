@@ -108,6 +108,65 @@ func TestGoflagsRunNamesItsSpelling(t *testing.T) {
 	}
 }
 
+// A -run that ends the list has no value; one with a word after it takes it, and
+// a missing word is a refusal and not a crash.
+func TestGoflagsRunValueIsTheNextWord(t *testing.T) {
+	for _, c := range []struct{ in, why string }{
+		{"-run", "-run has no value"},
+		{"-v -test.run", "-test.run has no value"},
+		{"-run X -run", "-run has no value"},
+		{"-run X", ""},
+		{"-run=X", ""},
+	} {
+		re, why := goflagsRun(c.in)
+		if why != c.why || (c.why == "" && (re == nil || !re.MatchString("X"))) {
+			t.Errorf("goflagsRun(%q) = %v, %q, want a pattern or %q", c.in, re, why, c.why)
+		}
+	}
+}
+
+// Each refusal of goflagsVet says what it saw: a quoted value, a word that is
+// not a flag, and a flag the selection does not understand are three reasons.
+func TestGoflagsVetSaysWhy(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`-count="1"`, "the value is quoted, which is not read"},
+		{"-tags='a'", "the value is quoted, which is not read"},
+		{"notaflag", "the word notaflag is not a flag"},
+		{"-", "the word - is not a flag"},
+		{"-v extra", "the word extra is not a flag"},
+		{"-u", "the flag -u is not one coverage selection understands"},
+		{"-count", "the flag -count has no value"},
+	} {
+		if got := goflagsVet(c.in); got != c.want {
+			t.Errorf("goflagsVet(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A user config directory that cannot be located reads as no go env file; it
+// must not turn into a go/env under the working directory.
+func TestEffectiveGOFLAGSWithoutAConfigDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go", "env"), []byte("GOFLAGS=-count=9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOENV", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("AppData", "")
+	if _, err := os.UserConfigDir(); err == nil {
+		t.Skip("this system finds a config directory without those variables")
+	}
+	if got := effectiveGOFLAGS(); got != "" {
+		t.Errorf("effectiveGOFLAGS() = %q, want none: there is no config directory to read", got)
+	}
+}
+
 // A bound of zero (or less) means no bound, not "keep nothing".
 func TestRunBoundedMaxZeroIsUnbounded(t *testing.T) {
 	for _, max := range []int{0, -1} {
