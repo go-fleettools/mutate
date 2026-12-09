@@ -120,11 +120,26 @@ type removal struct {
 	fn      string // Name, or Type.Name for a method, whatever its receiver's pointer-ness
 	cond    string
 	changed bool // the function still has the condition, but returns something else
+	// unswept is a guard of the condition that ANOTHER function of the head
+	// gained and that no sweep of its file as committed holds: where the refusal
+	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
+	// and it answers nothing.
+	unswept spot
+}
+
+// spot is where a guard is, as a refusal names it.
+type spot struct {
+	file, fn string
+	line     int
 }
 
 func (r removal) String() string {
 	s := r.file + ":" + r.fn + "  if " + r.cond
-	if r.changed {
+	switch {
+	case r.unswept != spot{}:
+		s += fmt.Sprintf("  (a guard of this condition is at %s:%s, line %d, which no sweep of %s as committed holds)",
+			r.unswept.file, r.unswept.fn, r.unswept.line, r.unswept.file)
+	case r.changed:
 		s += "  (its returned value or error changed)"
 	}
 	return s
@@ -388,11 +403,11 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 		switch {
 		case done[i]:
 		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file, key, u.cond, true})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
 		case take(&spare, func(r ref) bool { return r.body == u.body }):
 			// The condition was edited in place: the sweep judges the edited line.
 		default:
-			gone = append(gone, removal{file, key, u.cond, false})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}
 	}
 	return gone
@@ -419,7 +434,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			// refusals are answered only by the same refusal in a NEW function.
 			for _, b := range was.refs {
 				if !take(&pool, func(r ref) bool { return r.id() == b.id() }) {
-					gone = append(gone, removal{file, key, b.cond, false})
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
 			continue

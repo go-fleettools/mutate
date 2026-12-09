@@ -69,6 +69,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -576,15 +577,29 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base, or a sweep of this branch, has.")
 	fmt.Fprintln(stderr)
 	asked := map[string]bool{}
-	var keys []string
+	var keys, moved []string
 	for _, r := range removals {
 		fmt.Fprintln(stderr, "  refusal removed  "+r.String())
 		if k := r.trailerKeyOf(); !asked[k] {
 			asked[k] = true
 			keys = append(keys, k)
 		}
+		at := fmt.Sprintf("-dir %s -only %s:%d", path.Dir(r.unswept.file), path.Base(r.unswept.file), r.unswept.line)
+		if r.unswept != (spot{}) && !asked[at] {
+			asked[at] = true
+			moved = append(moved, at)
+		}
 	}
 	fmt.Fprintln(stderr)
+	if len(moved) > 0 {
+		fmt.Fprintln(stderr, "A refusal that MOVED is answered by a sweep, not by a trailer: the guard named above")
+		fmt.Fprintln(stderr, "answers for the one that is gone once a sweep of its file AS COMMITTED asked about its")
+		fmt.Fprintln(stderr, "line and nothing survived there. Sweep from the repository root, then push again:")
+		for _, at := range moved {
+			fmt.Fprintln(stderr, "  mutsweep "+at+" -- <a command that exercises it>")
+		}
+		fmt.Fprintln(stderr)
+	}
 	fmt.Fprintln(stderr, "Removing a guard to quiet mutsweep is refused practice (the standing rule: we do not")
 	fmt.Fprintln(stderr, "go around a problem, we solve it; ten recurrences). Instead: write the test that asserts")
 	fmt.Fprintln(stderr, "BOTH sides of it, add a seam so a test can force the path, or restructure so the check")

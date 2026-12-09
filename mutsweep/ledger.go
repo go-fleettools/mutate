@@ -1169,6 +1169,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	answer, rights := map[string]slots{}, 0
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
+	went, same := make([]spot, len(gone)), make([]bool, len(gone))
 	for i, g := range gone {
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
@@ -1178,6 +1179,15 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					continue
 				}
 				edited[i] = edited[i] || cond == g.cond
+				// Where it went, for the refusal to say: a copy ANOTHER function
+				// gained that no sweep holds, the one that answers the same thing
+				// before any other. Naming it gives it no slot below.
+				if cond == g.cond && fn != g.fn && (went[i] == spot{} || body == g.body && !same[i]) {
+					if at := slices.IndexFunc(head[fn][id], func(p place) bool { return !sweepHolds(p) }); at >= 0 {
+						p := head[fn][id][at]
+						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
+					}
+				}
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
 					s.first = rights
@@ -1202,8 +1212,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	var out []removal
 	for _, i := range alone(edges, rights) {
-		// Its condition is still asked, by a body no sweep holds: said as a change.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i]})
+		// Its condition is still asked, by a body no sweep holds: said as a change,
+		// or, where another function asks it now, as the guard that lacks its sweep.
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i], went[i]})
 	}
 	return out, nil
 }
