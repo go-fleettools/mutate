@@ -889,7 +889,9 @@ Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
   `Refusal-Removed`.
 * A declaration that matches no survivor of the push is **refused**, not warned,
   and `MUTSWEEP_SKIP` does not reach it: a stale declaration is noise that hides
-  the next real one, and removing it costs one amended message. A declaration
+  the next real one, and removing it costs one amended message. (The trailers
+  are read when the push has a surviving guard to answer; a push with none never
+  reads them, and exempts nothing.) A declaration
   whose proof has no citation is refused with the survivor it names.
 
 ## Why it is a program and not a one-liner

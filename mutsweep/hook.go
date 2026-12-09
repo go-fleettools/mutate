@@ -244,6 +244,7 @@ type verdictOf struct {
 	failed     []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread     []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
 	stray      []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	base       string              // the merge base the push is judged against
 	equiv      *equivalents        // the Mutant-Equivalent declarations of the push (equivalent.go); nil declares nothing
 	equivNote  []string            // what the refusal of the survivor just judged adds (equivalent.go)
 	equivStale []string            // declarations that matched no survivor: refused, whatever the waiver
@@ -273,9 +274,7 @@ func judge(dir string) (verdictOf, error) {
 	if err != nil {
 		return v, err
 	}
-	if v.equiv, err = loadEquivalents(v.root, base); err != nil {
-		return v, err
-	}
+	v.base = base
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}

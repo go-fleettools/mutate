@@ -207,13 +207,14 @@ func TestMutantEquivalentTrailerAtTheGate(t *testing.T) {
 	}
 }
 
-// A stale declaration is refused even when nothing survives, and the MUTSWEEP_SKIP
-// waiver does not reach it.
+// A stale declaration beside a used one is refused, and the MUTSWEEP_SKIP waiver
+// does not reach it. (Declarations are read when a survivor asks for one.)
 func TestAStaleMutantEquivalentIsRefusedWhateverTheWaiver(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
-	panicRecord(t, work, []entry{{Line: 10, Verdict: caughtByPanic, Cond: "n > 100"}})
-	gitIn(t, work, "commit", "--allow-empty", "-m", "declare", "-m", "Mutant-Equivalent: g.go:Check: n > 100: see g.go:1")
+	panicRecord(t, work, []entry{{Line: 10, Verdict: survived, Cond: "n > 100"}})
+	gitIn(t, work, "commit", "--allow-empty", "-m", "declare", "-m",
+		"Mutant-Equivalent: g.go:Check: n > 100: see g.go:1\nMutant-Equivalent: g.go:Check: n > 7: see g.go:1")
 	for _, cmd := range []string{"gitpush", "MUTSWEEP_SKIP=1 gitpush"} {
 		code, _, why := hookOn(t, work, cmd)
 		if code != 2 || !strings.Contains(why, "matches no surviving mutant") {
@@ -228,6 +229,7 @@ func TestJudgeReadsTheDeclarationsOrRefuses(t *testing.T) {
 	}
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
+	panicRecord(t, work, []entry{{Line: 10, Verdict: survived, Cond: "n > 100"}})
 	withGit(t, func(args []string) ([]byte, error, bool) {
 		for _, a := range args {
 			if strings.HasPrefix(a, "--format=%(trailers:key="+equivalentKey) {
@@ -236,8 +238,12 @@ func TestJudgeReadsTheDeclarationsOrRefuses(t *testing.T) {
 		}
 		return nil, nil, false
 	})
-	if _, err := judge(work); err == nil {
-		t.Error("a git failure reading the declarations was not an error")
+	v, err := judge(work)
+	if err != nil || len(v.unjudged) != 1 || !strings.Contains(v.unjudged[0], "git exploded") {
+		t.Errorf("err = %v, unjudged = %q: an unreadable trailer log is said, not silent", err, v.unjudged)
+	}
+	if len(v.refused["g.go"]) == 0 {
+		t.Error("the survivor was not refused when its declarations could not be read")
 	}
 }
 

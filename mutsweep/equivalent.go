@@ -170,6 +170,15 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 	if !ok {
 		return false
 	}
+	if v.equiv == nil {
+		// Read on the first survivor only: a push with none never asks for a trailer.
+		eq, err := loadEquivalents(v.root, v.base)
+		if err != nil {
+			v.unjudged = append(v.unjudged, equivalentKey+" trailers: "+err.Error())
+			eq = &equivalents{}
+		}
+		v.equiv = eq
+	}
 	proof, found := v.equiv.claim(f, fn, e.Cond)
 	switch {
 	case !found:
