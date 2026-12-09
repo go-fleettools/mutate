@@ -94,6 +94,11 @@ func asksForJSON(cmd []string) bool {
 // outLine is one line of a suite's output with the test that printed it.
 type outLine struct {
 	pkg, test, text string
+	// finished is set by the plain-text reader on a line of a test whose
+	// `--- FAIL:` block was printed BEFORE a panic it does not own: the order of
+	// the output proves the test ended first, so its lines are not a running
+	// test's progress logs.
+	finished bool
 }
 
 type testKey struct{ pkg, test string }
@@ -147,7 +152,7 @@ func decide(lines []outLine, passed map[testKey]bool) verdict {
 	}
 	for _, l := range lines {
 		k := testKey{l.pkg, l.test}
-		if ok, reported := passed[k]; !reported || ok || tainted[k] || killed[l.pkg] {
+		if ok, reported := passed[k]; !reported || ok || tainted[k] || (killed[l.pkg] && !l.finished) {
 			continue
 		}
 		if assertionLine.MatchString(l.text) {
@@ -264,7 +269,7 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 				if nl < 0 {
 					break
 				}
-				lines = append(lines, outLine{k.pkg, k.test, text[:nl]})
+				lines = append(lines, outLine{k.pkg, k.test, text[:nl], false})
 				text = text[nl+1:]
 			}
 			pending[k] = text
@@ -281,7 +286,7 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 	// A last line with no newline is still a line.
 	for _, k := range order {
 		if rest := pending[k]; rest != "" {
-			lines = append(lines, outLine{k.pkg, k.test, rest})
+			lines = append(lines, outLine{k.pkg, k.test, rest, false})
 		}
 	}
 	return lines, passed, ok
@@ -301,7 +306,9 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 	passed = map[testKey]bool{}
 	pkg, test := "p0", ""
 	n := 0
-	for _, text := range strings.Split(string(out), "\n") {
+	all := strings.Split(string(out), "\n")
+	for i, text := range all {
+		rest := all[i+1:]
 		trimmed := strings.TrimLeft(text, " \t")
 		switch {
 		// ⛔ A verdict line WITHOUT A NAME is not a verdict line, and reading one as
@@ -354,17 +361,62 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			if len(f) >= 3 {
 				test = f[2]
 			}
+			// ⛔ A COLUMN-0 `panic:` AFTER A `--- FAIL:` BLOCK IS NOT NECESSARILY THAT
+			// TEST'S. testing prints a failing test's block indented (testing.go,
+			// report and flushToParent), so a column-0 line ends it. Without -v there
+			// is no `=== RUN` for the next test, so a panic of code no test announced
+			// (a goroutine a later test started) was filed under the last test named,
+			// which `panicked` tainted and `decide` discarded: `caught by PANIC` where
+			// `go test -json` said caught (go-vcs/gitproto refs_files.go:94).
+			//
+			// A test that panics ITSELF prints the same shape (doPanic flushes its
+			// `--- FAIL:` block, then re-panics), so position cannot tell them apart;
+			// the trace can: the panic of a test passes through testing.tRunner.func1.
+			// Ambiguity resolves to PANIC: only a trace that shows no such frame moves
+			// the panic to the package.
+		case strings.HasPrefix(text, "panic:") && !testOwnsPanic(rest) && failed(passed, pkg, test):
+			for j := range lines {
+				if lines[j].pkg == pkg && failed(passed, pkg, lines[j].test) {
+					lines[j].finished = true
+				}
+			}
+			test = ""
 		case endsPackage(text):
 			// The summary line is the package's own, and the next lines are the
 			// next package's.
-			lines = append(lines, outLine{pkg, "", text})
+			lines = append(lines, outLine{pkg: pkg, text: text})
 			n++
 			pkg, test = "p"+strconv.Itoa(n), ""
 			continue
 		}
-		lines = append(lines, outLine{pkg, test, text})
+		lines = append(lines, outLine{pkg: pkg, test: test, text: text})
 	}
 	return lines, passed
+}
+
+// failed is whether the test printed a `--- FAIL:` line of its own.
+func failed(passed map[testKey]bool, pkg, test string) bool {
+	ok, reported := passed[testKey{pkg, test}]
+	return reported && !ok
+}
+
+// testOwnsPanic is whether the panic that starts the lines before `rest` came
+// through a test's own runner: the first goroutine block after it holds a
+// testing.tRunner.func1 frame. Only a header whose block shows no such frame is
+// NOT a test's; a trace with no header at all stays with the test.
+func testOwnsPanic(rest []string) bool {
+	in := false
+	for _, l := range rest {
+		switch {
+		case !in:
+			in = strings.HasPrefix(l, "goroutine ") && strings.HasSuffix(strings.TrimSpace(l), "]:")
+		case strings.TrimSpace(l) == "":
+			return false
+		case strings.HasPrefix(l, "testing.tRunner.func1"):
+			return true
+		}
+	}
+	return !in
 }
 
 func endsPackage(line string) bool {
