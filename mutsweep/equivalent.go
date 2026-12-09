@@ -104,9 +104,6 @@ func hasCitation(proof string) bool {
 // returns the proof and found. A found declaration is used up, whether or not its
 // proof is accepted.
 func (q *equivalents) claim(file, fn, mutation string) (proof string, found bool) {
-	if q == nil {
-		return "", false
-	}
 	mutation = fields(mutation)
 	for _, d := range q.decls {
 		if d.used || d.file != file || d.fn != fn || !strings.HasPrefix(d.rest, mutation+":") {
@@ -121,9 +118,6 @@ func (q *equivalents) claim(file, fn, mutation string) (proof string, found bool
 // stale is the declarations that matched no survivor, as the lines a refusal shows.
 func (q *equivalents) stale() []string {
 	var out []string
-	if q == nil {
-		return out
-	}
 	for _, d := range q.decls {
 		if !d.used {
 			out = append(out, fmt.Sprintf("%s: %s:%s: %s", equivalentKey, d.file, d.fn, d.rest))
@@ -170,8 +164,9 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 	if !ok {
 		return false
 	}
-	if v.equiv == nil {
+	if !v.equivRead {
 		// Read on the first survivor only: a push with none never asks for a trailer.
+		v.equivRead = true
 		eq, err := loadEquivalents(v.root, v.base)
 		if err != nil {
 			v.unjudged = append(v.unjudged, equivalentKey+" trailers: "+err.Error())

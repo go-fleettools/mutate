@@ -90,13 +90,6 @@ func TestClaimMatchesExactlyAndOnce(t *testing.T) {
 	if got := q.stale(); len(got) != 0 {
 		t.Errorf("stale = %q, want none", got)
 	}
-	var none *equivalents
-	if _, ok := none.claim("g.go", "Check", "x"); ok {
-		t.Error("nil declared something")
-	}
-	if got := none.stale(); len(got) != 0 {
-		t.Errorf("nil stale = %q", got)
-	}
 }
 
 func TestStaleListsTheUnusedDeclarations(t *testing.T) {
@@ -110,7 +103,7 @@ func TestStaleListsTheUnusedDeclarations(t *testing.T) {
 
 func TestEquivalentOnlyAnswersASurvivorOfAFunction(t *testing.T) {
 	src := []byte(guardedTwo)
-	v := &verdictOf{equiv: parseEquivalents("g.go:Check: n > 100: proof g.go:1")}
+	v := &verdictOf{equivRead: true, equiv: parseEquivalents("g.go:Check: n > 100: proof g.go:1")}
 	if v.equivalent("g.go", ".", "g.go", src, entry{Line: 10, Verdict: hung, Cond: "n > 100"}) {
 		t.Error("a HUNG mutant was exempted")
 	}
@@ -140,7 +133,7 @@ func TestEquivalentOnlyAnswersASurvivorOfAFunction(t *testing.T) {
 
 func TestEquivalentNotes(t *testing.T) {
 	src := []byte(guardedTwo)
-	v := &verdictOf{equiv: parseEquivalents("g.go:Check: n > 100: it just works")}
+	v := &verdictOf{equivRead: true, equiv: parseEquivalents("g.go:Check: n > 100: it just works")}
 	if v.equivalent("g.go", ".", "g.go", src, entry{Line: 10, Verdict: survived, Cond: "n > 100"}) {
 		t.Fatal("a proof without a citation exempted")
 	}
