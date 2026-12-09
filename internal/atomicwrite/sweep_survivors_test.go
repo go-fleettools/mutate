@@ -102,9 +102,18 @@ func TestSaveBesideTrustsASuccessfulUniqueWriteWithoutReadingItBack(t *testing.T
 // ErrNotExist, and an unreadable one is a permission error, not a nil file.
 func TestReadBoundedReportsTheErrorOfEachStep(t *testing.T) {
 	dir := t.TempDir()
-	if b, err := ReadBounded(filepath.Join(dir, "missing"), 10); !errors.Is(err, fs.ErrNotExist) || b != nil {
-		t.Errorf("missing: %q, %v", b, err)
-	}
+	func() {
+		// A guard removed from ReadBounded dereferences a nil FileInfo: say so
+		// as an assertion, not a crash.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("ReadBounded of a missing file panicked: %v", r)
+			}
+		}()
+		if b, err := ReadBounded(filepath.Join(dir, "missing"), 10); !errors.Is(err, fs.ErrNotExist) || b != nil {
+			t.Errorf("missing: %q, %v", b, err)
+		}
+	}()
 	skipIfModesDoNotBind(t)
 	p := filepath.Join(dir, "locked")
 	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {

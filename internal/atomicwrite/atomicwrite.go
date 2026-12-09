@@ -207,15 +207,14 @@ func SaveBeside(path string, original []byte, perm fs.FileMode) (string, error) 
 	for n := 1; n <= maxUnique; n++ {
 		alt := fmt.Sprintf("%s.%d", side, n)
 		err := WriteNew(alt, original, perm)
-		if err == nil {
-			return alt, nil
+		if errors.Is(err, fs.ErrExist) {
+			// Taken: the same save already made there is the answer, else try the next name.
+			if have, rerr := ReadBounded(alt, len(original)); rerr == nil && bytes.Equal(have, original) {
+				return alt, nil
+			}
+			continue
 		}
-		if !errors.Is(err, fs.ErrExist) {
-			return alt, err
-		}
-		if have, rerr := ReadBounded(alt, len(original)); rerr == nil && bytes.Equal(have, original) {
-			return alt, nil
-		}
+		return alt, err // saved (nil), or a hard error
 	}
 	return side, fmt.Errorf("atomicwrite %s: %d earlier copies already exist: %w", path, maxUnique, fs.ErrExist)
 }
