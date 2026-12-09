@@ -1,0 +1,2 @@
+go test fuzz v1
+string("g.go:Check:\x00:\t\r x y : p.go:9-3\n  \n")

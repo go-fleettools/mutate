@@ -232,18 +232,21 @@ var maxGitOut = 256 << 20
 
 // verdictOf is what the gate concluded about one pushed repository.
 type verdictOf struct {
-	root      string
-	refused   map[string][]string // repo-relative file -> why
-	only      map[string][]string // repo-relative file -> the -only targets that clear it
-	panics    []string            // allowed, said
-	unjudged  []string            // could not read: allowed, said
-	generated []string            // generated code: skipped, said
-	removed   []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
-	allowed   []string            // removals a Refusal-Removed trailer answers, with the reason: said
-	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
-	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
-	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
-	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	root       string
+	refused    map[string][]string // repo-relative file -> why
+	only       map[string][]string // repo-relative file -> the -only targets that clear it
+	panics     []string            // allowed, said
+	unjudged   []string            // could not read: allowed, said
+	generated  []string            // generated code: skipped, said
+	removed    []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
+	allowed    []string            // removals a Refusal-Removed trailer answers, with the reason: said
+	broken     []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
+	failed     []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
+	unread     []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	stray      []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	equiv      *equivalents        // the Mutant-Equivalent declarations of the push (equivalent.go); nil declares nothing
+	equivNote  []string            // what the refusal of the survivor just judged adds (equivalent.go)
+	equivStale []string            // declarations that matched no survivor: refused, whatever the waiver
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -270,9 +273,13 @@ func judge(dir string) (verdictOf, error) {
 	if err != nil {
 		return v, err
 	}
+	if v.equiv, err = loadEquivalents(v.root, base); err != nil {
+		return v, err
+	}
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}
+	v.equivStale = v.equivalentStale()
 	judgeRemoved(&v, base, false)
 	return v, nil
 }
@@ -467,10 +474,14 @@ func judgeFile(v *verdictOf, base, f string) {
 		case caughtByPanic:
 			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
 		case survived, hung, unread: // a record never holds UNREAD; one that did is refused
+			if v.equivalent(f, d, name, src, e) {
+				continue // a survivor a Mutant-Equivalent trailer answers, printed
+			}
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
 			if e.Triage != "" {
 				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)
 			}
+			v.refused[f] = append(v.refused[f], v.equivNote...)
 		default:
 			// Default-deny: a verdict this gate does not know (a case variant, a
 			// future one) is not a pass.
@@ -660,7 +671,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
-	var broken, unread, failed, stray []string
+	var broken, unread, failed, stray, equivStale []string
 	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
 	// and a package that cannot be read are answered by a trailer or a fix, never
 	// by the variable, so they are read BEFORE it, on every path. What git could
@@ -681,6 +692,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 		stray = append(stray, v.stray...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
+		equivStale = append(equivStale, v.equivStale...)
 	}
 	// ⛔ A push the gate cannot even find a base for (no origin ref, a remote not
 	// named origin) is judged by nothing: refused like any git failure.
@@ -745,7 +757,10 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 || len(equivStale) > 0 {
+		if len(equivStale) > 0 {
+			fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — "+strings.Join(equivStale, "\n"))
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 			for _, k := range stray {

@@ -1,0 +1,2 @@
+go test fuzz v1
+string(":::\ng.go:T.M: m[a:b]: {k: v}: a.go:1-2\n::\n")
