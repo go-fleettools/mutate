@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -142,7 +143,8 @@ func TestLoadEquivalentsLosesOnlyTheStrayWarningWhenTheMessagesCannotBeRead(t *t
 		for _, a := range args {
 			if a == "-z" {
 				calls++
-				return nil, os.ErrInvalid
+				// a failed read may still hand back bytes: none of them is believed
+				return []byte("x\n\nMutant-Equivalent: a.go:G: y > 2: see a.go:1\n\nend"), os.ErrInvalid
 			}
 		}
 		return old(dir, args...)
@@ -150,6 +152,38 @@ func TestLoadEquivalentsLosesOnlyTheStrayWarningWhenTheMessagesCannotBeRead(t *t
 	q, err := loadEquivalents(root, base)
 	if err != nil || q == nil || len(q.decls) != 1 || len(q.stray) != 0 || calls != 1 {
 		t.Errorf("q=%+v err=%v calls=%d: want the declaration kept, no stray, the message read tried once", q, err, calls)
+	}
+	if q != nil && q.msgErr == nil {
+		t.Errorf("the unreadable messages left no trace in msgErr: the refusal could not say a stray trailer may be missed")
+	}
+}
+
+// End to end: the unreadable messages are said in the refusal of an unanswered
+// survivor, and said only then.
+func TestUnreadableMessagesAreSaidInTheRefusal(t *testing.T) {
+	old := gitOut
+	defer func() { gitOut = old }()
+	gitOut = func(dir string, args ...string) ([]byte, error) {
+		for _, a := range args {
+			if a == "-z" {
+				return nil, os.ErrInvalid
+			}
+		}
+		return old(dir, args...)
+	}
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	panicRecord(t, work, []entry{{Line: 10, Verdict: survived, Cond: "n > 100"}})
+	code, _, why := hookOn(t, work, "gitpush")
+	if code != 2 || !strings.Contains(why, "commit messages could not be read") {
+		t.Errorf("exit %d: the unreadable messages were not said:\n%s", code, why)
+	}
+	gitOut = old
+	work = newPushRepo(t)
+	panicRecord(t, work, []entry{{Line: 10, Verdict: survived, Cond: "n > 100"}})
+	_, _, why = hookOn(t, work, "gitpush")
+	if strings.Contains(why, "could not be read") {
+		t.Errorf("readable messages were reported unreadable:\n%s", why)
 	}
 }
 

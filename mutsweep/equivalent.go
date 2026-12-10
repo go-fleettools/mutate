@@ -65,6 +65,9 @@ type equivalent struct {
 type equivalents struct {
 	decls []*equivalent
 	stray map[string]bool // "<file>:<Func>" spelled outside the trailer block: read by nobody
+	// msgErr: the commit messages could not be read, so a misplaced trailer cannot
+	// be reported. The declarations stay valid; the refusal says what is missing.
+	msgErr error
 }
 
 // esc writes every control character of s (ESC, DEL, the C1 range, NUL…) as a
@@ -198,7 +201,8 @@ func loadEquivalents(root, base string, tips ...string) (*equivalents, error) {
 	// not read them, the author must hear it.
 	msgs, err := gitOut(root, append(append([]string{"log", "-z", "--format=%B"}, tips...), "^"+base)...)
 	if err != nil {
-		return q, nil // only a warning is lost
+		q.msgErr = err // only a warning is lost, and the refusal says so
+		return q, nil
 	}
 	read := map[string]bool{}
 	for _, d := range q.decls {
@@ -290,6 +294,9 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 		if v.equiv.stray[esc(f)+":"+esc(fn)] {
 			v.equivNote = append(v.equivNote, fmt.Sprintf("  ⚠ a %s line for %s:%s is outside the last paragraph of its commit message: git does not read it as a trailer, move it into the trailer block",
 				equivalentKey, esc(f), esc(fn)))
+		}
+		if v.equiv.msgErr != nil {
+			v.equivNote = append(v.equivNote, "  ⚠ the commit messages could not be read, so a misplaced "+equivalentKey+" line cannot be reported: "+esc(v.equiv.msgErr.Error()))
 		}
 	case !hasCitation(proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, esc(f), esc(fn))}
