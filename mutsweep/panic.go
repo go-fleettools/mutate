@@ -403,20 +403,26 @@ func failed(passed map[testKey]bool, pkg, test string) bool {
 // testOwnsPanic is whether the panic that starts the lines before `rest` came
 // through a test's own runner: the first goroutine block after it holds a
 // testing.tRunner.func1 frame. Only a header whose block shows no such frame is
-// NOT a test's; a trace with no header at all stays with the test.
+// NOT a test's; a trace with no header at all, or a header with no frame under
+// it (nothing to show it is not the test's), stays with the test.
 func testOwnsPanic(rest []string) bool {
 	in := false
+	frames := 0
 	for _, l := range rest {
 		switch {
 		case !in:
 			in = strings.HasPrefix(l, "goroutine ") && strings.HasSuffix(strings.TrimSpace(l), "]:")
 		case strings.TrimSpace(l) == "":
-			return false
+			return frames == 0
 		case strings.HasPrefix(l, "testing.tRunner.func1"):
 			return true
+		case strings.Contains(l, "(") || strings.HasPrefix(l, "\t"):
+			// A function line or its file line; the summary `FAIL\tpkg` that follows a
+			// trace with no blank line between is neither.
+			frames++
 		}
 	}
-	return !in
+	return !in || frames == 0
 }
 
 func endsPackage(line string) bool {

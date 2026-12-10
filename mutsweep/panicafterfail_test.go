@@ -97,6 +97,12 @@ func TestTestOwnsPanicReadsTheFirstGoroutineBlockOnly(t *testing.T) {
 	if !testOwnsPanic([]string{"", "goroutine 9 [running]:", "testing.tRunner.func1.2({0x1})"}) {
 		t.Errorf("a tRunner frame in the first block did not claim the panic")
 	}
+	if !testOwnsPanic([]string{"", "goroutine 7 [running]:"}) {
+		t.Errorf("a header with no frame under it: ambiguity must stay with the test")
+	}
+	if testOwnsPanic([]string{"goroutine 7 [running]:", "x.f()"}) {
+		t.Errorf("a first block with a frame and no tRunner, ended by EOF, claimed the panic")
+	}
 	if !testOwnsPanic([]string{"FAIL\tx\t0.2s"}) {
 		t.Errorf("no goroutine header: ambiguity must stay with the test")
 	}
