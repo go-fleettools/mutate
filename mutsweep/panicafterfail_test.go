@@ -1,6 +1,40 @@
 package main
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNextHeaderIsTheFirstGoroutineHeaderAtOrAfter(t *testing.T) {
+	all := []string{"a", "goroutine 1 [running]:", "b", "goroutine 2 [x]:", "c"}
+	var tbl []int
+	for from, want := range []int{1, 1, 3, 3, 5, 5} {
+		if got := nextHeader(all, &tbl, from); got != want {
+			t.Errorf("nextHeader(from=%d) = %d, want %d", from, got, want)
+		}
+	}
+	// A line that only starts like a header is not one.
+	if got := nextHeader([]string{"goroutine 1 running"}, new([]int), 0); got != 1 {
+		t.Errorf("a header without `]:` was taken: %d", got)
+	}
+}
+
+// Alternating failed tests and header-less panics, then one header at the end:
+// the header search must not be repeated per panic line.
+func TestReadTextAlternatingFailAndPanicIsLinear(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 20000; i++ {
+		b.WriteString("--- FAIL: T" + strconv.Itoa(i) + " (0.00s)\npanic: x\n")
+	}
+	b.WriteString("goroutine 1 [running]:\nx()\n\t/x.go:1\n")
+	start := time.Now()
+	readText([]byte(b.String()))
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("readText took %v", d)
+	}
+}
 
 // ⛔ A column-0 `panic:` after a finished `--- FAIL:` block is not that test's
 // when its trace shows no testing.tRunner.func1 frame. Without -v there is no

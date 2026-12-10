@@ -304,11 +304,17 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 // and with -v streams the same lines under `=== RUN`, so both attach to X.
 func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 	passed = map[testKey]bool{}
+	topFail := map[testKey]bool{}
+	// byTest lists the lines of each test, and fresh the tests that finished by a
+	// column-0 FAIL since the last panic moved to the package: marking them from
+	// these is linear in the output, where a scan of every line per panic was not.
+	byTest := map[testKey][]int{}
+	var fresh []testKey
 	pkg, test := "p0", ""
 	n := 0
 	all := strings.Split(string(out), "\n")
+	var hdr []int
 	for i, text := range all {
-		rest := all[i+1:]
 		trimmed := strings.TrimLeft(text, " \t")
 		switch {
 		// ⛔ A verdict line WITHOUT A NAME is not a verdict line, and reading one as
@@ -347,6 +353,13 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			if name := firstField(strings.TrimPrefix(trimmed, "--- FAIL: ")); name != "" {
 				test = name
 				passed[testKey{pkg, test}] = false
+				// Only a column-0 line is the test's own verdict: a child `go test`
+				// logged through t.Log prints an indented one, which names no test of
+				// this package that finished.
+				if k := (testKey{pkg, test}); strings.HasPrefix(text, "--- FAIL: ") && !topFail[k] {
+					topFail[k] = true
+					fresh = append(fresh, k)
+				}
 			}
 		case strings.HasPrefix(trimmed, "--- "):
 			// PASS and SKIP: the lines around it belong to a test that did not fail.
@@ -374,12 +387,13 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			// the trace can: the panic of a test passes through testing.tRunner.func1.
 			// Ambiguity resolves to PANIC: only a trace that shows no such frame moves
 			// the panic to the package.
-		case strings.HasPrefix(text, "panic:") && !testOwnsPanic(rest) && failed(passed, pkg, test):
-			for j := range lines {
-				if lines[j].pkg == pkg && failed(passed, pkg, lines[j].test) {
+		case strings.HasPrefix(text, "panic:") && failed(topFail, pkg, test) && !testOwnsPanic(all[nextHeader(all, &hdr, i+1):]):
+			for _, k := range fresh {
+				for _, j := range byTest[k] {
 					lines[j].finished = true
 				}
 			}
+			fresh = nil
 			test = ""
 		case endsPackage(text):
 			// The summary line is the package's own, and the next lines are the
@@ -387,17 +401,44 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			lines = append(lines, outLine{pkg: pkg, text: text})
 			n++
 			pkg, test = "p"+strconv.Itoa(n), ""
+			fresh = nil
 			continue
+		}
+		if test != "" {
+			k := testKey{pkg, test}
+			byTest[k] = append(byTest[k], len(lines))
 		}
 		lines = append(lines, outLine{pkg: pkg, test: test, text: text})
 	}
 	return lines, passed
 }
 
-// failed is whether the test printed a `--- FAIL:` line of its own.
-func failed(passed map[testKey]bool, pkg, test string) bool {
-	ok, reported := passed[testKey{pkg, test}]
-	return reported && !ok
+// failed is whether the test printed a column-0 `--- FAIL:` line of its own.
+func failed(topFail map[testKey]bool, pkg, test string) bool {
+	return topFail[testKey{pkg, test}]
+}
+
+// isGoroutineHeader is whether the line opens a goroutine block of a trace.
+func isGoroutineHeader(l string) bool {
+	return strings.HasPrefix(l, "goroutine ") && strings.HasSuffix(strings.TrimSpace(l), "]:")
+}
+
+// nextHeader is the index of the first goroutine header at or after from, or
+// len(all) when there is none. The table is built once per output, so asking at
+// every `panic:` line is linear in the output, not quadratic.
+func nextHeader(all []string, table *[]int, from int) int {
+	if *table == nil {
+		t := make([]int, len(all)+1)
+		t[len(all)] = len(all)
+		for i := len(all) - 1; i >= 0; i-- {
+			t[i] = t[i+1]
+			if isGoroutineHeader(all[i]) {
+				t[i] = i
+			}
+		}
+		*table = t
+	}
+	return (*table)[from]
 }
 
 // testOwnsPanic is whether the panic that starts the lines before `rest` came
@@ -411,7 +452,7 @@ func testOwnsPanic(rest []string) bool {
 	for _, l := range rest {
 		switch {
 		case !in:
-			in = strings.HasPrefix(l, "goroutine ") && strings.HasSuffix(strings.TrimSpace(l), "]:")
+			in = isGoroutineHeader(l)
 		case strings.TrimSpace(l) == "":
 			return frames == 0
 		case strings.HasPrefix(l, "testing.tRunner.func1"):
