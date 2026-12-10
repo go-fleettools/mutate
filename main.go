@@ -216,13 +216,12 @@ func verdict(wantPass bool) string {
 // mutation holds the original bytes, so a restore cannot depend on being
 // able to reverse the edit.
 //
-// ⚠ It does NOT hold the mode. The restore's job is to leave no trace and a
-// changed permission bit is a trace, but the mode is a property of the FILE:
-// atomicwrite reads it off the target and hands it back, because a rename
-// installs a new inode that would otherwise carry the temporary file's 0o600.
-// Recording it here meant a second os.Stat whose error path a successful read
-// of the same file makes unreachable — mutsweep said SURVIVED, and it was
-// right.
+// ⚠ The mode of the restored file is NOT held here: atomicwrite reads it off the
+// target and hands it back, because a rename installs a new inode that would
+// otherwise carry the temporary file's 0o600. What IS held (perm) is the mode the
+// original was READ from, for one use only: the copy kept beside a file someone
+// else changed is never wider than it, and by then the file at path is not the
+// one that was read.
 // ⛔ IT HOLDS THE WRITER IT COMPLAINS TO. A failed restore leaves a deliberate
 // defect in a source file, so it is said as loudly as possible — and a message
 // sent straight to os.Stderr is one no test can read, which is how that line
@@ -249,6 +248,10 @@ type mutation struct {
 }
 
 func newMutation(path, from, to, name string, stderr io.Writer) (*mutation, error) {
+	// A symlinked source is mutated AT THE FILE IT POINTS TO, and the link is left
+	// alone. Resolved once, here: the restore's bounded read refuses a link, so
+	// one planted at this name later is still refused.
+	path = atomicwrite.Resolve(path)
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err

@@ -96,17 +96,44 @@ var (
 // is not atomic — it is a copy and an unlink — so a temporary in the system
 // temp directory would reintroduce exactly the window this removes, while
 // looking like it had closed it.
+//
+// ⛔ A SYMLINK STAYS A SYMLINK. When path is a link, the bytes go to the file it
+// resolves to (renamed over THAT name, in ITS directory) and the link is left as
+// it is; renaming over the link's name would replace the link by a regular file.
+// A link that cannot be resolved (dangling) is replaced, as any name is.
+//
+// ⛔ THE MODE IS A PROPERTY OF THE FILE, AND IT IS READ HERE RATHER THAN ASKED
+// OF THE CALLER: every caller wants the file back exactly as it was, and a stat
+// that fails after the bytes were read is a race no test can arrange. The mode
+// is the one the resolved file has now; permIfNew when there is none.
 func Write(path string, data []byte, permIfNew fs.FileMode) error {
-	name, err := stage(path, data, permIfNew)
+	target := Resolve(path)
+	perm := permIfNew
+	if fi, err := os.Stat(target); err == nil {
+		perm = fi.Mode().Perm()
+	}
+	name, err := stage(target, data, perm)
 	if err != nil {
 		return err
 	}
 	// After a successful rename this removes nothing (the name is gone).
 	defer os.Remove(name)
-	if err := os.Rename(name, path); err != nil {
+	if err := os.Rename(name, target); err != nil {
 		return fmt.Errorf("atomicwrite %s: %w", path, err)
 	}
 	return nil
+}
+
+// Resolve answers the file path names once its symlinks are followed: path
+// itself when it is not a link or cannot be resolved (missing, dangling, a loop).
+func Resolve(path string) string {
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		return path
+	}
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		return target
+	}
+	return path
 }
 
 // OrigSuffix names the copy of a file's original bytes kept beside it when the
@@ -197,7 +224,9 @@ func createExcl(path string, data []byte, perm fs.FileMode) (err error) {
 func SaveBeside(path string, original []byte, perm fs.FileMode) (string, error) {
 	perm = perm.Perm()
 	if fi, err := os.Lstat(path); err == nil {
-		perm &= fi.Mode().Perm()
+		// The owner keeps what the ORIGINAL had: a file made unreadable (0000) by
+		// the other writer must not make the only copy of the original unreadable.
+		perm = perm&fi.Mode().Perm() | perm&0o600
 	} else {
 		perm &= 0o600
 	}
@@ -264,19 +293,11 @@ var maxUnique = 1000
 // stage writes data to a temporary file in path's own directory, carrying the
 // mode path has, and returns its name. On an error the temporary is already
 // gone; on success the caller owns it and must rename or link it, then remove it.
-func stage(path string, data []byte, permIfNew fs.FileMode) (_ string, err error) {
-	// ⛔ THE MODE IS A PROPERTY OF THE FILE, AND IT IS READ HERE RATHER THAN
-	// ASKED OF THE CALLER. Every caller wanted the same thing — put the file
-	// back exactly as it was — and each one had to stat the file to say so,
-	// which gave every call site an error path that CANNOT BE REACHED: a stat
-	// that fails after the bytes were read is a race no test can arrange.
-	// mutsweep answered SURVIVED for two of them, and an unreachable guard is
-	// not a guard, it is a line that will never be read again. Asked once, here,
-	// where the rename makes it necessary.
-	perm := permIfNew
-	if fi, err := os.Stat(path); err == nil {
-		perm = fi.Mode().Perm()
-	}
+//
+// perm is the mode of the staged file, exactly: stage never looks at what sits
+// at path. (It used to, for every caller; for a copy name that can only widen
+// the mode, so only Write reads it, from the file it is about to replace.)
+func stage(path string, data []byte, perm fs.FileMode) (_ string, err error) {
 	dir := filepath.Dir(path)
 	tmp, err := createTemp(dir, "."+filepath.Base(path)+".atomicwrite-*")
 	if err != nil {

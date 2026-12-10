@@ -731,6 +731,12 @@ func main() {
 	if f := os.Getenv("STUB_ARGS"); f != "" {
 		os.WriteFile(f, []byte(strings.Join(os.Args[1:], " ")), 0o644)
 	}
+	if f := os.Getenv("STUB_REPLACE"); f != "" {
+		// Another writer: a NEW file, with a public mode, at the name.
+		os.Remove(f)
+		os.WriteFile(f, []byte("foreign edit\n"), 0o644)
+		os.Chmod(f, 0o644)
+	}
 	fmt.Print(os.Getenv("STUB_OUT"))
 	n, _ := strconv.Atoi(os.Getenv("STUB_EXIT"))
 	os.Exit(n)
@@ -834,9 +840,15 @@ func TestEnsureRestoredSaysWhyItCouldNot(t *testing.T) {
 	if err := ensureRestored(path, nil, nil, 0o600, errors.New("never read")); err == nil || !strings.Contains(err.Error(), "never read") {
 		t.Errorf("a file that was never read: %v", err)
 	}
-	if err := ensureRestored(path, []byte("x"), []byte("y"), 0o600, nil); err == nil || !strings.Contains(err.Error(), "cannot read") {
+	// A file that is gone is no longer "impossible": the original is its only copy,
+	// so it is kept beside the name (R3-B / R3-F2).
+	if err := ensureRestored(path, []byte("x"), []byte("y"), 0o600, nil); err == nil || !strings.Contains(err.Error(), "NOT RESTORED") {
 		t.Errorf("a file that is gone: %v", err)
 	}
+	if got, _ := os.ReadFile(path + ".mutsweep-orig"); string(got) != "x" {
+		t.Errorf("the original of the gone file is kept as %q", got)
+	}
+	os.Remove(path + ".mutsweep-orig")
 	if err := os.WriteFile(path, []byte("same"), 0o644); err != nil {
 		t.Fatal(err)
 	}

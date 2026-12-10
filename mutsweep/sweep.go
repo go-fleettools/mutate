@@ -619,13 +619,15 @@ func ensureRestored(path string, before, mutant []byte, perm fs.FileMode, readEr
 	if readErr != nil {
 		return &restoreFailure{path, fmt.Sprintf("RESTORE IMPOSSIBLE: %s was never read: %v", path, readErr)}
 	}
-	now, err := atomicwrite.ReadBounded(path, max(len(before), len(mutant)))
-	if errors.Is(err, atomicwrite.ErrTooLong) || errors.Is(err, atomicwrite.ErrNotRegular) {
-		// Neither the original nor the mutant: someone else's file. Keep the original.
-		return keepBeside(path, before, perm)
-	}
+	// A symlinked source is read through its link, as the sweep read it into
+	// before and as atomicwrite.Write puts it back; the bound and the regular-file
+	// test then apply to what the link points at.
+	now, err := atomicwrite.ReadBounded(atomicwrite.Resolve(path), max(len(before), len(mutant)))
 	if err != nil {
-		return &restoreFailure{path, fmt.Sprintf("RESTORE IMPOSSIBLE: cannot read %s: %v", path, err)}
+		// Too long, not a regular file, removed, unreadable: whatever it is, it is
+		// neither the original nor the mutant, and `before` is the only copy of the
+		// original. Keep it beside the file, as mutate does for every read error.
+		return keepBeside(path, before, perm)
 	}
 	if bytes.Equal(now, before) {
 		return nil

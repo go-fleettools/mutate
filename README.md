@@ -897,8 +897,8 @@ names the path; the copy has the file's own mode, never wider, `0600` when the
 file is gone), and the run exits **4** naming the file. That file **may still
 hold the mutation** (an edit made on top of the mutant keeps it): check it.
 Delete the copy once you have merged the two. A file already back to its original
-is a quiet no-op. A file that is not a regular file (a FIFO, a symlink) is never
-read. The compare and the rename are still two steps, so an edit landing between
+is a quiet no-op. A file that is not a regular file (a FIFO, a link put there during
+the run) is never read, and the sweep keeps its original beside it too. The compare and the rename are still two steps, so an edit landing between
 them is erased; POSIX has no way to make that one step.
 
 ⚠ The file that was emptied happened to be committed, so nothing was lost. An
@@ -908,10 +908,17 @@ hour of uncommitted work would have been.
 installs a *new inode*, which carries the temporary file's `0o600`, so an
 executable or a group-readable source would have come back private after every
 mutation. The mode is read off the target and handed back — read **once**, in
-the writer, rather than by each caller: the callers that used to stat the file
-themselves each gained an error path that cannot be reached, since a stat
-failing after the same file has just been read is a race no test can arrange.
-`mutsweep` reported two of them as surviving, and it was right to.
+the writer, which reads the mode of the file it is about to replace. The one
+other place a mode is recorded is where the original is *read*: the copy kept
+beside a file someone else changed is never wider than that mode, and by then
+the file at the name is not the one that was read.
+
+⛔ **A symlinked source stays a symlink.** `mutate` mutates the file the link
+points to, through the link's resolved name, and the writer renames over *that*
+file, so the link itself is never replaced by a regular file. The sweep's
+last-resort restore reads a symlinked source through its link too, so an
+untouched one is not taken for a foreign edit. A link at the name of a file the
+run did not start with is still refused, never read.
 
 A replacement matching **twice** is refused too: replacing both is a larger
 mutation than the one being described, and the report would name the small
