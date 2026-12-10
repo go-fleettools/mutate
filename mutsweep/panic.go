@@ -455,7 +455,7 @@ func testOwnsPanic(rest []string) bool {
 			in = isGoroutineHeader(l)
 		case strings.TrimSpace(l) == "":
 			return frames == 0
-		case strings.HasPrefix(l, "testing.tRunner.func1"):
+		case isOwnRunnerFrame(l):
 			return true
 		case strings.Contains(l, "(") || strings.HasPrefix(l, "\t"):
 			// A function line or its file line; the summary `FAIL\tpkg` that follows a
@@ -464,6 +464,17 @@ func testOwnsPanic(rest []string) bool {
 		}
 	}
 	return !in || frames == 0
+}
+
+// isOwnRunnerFrame is whether the frame line belongs to the runner that
+// printed a test's FAIL block and then panicked again: tRunner for a test,
+// fRunner for a fuzz test (testing/fuzz.go doPanic), the example runner for an
+// example (testing/example.go processRunResult).
+func isOwnRunnerFrame(l string) bool {
+	return strings.HasPrefix(l, "testing.tRunner.func1") ||
+		strings.HasPrefix(l, "testing.fRunner.func1") ||
+		strings.HasPrefix(l, "testing.(*InternalExample).processRunResult") ||
+		strings.HasPrefix(l, "testing.runExample.")
 }
 
 func endsPackage(line string) bool {

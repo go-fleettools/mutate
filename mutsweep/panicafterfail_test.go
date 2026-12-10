@@ -87,6 +87,34 @@ FAIL
 	}
 }
 
+// A fuzz body and an example print their FAIL block and re-panic through their
+// own runners (testing/fuzz.go doPanic, testing/example.go processRunResult).
+func TestFuzzAndExamplePanicsStayAPanic(t *testing.T) {
+	fuzz := "--- FAIL: FuzzX (0.00s)\n    f_test.go:8: log\n" +
+		"panic: boom [recovered, repanicked]\n\ngoroutine 19 [running]:\n" +
+		"testing.fRunner.func1.2({0x1, 0x2})\n\ttesting/fuzz.go:697 +0x14c\n" +
+		"testing.fRunner.func1()\n\ttesting/fuzz.go:700 +0x228\n" +
+		"panic({0x1, 0x2})\n\truntime/panic.go:859 +0x120\nFAIL\tx\t0.2s\nFAIL\n"
+	example := "--- FAIL: ExampleX (0.00s)\n" +
+		"panic: boom [recovered, repanicked]\n\ngoroutine 19 [running]:\n" +
+		"testing.(*InternalExample).processRunResult(0x1, {0x2, 0x3})\n\ttesting/example.go:92 +0x1\n" +
+		"testing.runExample.func2()\n\ttesting/run_example.go:70 +0x2\n" +
+		"panic({0x1, 0x2})\n\truntime/panic.go:859 +0x120\nFAIL\tx\t0.2s\nFAIL\n"
+	for name, out := range map[string]string{"fuzz": fuzz, "example": example} {
+		if v, _ := classify([]byte(out), false); v != caughtByPanic {
+			t.Errorf("%s: read as %q, want %q", name, v, caughtByPanic)
+		}
+	}
+	for _, l := range []string{"testing.fRunner.func1()", "testing.runExample.func2()", "testing.(*InternalExample).processRunResult(0x1)", "testing.tRunner.func1()"} {
+		if !isOwnRunnerFrame(l) {
+			t.Errorf("%q not an own-runner frame", l)
+		}
+	}
+	if isOwnRunnerFrame("testing.fRunner(0x1)") || isOwnRunnerFrame("x.TestB(0x1)") {
+		t.Error("a non-runner frame counted")
+	}
+}
+
 // Control: a panic with no failure before it is still a panic.
 func TestAPanicWithNoPriorFailStaysAPanic(t *testing.T) {
 	out := []byte(`panic: send on closed channel
