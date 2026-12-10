@@ -129,7 +129,7 @@ func TestEquivalentOnlyAnswersASurvivorOfAFunction(t *testing.T) {
 		t.Fatal("the declared survivor was not exempted")
 	}
 	if len(v.allowed) != 1 || !strings.Contains(v.allowed[0], "mutant EQUIVALENT, allowed by Mutant-Equivalent") ||
-		!strings.Contains(v.allowed[0], "g.go:Check  if n > 100  -- proof g.go:1") || !strings.Contains(v.allowed[0], "stays in the code") {
+		!strings.Contains(v.allowed[0], "g.go:10 in Check  if n > 100  -- proof g.go:1") || !strings.Contains(v.allowed[0], "stays in the code") {
 		t.Errorf("printed %q", v.allowed)
 	}
 	if len(v.equivNote) != 0 {
@@ -150,7 +150,7 @@ func TestEquivalentNotes(t *testing.T) {
 	if w.equivalent("g.go", ".", "g.go", src, entry{Line: 10, Verdict: survived, Cond: "n > 100"}) {
 		t.Fatal("no declaration exempted")
 	}
-	if len(w.equivNote) != 1 || !strings.Contains(w.equivNote[0], "Mutant-Equivalent: g.go:Check: n > 100: <proof citing path:line>") {
+	if len(w.equivNote) != 1 || !strings.Contains(w.equivNote[0], "Mutant-Equivalent: g.go:Check@10: n > 100: <proof citing path:line>") {
 		t.Errorf("the hint does not give the trailer to write: %q", w.equivNote)
 	}
 	if got := w.equivalentStale(); got != nil {
@@ -170,10 +170,10 @@ func TestMutantEquivalentTrailerAtTheGate(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{"declared with a citation", "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps, see g.go:40-44", 0,
-			[]string{"mutant EQUIVALENT, allowed by Mutant-Equivalent", "g.go:Check  if n ", "the caller clamps"}, nil},
+		{"declared with a citation", "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps, see g.go:5-8", 0,
+			[]string{"mutant EQUIVALENT, allowed by Mutant-Equivalent", "g.go:10 in Check  if n ", "the caller clamps"}, nil},
 		{"no declaration", "Reviewed-By: someone", 2,
-			[]string{"SURVIVED g.go:10", "Mutant-Equivalent: g.go:Check: n > 100: <proof citing path:line>"}, nil},
+			[]string{"SURVIVED g.go:10", "Mutant-Equivalent: g.go:Check@10: n > 100: <proof citing path:line>"}, nil},
 		{"no citation", "Mutant-Equivalent: g.go:Check: n > 100: it is obviously dead", 2,
 			[]string{"SURVIVED g.go:10", "cites no path:line"}, []string{"matches no surviving mutant"}},
 		{"the guard text changed", "Mutant-Equivalent: g.go:Check: n >= 101: see g.go:1", 2,

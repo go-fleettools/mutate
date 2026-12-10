@@ -58,18 +58,20 @@ func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {
 		cmd, cwd string
 		want     []push
 	}{
-		{"gitpush -u origin x", "/a", []push{{dir: "/a"}}},
-		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b")}}},
+		{"gitpush -u origin x", "/a", []push{{dir: "/a", refs: "x"}}},
+		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b"), refs: "x"}}},
+		{"gitpush -o ci.skip origin HEAD~1:refs/heads/f +g", "/a", []push{{dir: "/a", refs: "HEAD~1:refs/heads/f +g"}}},
+		{"gitpush origin", "/a", []push{{dir: "/a"}}},
 		{"cd sub && gitpush", "/a", []push{{dir: p("/a/sub")}}},
 		{"ls; cd /c; gitpush", "/a", []push{{dir: p("/c")}}},
-		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone")}}},
+		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone"), refs: "x"}}},
 		{"cd /b && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true}}},
 		// Only =1 is the waiver: a variable that is merely PRESENT is not a decision.
 		{"MUTSWEEP_SKIP=0 gitpush", "/a", []push{{dir: "/a"}}},
 		{"GITSAFE_ALLOW_STALE_BASE=1 gitpush", "/a", []push{{dir: "/a"}}},
 		// #26: HEAD moved earlier in the same line. The first is the line that
 		// went through unjudged on go-tex/engine par-token-runaway.
-		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit"}}},
+		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit", refs: "x"}}},
 		{"git -C /r -c core.x=y cherry-pick abc; gitpush", "/a", []push{{dir: "/a", moved: "git cherry-pick"}}},
 		{"cd /b && git switch -c y && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true, moved: "git switch"}}},
 		// After the push, or not moving HEAD, it is not counted.

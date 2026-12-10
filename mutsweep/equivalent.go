@@ -4,22 +4,32 @@ package main
 // provably equivalent to the original is answered at the push gate, in public,
 // without removing the guard.
 //
-//	Mutant-Equivalent: <file>:<Func>: <mutation>: <proof citing path:line>
+//	Mutant-Equivalent: <file>:<Func>[@<line>]: <mutation>: <proof citing path:line>
 //
 // The trailer follows git-interpret-trailers(1): it must sit in the LAST paragraph
-// of the commit message. It is read exactly like Refusal-Removed (removed.go):
-// `git log --format=%(trailers:...)` over base..HEAD.
+// of the commit message; a line outside it is said, never read. It is read like
+// Refusal-Removed (removed.go), but only from the commits the push SENDS (the
+// refspecs of the gitpush, HEAD when it names none) that base does not hold, never
+// from a local commit the refspec leaves behind; and git replace refs are not
+// followed (gitOut).
 //
 //   - <file> is the repo-relative, slash-separated name of the file the sweep
 //     printed; <Func> is the enclosing function ("Name", or "Type.Name" for a
-//     method, "(package level)" outside any function).
+//     method, "(package level)" outside any function). "@<line>" binds the
+//     declaration to the guard at that line of the pushed file: it answers that
+//     guard only. Without it the declaration answers any guard of that function
+//     with that condition (a bound declaration is preferred). The line of the
+//     guard exempted is always printed.
 //   - <mutation> is the guard condition exactly as the gate prints it after the
 //     "survived file:line" of its refusal (the sweep deletes the `if` that asks
 //     it). Runs of white space are one space. When the guard's text changes, the
 //     mutation text changes and the declaration matches nothing: the survivor is
 //     refused again, and the declaration is refused as stale.
-//   - <proof> must hold at least one citation: a `path:line` or `path:line-line`
-//     token (see citation). Only the SHAPE is read, not the file.
+//   - <proof> must hold at least one VALID citation: a `path:line` or
+//     `path:line-line` token naming a file of the pushed tree, or of a module
+//     go.mod requires (read in GOMODCACHE at the pinned version), with the lines
+//     inside the file (citation.go).
+//   - Control characters of the message are printed escaped.
 //
 // One declaration exempts exactly ONE survivor: two survivors with the same file,
 // function and mutation need two declarations. Only a SURVIVED verdict is
@@ -32,9 +42,9 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // equivalentKey is the trailer that declares a survivor equivalent.
@@ -45,74 +55,114 @@ const equivalentKey = "Mutant-Equivalent"
 // made against the survivor it is matched to, by prefix.
 type equivalent struct {
 	file, fn string
+	line     int    // the guard's line when the declaration is "<Func>@<line>", else 0
 	rest     string // "<mutation>: <proof>", white space normalised
 	used     bool
 }
 
 // equivalents is the declarations of the pushed commits. The zero value and nil
 // declare nothing.
-type equivalents struct{ decls []*equivalent }
+type equivalents struct {
+	decls []*equivalent
+	stray map[string]bool // "<file>:<Func>" spelled outside the trailer block: read by nobody
+}
 
-// fields collapses runs of white space, as the gate's rendering of a condition does.
-func fields(s string) string { return strings.Join(strings.Fields(s), " ") }
+// esc writes every control character of s (ESC, DEL, the C1 range, NUL…) as a
+// visible \xNN or \uNNNN escape: what the gate prints is text from a commit message
+// or a path, and an escape sequence in it would reach the user's terminal.
+func esc(s string) string {
+	if !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case !unicode.IsControl(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
+// fields collapses runs of white space, as the gate's rendering of a condition does,
+// and escapes the control characters that are left.
+func fields(s string) string { return esc(strings.Join(strings.Fields(s), " ")) }
+
+// parseDecl reads "<file>:<Func>[@<line>]:<mutation>: <proof>" (what follows the
+// key). Nil for a value that is not of that form.
+func parseDecl(value string) *equivalent {
+	parts := strings.SplitN(value, ":", 3)
+	if len(parts) != 3 {
+		return nil
+	}
+	file, fn, rest := esc(strings.TrimSpace(parts[0])), esc(strings.TrimSpace(parts[1])), fields(parts[2])
+	if file == "" || fn == "" || rest == "" {
+		return nil
+	}
+	line := 0
+	if i := strings.LastIndexByte(fn, '@'); i > 0 {
+		if n, err := strconv.Atoi(fn[i+1:]); err == nil && n > 0 {
+			fn, line = fn[:i], n
+		}
+	}
+	return &equivalent{file: file, fn: fn, line: line, rest: rest}
+}
 
 // parseEquivalents reads the output of `git log --format=%(trailers:key=...,
 // valueonly,unfold)`: one value per line. A line that is not
-// "<file>:<Func>:<something>" declares nothing.
+// "<file>:<Func>:<something>" declares nothing. The same declaration written in two
+// commits is one.
 func parseEquivalents(out string) *equivalents {
 	q := &equivalents{}
+	seen := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 {
+		d := parseDecl(line)
+		if d == nil {
 			continue
 		}
-		file, fn, rest := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), fields(parts[2])
-		if file == "" || fn == "" || rest == "" {
-			continue
+		if key := d.file + ":" + d.fnAt() + ": " + d.rest; !seen[key] {
+			seen[key] = true
+			q.decls = append(q.decls, d)
 		}
-		q.decls = append(q.decls, &equivalent{file: file, fn: fn, rest: rest})
 	}
 	return q
 }
 
-// citationRE is one citation: a path, a colon and a line or a line range. The path
-// is made of file-name characters and must hold a "." or a "/", so that "x:1" or a
-// bare number is not one; it is preceded by the start or a separator, so that the
-// tail of a URL or of "a:b:3" is not one.
-var citationRE = regexp.MustCompile(`(?:^|[\s(\[,;])([A-Za-z0-9_@+./~-]+):([1-9][0-9]*)(?:-([1-9][0-9]*))?(?:$|[\s)\],;.:])`)
-
-// hasCitation says whether proof holds at least one citation: `path:line` or
-// `path:line-line`, the range not descending.
-func hasCitation(proof string) bool {
-	for _, m := range citationRE.FindAllStringSubmatch(proof, -1) {
-		if !strings.ContainsAny(m[1], "./") {
-			continue
-		}
-		if m[3] != "" {
-			from, _ := strconv.Atoi(m[2])
-			to, err := strconv.Atoi(m[3])
-			if err != nil || to < from {
-				continue
-			}
-		}
-		return true
-	}
-	return false
+// claim is claimAt for a survivor whose line is not known: only a declaration
+// that names no line answers it.
+func (q *equivalents) claim(file, fn, mutation string) (proof string, found bool) {
+	return q.claimAt(file, fn, mutation, 0)
 }
 
-// claim looks for an unused declaration of the survivor (file, fn, mutation). It
-// returns the proof and found. A found declaration is used up, whether or not its
-// proof is accepted.
-func (q *equivalents) claim(file, fn, mutation string) (proof string, found bool) {
+// claimAt looks for an unused declaration of the survivor (file, fn, mutation) at
+// line. A declaration that names a line answers only that line, and is preferred;
+// one that names none answers any line. It returns the proof and found. A found
+// declaration is used up, whether or not its proof is accepted.
+func (q *equivalents) claimAt(file, fn, mutation string, line int) (proof string, found bool) {
 	mutation = fields(mutation)
+	file, fn = esc(file), esc(fn)
+	var pick *equivalent
 	for _, d := range q.decls {
 		if d.used || d.file != file || d.fn != fn || !strings.HasPrefix(d.rest, mutation+":") {
 			continue
 		}
-		d.used = true
-		return strings.TrimSpace(strings.TrimPrefix(d.rest, mutation+":")), true
+		if d.line == line && line != 0 {
+			pick = d
+			break
+		}
+		if d.line == 0 && pick == nil {
+			pick = d
+		}
 	}
-	return "", false
+	if pick == nil {
+		return "", false
+	}
+	pick.used = true
+	return strings.TrimSpace(strings.TrimPrefix(pick.rest, mutation+":")), true
 }
 
 // stale is the declarations that matched no survivor, as the lines a refusal shows.
@@ -120,19 +170,80 @@ func (q *equivalents) stale() []string {
 	var out []string
 	for _, d := range q.decls {
 		if !d.used {
-			out = append(out, fmt.Sprintf("%s: %s:%s: %s", equivalentKey, d.file, d.fn, d.rest))
+			out = append(out, fmt.Sprintf("%s: %s:%s: %s", equivalentKey, d.file, d.fnAt(), d.rest))
 		}
 	}
 	return out
 }
 
-// loadEquivalents reads the Mutant-Equivalent trailers of the pushed commits.
-func loadEquivalents(root, base string) (*equivalents, error) {
-	out, err := gitOut(root, "log", "--format=%(trailers:key="+equivalentKey+",valueonly,unfold)", base+"..HEAD")
+// fnAt is the function field as written: "Func", or "Func@line" for a declaration
+// bound to a line.
+func (d *equivalent) fnAt() string {
+	if d.line == 0 {
+		return d.fn
+	}
+	return d.fn + "@" + strconv.Itoa(d.line)
+}
+
+// loadEquivalents reads the Mutant-Equivalent trailers of the commits the push
+// sends: the ones reachable from tips (HEAD when there are none) and not from base.
+func loadEquivalents(root, base string, tips ...string) (*equivalents, error) {
+	if len(tips) == 0 {
+		tips = []string{"HEAD"}
+	}
+	args := append([]string{"log", "--format=%(trailers:key=" + equivalentKey + ",valueonly,unfold)"}, tips...)
+	out, err := gitOut(root, append(args, "^"+base)...)
 	if err != nil {
 		return nil, err
 	}
-	return parseEquivalents(string(out)), nil
+	q := parseEquivalents(string(out))
+	// Lines of the messages that spell the key outside the trailer block: git does
+	// not read them, the author must hear it.
+	msgs, err := gitOut(root, append(append([]string{"log", "-z", "--format=%B"}, tips...), "^"+base)...)
+	if err != nil {
+		return q, nil // only a warning is lost
+	}
+	read := map[string]bool{}
+	for _, d := range q.decls {
+		read[d.file+":"+d.fnAt()+": "+d.rest] = true
+	}
+	for _, msg := range strings.Split(string(msgs), "\x00") {
+		for _, line := range strings.Split(msg, "\n") {
+			head, rest, ok := strings.Cut(strings.TrimSpace(line), ":")
+			if !ok || !strings.EqualFold(strings.TrimSpace(head), equivalentKey) {
+				continue
+			}
+			if d := parseDecl(rest); d != nil && !read[d.file+":"+d.fnAt()+": "+d.rest] {
+				if q.stray == nil {
+					q.stray = map[string]bool{}
+				}
+				q.stray[d.file+":"+d.fn] = true
+			}
+		}
+	}
+	return q, nil
+}
+
+// pushedTips resolves the refspec words of a push to the commits it sends. No
+// words: nil, which is HEAD. Words that resolve to nothing leave an empty, non-nil
+// answer: nothing is known to be pushed, so no declaration is read.
+func pushedTips(root, refs string) []string {
+	words := strings.Fields(refs)
+	if len(words) == 0 {
+		return nil
+	}
+	tips := []string{}
+	for _, w := range words {
+		src, _, _ := strings.Cut(strings.TrimPrefix(w, "+"), ":")
+		if src == "" || strings.HasPrefix(src, "-") || strings.ContainsAny(src, "*?[") {
+			continue
+		}
+		out, err := gitOut(root, "rev-parse", "--verify", "--quiet", src+"^{commit}")
+		if sha := strings.TrimSpace(string(out)); err == nil && sha != "" {
+			tips = append(tips, sha)
+		}
+	}
+	return tips
 }
 
 // enclosingFunc is the function key of the refusal that starts at line.
@@ -164,23 +275,33 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 	if !v.equivRead {
 		// Read on the first survivor only: a push with none never asks for a trailer.
 		v.equivRead = true
-		eq, err := loadEquivalents(v.root, v.base)
-		if err != nil {
-			v.unjudged = append(v.unjudged, equivalentKey+" trailers: "+err.Error())
-			eq = &equivalents{}
+		eq := &equivalents{}
+		if v.tips == nil || len(v.tips) > 0 { // a push that sends nothing we can name reads nothing
+			var err error
+			if eq, err = loadEquivalents(v.root, v.base, v.tips...); err != nil {
+				v.unjudged = append(v.unjudged, equivalentKey+" trailers: "+err.Error())
+				eq = &equivalents{}
+			}
 		}
 		v.equiv = eq
 	}
-	proof, found := v.equiv.claim(f, fn, e.Cond)
+	proof, found := v.equiv.claimAt(f, fn, e.Cond, e.Line)
 	switch {
 	case !found:
-		v.equivNote = []string{fmt.Sprintf("  if the mutant is provably equivalent: %s: %s:%s: %s: <proof citing path:line>",
-			equivalentKey, f, fn, fields(e.Cond))}
+		v.equivNote = []string{fmt.Sprintf("  if the mutant is provably equivalent: %s: %s:%s@%d: %s: <proof citing path:line>",
+			equivalentKey, esc(f), esc(fn), e.Line, fields(e.Cond))}
+		if v.equiv.stray[esc(f)+":"+esc(fn)] {
+			v.equivNote = append(v.equivNote, fmt.Sprintf("  ⚠ a %s line for %s:%s is outside the last paragraph of its commit message: git does not read it as a trailer, move it into the trailer block",
+				equivalentKey, esc(f), esc(fn)))
+		}
 	case !hasCitation(proof):
-		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, f, fn)}
+		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, esc(f), esc(fn))}
+	case v.root != "" && !citationsOK(v.root, v.tips, proof):
+		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: none of its citations is a file of the pushed tree, or of a module go.mod requires (at its pinned version in GOMODCACHE), with the cited lines inside it",
+			equivalentKey, esc(f), esc(fn))}
 	default:
-		v.allowed = append(v.allowed, fmt.Sprintf("mutant EQUIVALENT, allowed by %s (the guard stays in the code): %s:%s  if %s  -- %s",
-			equivalentKey, f, fn, fields(e.Cond), proof))
+		v.allowed = append(v.allowed, fmt.Sprintf("mutant EQUIVALENT, allowed by %s (the guard stays in the code): %s:%d in %s  if %s  -- %s",
+			equivalentKey, esc(f), e.Line, esc(fn), fields(e.Cond), proof))
 		return true
 	}
 	return false

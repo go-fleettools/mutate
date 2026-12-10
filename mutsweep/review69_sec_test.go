@@ -11,7 +11,7 @@ import (
 
 var review69Survivor = []entry{{Line: 10, Verdict: survived, Cond: "n > 100"}}
 
-const review69Trailer = "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps, see g.go:40-44"
+const review69Trailer = "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps, see g.go:5-8"
 
 // F1. The spec: the trailer sits "in a commit of the pushed range". The gate
 // reads base..HEAD whatever the push sends, so a declaration held by a LOCAL

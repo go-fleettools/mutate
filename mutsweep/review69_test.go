@@ -77,7 +77,7 @@ func TestReview69TrailerParsing(t *testing.T) {
 		code int
 	}{
 		{"lower-case key", []string{"declare", "mutant-equivalent: g.go:Check: n > 100: see g.go:1"}, 0},
-		{"folded proof", []string{"declare", "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps,\n see g.go:40-44"}, 0},
+		{"folded proof", []string{"declare", "Mutant-Equivalent: g.go:Check: n > 100: the caller clamps,\n see g.go:5-8"}, 0},
 		{"not the last paragraph", []string{"declare", "Mutant-Equivalent: g.go:Check: n > 100: see g.go:1", "closing words here."}, 2},
 		{"descending range only", []string{"declare", "Mutant-Equivalent: g.go:Check: n > 100: see g.go:44-40"}, 2},
 		{"bare number only", []string{"declare", "Mutant-Equivalent: g.go:Check: n > 100: see line 40"}, 2},

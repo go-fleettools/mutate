@@ -94,6 +94,33 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// refs is the refspec words of the push, white-space joined: what the push
+	// SENDS, which the Mutant-Equivalent trailers are read from (equivalent.go).
+	// Empty: the push sends HEAD.
+	refs string
+}
+
+// pushOptionsWithValue are the gitpush options whose value is the NEXT word.
+var pushOptionsWithValue = map[string]bool{"-o": true, "--push-option": true, "--receive-pack": true, "--exec": true, "--repo": true}
+
+// refspecsOf is the refspec words of a gitpush command's arguments: the words after
+// the first positional one (the remote), options skipped.
+func refspecsOf(args []string) string {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := strings.Trim(args[i], `"'`)
+		switch {
+		case pushOptionsWithValue[a]:
+			i++
+		case strings.HasPrefix(a, "-"): // a flag; no refspec starts with "-"
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) < 2 {
+		return ""
+	}
+	return strings.Join(pos[1:], " ")
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -153,7 +180,7 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			out = append(out, push{dir: dir, skip: skip, moved: moved, refs: refspecsOf(f[1:])})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -213,6 +240,9 @@ var gitOut = func(dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// A `git replace` ref would let a local object stand for the pushed one: what
+	// the gate reads must be what the push sends.
+	cmd.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	out := &capped{left: maxGitOut, cancel: cancel}
@@ -246,6 +276,7 @@ type verdictOf struct {
 	stray      []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
 	base       string              // the merge base the push is judged against
 	equiv      *equivalents        // the Mutant-Equivalent declarations of the push (equivalent.go)
+	tips       []string            // the commits the push sends (equivalent.go); nil: HEAD
 	equivRead  bool                // equiv holds the trailers, read on the first survivor
 	equivNote  []string            // what the refusal of the survivor just judged adds (equivalent.go)
 	equivStale []string            // declarations that matched no survivor: refused, whatever the waiver
@@ -264,13 +295,17 @@ func judgedFiles(list []byte) []string {
 }
 
 // judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+func judge(dir string) (verdictOf, error) { return judgePush(dir, "") }
+
+// judgePush is judge for a push that sends refs (the refspec words, "" for HEAD).
+func judgePush(dir, refs string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
 	}
+	v.tips = pushedTips(root, refs)
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
 		return v, err
@@ -720,7 +755,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judgePush(ps.dir, ps.refs)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue

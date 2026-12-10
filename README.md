@@ -879,7 +879,24 @@ Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
   `path:line-line` token (the path made of letters, digits and `_ @ + . / ~ -`,
   with a `.` or a `/` in it; the line a positive number, a range not
   descending; preceded by a space or `( [ , ;` and followed by the end, a space or
-  `) ] , ; . :`). Only the shape is read, not the file.
+  `) ] , ; . :`). The citation is **checked**, not only shaped: it must be a
+  file at `HEAD` of the pushed tip (a blob, no `..`, not absolute) or a file of a
+  module required in that tip's `go.mod`, read in the module cache at the exact
+  version `go.mod` pins (`replace` directives are ignored); the line range must
+  lie inside the file. A missing module, a version that is not the pinned one, a
+  line past the end or a `..` path is refused. At least one citation must hold.
+* `<Func>@<line>` binds the declaration to the guard on that line (the gate
+  prints it): `Mutant-Equivalent: g.go:Check@10: n > 100: ...`. A bound
+  declaration answers only that line; an unbound one answers any line of the
+  function, and a bound one is preferred. The allowed message prints the line:
+  `g.go:10 in Check  if n > 100  -- proof`.
+* Trailers are read only from the commits the push sends (`git log <pushed tips>
+  ^<base>`, the tips taken from the refspecs of the `gitpush`, HEAD when none),
+  never from `base..HEAD` when another ref is pushed. `git replace` refs are
+  ignored (`GIT_NO_REPLACE_OBJECTS=1` on every git call). The same declaration
+  repeated in two commits counts once. A `Mutant-Equivalent:` line outside the
+  last paragraph answers nothing, and the refusal says so. Control bytes (ESC and
+  the like) of a declaration are printed as `\xNN`.
 * One declaration exempts exactly **one** survivor; two identical survivors in
   one function need two declarations. Only SURVIVED is exempted, never HUNG or
   caught-by-PANIC, and `MUTSWEEP_SKIP` is not needed.
