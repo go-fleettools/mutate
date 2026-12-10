@@ -13,4 +13,7 @@ module github.com/go-fleettools/mutate
 // Certificate.Verify — fix RELEASED in 1.27.3. Still within the same minor.
 //
 // Raised to 1.27.4 on 2026-11-13 for GO-2026-6859 — fix RELEASED in 1.27.4.
-go 1.27.4
+//
+// Raised to 1.27.5 on 2026-12-10 for GO-2026-7038 (reachable, stdlib Unmarshal),
+// plus GO-2026-7037, 7039, 7049, 7051, 7052 — fix RELEASED in 1.27.5.
+go 1.27.5
