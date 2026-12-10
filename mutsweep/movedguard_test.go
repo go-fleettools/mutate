@@ -130,9 +130,9 @@ func TestWhatARemovalSaysOfTheGuardThatReplacedIt(t *testing.T) {
 	for _, tc := range []struct {
 		name, head, want string
 	}{
-		// The ledger counts copies per function and reads no call: an unswept
-		// guard is named wherever it is, and answers nowhere.
-		{"the helper is not called", rngUncalled, strings.Replace(rngMovedTo, "line 13", "line 14", 1)},
+		// A guard in a function the one that lost its own does not call is not
+		// where it went: it is not named, and it answers nothing.
+		{"the helper is not called", rngUncalled, rngGone},
 		{"the helper asks another question", rngOtherCond, rngGone},
 		{"the helper answers something else", rngOtherBody, rngMovedTo},
 		{"the guard is edited where it was", rngEdited, rngGone + "  (its returned value or error changed)"},
