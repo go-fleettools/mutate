@@ -137,10 +137,7 @@ func loadEquivalents(root, base string) (*equivalents, error) {
 
 // enclosingFunc is the function key of the refusal that starts at line.
 func enclosingFunc(dir, name string, src []byte, line int) (string, bool) {
-	fns, err := funcsOf(dir, name, src)
-	if err != nil {
-		return "", false
-	}
+	fns, _ := funcsOf(dir, name, src) // a file that does not parse gives no map: no function
 	for key, fr := range fns {
 		for _, r := range fr.refs {
 			if r.line == line {

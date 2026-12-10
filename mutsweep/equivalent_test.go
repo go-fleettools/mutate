@@ -113,8 +113,14 @@ func TestEquivalentOnlyAnswersASurvivorOfAFunction(t *testing.T) {
 	if v.equivalent("g.go", ".", "g.go", src, entry{Line: 3, Verdict: survived, Cond: "n > 100"}) {
 		t.Error("a line with no refusal was exempted")
 	}
+	if v.equivNote != nil {
+		t.Errorf("a line with no refusal got the hint %q: no function to declare", v.equivNote)
+	}
 	if v.equivalent("g.go", ".", "g.go", []byte("package g\nfunc ("), entry{Line: 10, Verdict: survived, Cond: "n > 100"}) {
 		t.Error("an unparsable file was exempted")
+	}
+	if v.equivNote != nil {
+		t.Errorf("an unparsable file got the hint %q: no function to declare", v.equivNote)
 	}
 	if len(v.allowed) != 0 {
 		t.Errorf("printed %q though nothing was exempted", v.allowed)
