@@ -348,6 +348,9 @@ func newSide(header string) (start, count int, err error) {
 	if start, err = strconv.Atoi(spec); err != nil {
 		return 0, 0, fmt.Errorf("hunk header %q: %v", header, err)
 	}
+	if start < 0 || count < 0 {
+		return 0, 0, fmt.Errorf("hunk header %q: a negative line number or count", header)
+	}
 	return start, count, nil
 }
 

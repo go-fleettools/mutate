@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -69,7 +70,8 @@ func resolveDiff(dir, ref string) (*diffScope, error) {
 	if err != nil {
 		return nil, fmt.Errorf("-diff: %v", err)
 	}
-	s := &diffScope{root: strings.TrimSpace(string(top)), prefix: strings.TrimSpace(string(prefix))}
+	// ⛔ Only the newline git ends the line with: a directory named " pkg" is not "pkg".
+	s := &diffScope{root: strings.TrimSuffix(string(top), "\n"), prefix: strings.TrimSuffix(string(prefix), "\n")}
 	base, err := gitOut(s.root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
 		return nil, fmt.Errorf("-diff %q is not a commit this repository holds: %v", ref, err)
@@ -97,9 +99,14 @@ func (h hunk) touches(from, to int) bool {
 }
 
 // hunksOf is the zero-context diff of f (repo-relative) between base and HEAD.
-func hunksOf(root, base, f string) ([]hunk, error) {
+func hunksOf(root, base, f string) ([]hunk, error) { return hunksBetween(root, base, "HEAD", f) }
+
+// hunksBetween is hunksOf against a named commit.
+func hunksBetween(root, base, head, f string) ([]hunk, error) {
 	// ⛔ Literal: a file named `:n.go` is pathspec magic otherwise, and has no diff.
-	out, err := gitOut(root, "diff", "-U0", "--no-color", "--no-ext-diff", base, "HEAD", "--", literal(f))
+	// ⛔ --text --no-textconv: a `-diff`, `binary` or textconv attribute turns the
+	// diff into "Binary files … differ", which holds no hunk and so no change.
+	out, err := gitOut(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", base, head, "--", literal(f))
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +132,25 @@ func (g guard) last() int {
 	return g.end
 }
 
+// headHolds says whether the file swept is the blob the scope's HEAD holds.
+// ⛔ `git status` cannot tell: an ignored file, a skip-worktree edit and a
+// symlink all read as unchanged, and the diff would then be of other bytes.
+func headHolds(s *diffScope, repoRel string) error {
+	fi, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(repoRel)))
+	if err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("-diff: %s is not a regular file of the working tree, so its lines are not those of HEAD's diff", repoRel)
+	}
+	want, err := gitOut(s.root, "rev-parse", "--verify", "--end-of-options", s.head+":"+repoRel)
+	if err != nil {
+		return fmt.Errorf("-diff: %s is not held by HEAD (ignored or untracked?): %v", repoRel, err)
+	}
+	got, _ := gitOut(s.root, "hash-object", "--", repoRel)
+	if strings.TrimSpace(string(want)) != strings.TrimSpace(string(got)) {
+		return fmt.Errorf("-diff: %s is not the file HEAD holds, so its lines are not those of HEAD's diff — commit it, or check git update-index flags", repoRel)
+	}
+	return nil
+}
+
 // applyDiff keeps the guards a diff touches, and records the counts in the scope.
 func applyDiff(cfg config, all []guard) ([]guard, error) {
 	s := cfg.scope
@@ -144,7 +170,10 @@ func applyDiff(cfg config, all []guard) ([]guard, error) {
 			if strings.TrimSpace(string(dirty)) != "" {
 				return nil, fmt.Errorf("-diff: %s has changes that are not committed, so its lines are not those of HEAD's diff — commit first", g.file)
 			}
-			if hs, err = hunksOf(s.root, s.base, repoRel); err != nil {
+			if err = headHolds(s, repoRel); err != nil {
+				return nil, err
+			}
+			if hs, err = hunksBetween(s.root, s.base, s.head, repoRel); err != nil {
 				return nil, err
 			}
 			files[g.file] = hs

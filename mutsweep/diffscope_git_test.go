@@ -21,6 +21,22 @@ func TestAMalformedHunkHeaderIsAnErrorNotAnEmptyDiff(t *testing.T) {
 	}
 }
 
+// A file the working tree does not hold, or one HEAD does not, is not the file
+// HEAD's diff describes; one that is the same blob is.
+func TestHeadHoldsOnlyTheFileItHolds(t *testing.T) {
+	work := diffRepo(t)
+	s, err := resolveDiff(work, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := headHolds(s, "g.go"); err != nil {
+		t.Errorf("g.go is HEAD's own file: %v", err)
+	}
+	if err := headHolds(s, "missing.go"); err == nil {
+		t.Error("a file the tree does not hold was read as HEAD's")
+	}
+}
+
 // The lines a push changes are the hunk's new side and nothing past it: the
 // line after the edited one is not "changed".
 func TestChangedLinesAreTheNewSideOfTheHunkOnly(t *testing.T) {
