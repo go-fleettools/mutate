@@ -565,6 +565,7 @@ type trees struct {
 	parents map[string][]string // of each commit the head, the base and tip do not reach
 	from    map[string]string   // commit -> its merge base with the base
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
+	sent    map[string]bool     // dropped commit -> a remote-tracking branch holds it
 }
 
 // gitFed is gitOut for a git that reads what it is asked on its standard input:
@@ -700,6 +701,22 @@ func (t *trees) upstream(rev, base, fn, id string) (int, error) {
 	}
 	if from == "" || from == base {
 		return 0, nil
+	}
+	// A dropped commit a remote-tracking branch holds was pushed, and judged then;
+	// upstream has moved on since it started (a squash-merge folds a branch's
+	// drafts, added and deleted alike, into one commit that never held them): the
+	// guard it held and the base lacks is upstream's to have dropped, not this
+	// push's removal. A branch cut from the base of today (from == base) is not
+	// such a commit: an amend of a pushed branch is answered by nothing here.
+	if _, known := t.sent[rev]; !known {
+		out, err := t.git("for-each-ref", "--count=1", "--contains", rev, "--format=%(refname)", "refs/remotes")
+		if err != nil {
+			return 0, err
+		}
+		t.sent[rev] = strings.TrimSpace(string(out)) != ""
+	}
+	if t.sent[rev] {
+		return 1 << 30, nil
 	}
 	file, _, _ := strings.Cut(fn, "\x00")
 	k := from + "\x00" + file
@@ -1028,7 +1045,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}}
+	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, sent: map[string]bool{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}

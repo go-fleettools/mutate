@@ -58,3 +58,16 @@ func TestAGuardPresentAtTheMergeBaseAndDeletedByThePushIsRefused(t *testing.T) {
 	ciCommit(t, work, "o.go", ciBase)
 	ciWant(t, judged(t, work), "o.go:O")
 }
+
+// ⛔ A pushed branch amended to delete its guard, still on the base it started
+// from, is a removal of this push.
+func TestAGuardOfAPushedBranchAmendedAwayOnItsBaseIsRefused(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	gitIn(t, work, "push", "-q", "origin", "feature")
+	ciPut(t, work, "n.go", ciNone)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--amend", "-m", "guard")
+	ciWant(t, judged(t, work), "n.go:One")
+}
