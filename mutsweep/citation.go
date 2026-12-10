@@ -119,23 +119,20 @@ func citedInTree(root string, tips []string, c cite) bool {
 // nearestGoMod reads, at tip, the go.mod nearest to declFile: its own directory's,
 // then each parent's up to the repository root.
 func nearestGoMod(root, tip, declFile string) ([]byte, error) {
+	// A declared file outside the tree (".." or absolute) names no directory of it:
+	// only the root's go.mod is left to try.
 	dir := path.Dir(path.Clean(filepath.ToSlash(declFile)))
-	for {
-		p := "go.mod"
-		if dir != "." && dir != "/" && dir != "" {
-			p = dir + "/go.mod"
-		}
-		if strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
-			return gitOut(root, "show", tip+":go.mod")
-		}
+	var parts []string
+	if dir != "." && dir != ".." && !strings.HasPrefix(dir, "../") && !path.IsAbs(dir) {
+		parts = strings.Split(dir, "/")
+	}
+	for n := len(parts); n >= 0; n-- {
+		p := strings.Join(append(parts[:n:n], "go.mod"), "/")
 		if b, err := gitOut(root, "show", tip+":"+p); err == nil {
 			return b, nil
 		}
-		if p == "go.mod" {
-			return nil, os.ErrNotExist
-		}
-		dir = path.Dir(dir)
 	}
+	return nil, os.ErrNotExist
 }
 
 // requiredModules reads the require directives of a go.mod: module path -> version.
@@ -183,11 +180,10 @@ var modCacheDir = func() string {
 	if d := os.Getenv("GOMODCACHE"); d != "" {
 		return d
 	}
-	out, err := exec.Command("go", "env", "GOMODCACHE").Output()
-	if err != nil {
-		return ""
+	if out, err := exec.Command("go", "env", "GOMODCACHE").Output(); err == nil {
+		return strings.TrimSpace(string(out))
 	}
-	return strings.TrimSpace(string(out))
+	return ""
 }
 
 // citedInModule: the file is `<module>/<file>` of a module the pushed go.mod

@@ -71,9 +71,6 @@ type equivalents struct {
 // visible \xNN or \uNNNN escape: what the gate prints is text from a commit message
 // or a path, and an escape sequence in it would reach the user's terminal.
 func esc(s string) string {
-	if !strings.ContainsFunc(s, unicode.IsControl) {
-		return s
-	}
 	var b strings.Builder
 	for _, r := range s {
 		switch {
