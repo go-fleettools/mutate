@@ -97,6 +97,30 @@ package main
 //   - a function the push renames or moves is followed into the dropped commits by
 //     the moves the commits of the PUSH show (follow): one renamed only in a
 //     commit since dropped, and named back, is a removal under the dropped name.
+//     ⚠ The other way round is REFUSED too (the fifth review of #57): a rename
+//     made by amending or rebasing the very commit that added a swept guard
+//     leaves a push that never held the first name, so no move is followed and
+//     the guard is a removal under that first name. It fails safe: sweep the
+//     guard again under its new name, or make the rename a commit of its own.
+//   - no move is followed from or onto a function the BASE holds (follow): a base
+//     function the push gave a swept guard and then renamed or moved is a removal
+//     under its first name, and so is a branch function moved onto a name the
+//     base holds. It fails safe; the other reading let a removal through.
+//   - a copy answers (4) only when the head gained it over the BASE too (the
+//     sixth and seventh reviews, of #65). "The same guard" is here what it is for
+//     answering: the same condition OR the same body. A guard of the base edited
+//     where it stands is no gain of its function, and one the base lost in a
+//     function, which stays or not, is read as moved to the first swept copy of
+//     that kind the head gained elsewhere: one copy for each one lost, the others
+//     answer. So a push that deletes or edits a base guard and writes a guard of
+//     that kind new, swept, has ONE such new copy answer nothing: a
+//     Refusal-Removed trailer answers the removal it was meant for. The count is
+//     made for each removal on its own, over the copies that could answer it.
+//   - a function that leaves is held by ANY new function that arrives in the same
+//     commit with the same guards, built wherever it was (follow): a rename that
+//     drops a swept guard, made in the commit that adds an unrelated function
+//     holding a copy of it, reads as a move to that function, and is NOT refused.
+//     A rename plus a new function cannot be told from a move plus a new function.
 //   - a branch made by `checkout -b` AT a commit holds what that commit holds: the
 //     guards its first branch swept there are its own.
 //   - a branch reset to another branch's commit and back was at that commit: its
@@ -133,6 +157,10 @@ package main
 //     its body and that the sweep holds (4): which one "replaced" it is not known.
 //   - a guard whose condition AND body both changed is another guard: the old one
 //     is a removal, answered by a Refusal-Removed trailer.
+//   - the working tree is read THROUGH a symbolic link (worktree): a file that is
+//     a link reads as the file it points to, while the commit records the link. A
+//     push whose last commit does not exist yet is judged on the text behind the
+//     link; the next push reads the blob git recorded.
 //   - a push of more than maxRange commits is UNREAD while the ledger holds entries.
 //   - two sessions sweeping the same repository at the same instant can lose one's
 //     entries (read, add, rename).
@@ -815,8 +843,16 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
+//
+// ⛔ Never from, and never onto, a name the BASE holds (the fifth review of #57).
+// Every state is filed under the first name, the base's too: a new function read
+// as a base function moved was filed with the base's copies, and the guard the
+// branch wrote, swept and deleted there read as the base's own, while the base
+// check was answered by another function. A base function that leaves is the base
+// check's business (removed.go); what the branch held under a name is counted
+// under that name, apart from the base.
 func follow(chrono []state) (moves [][2]string) {
-	head := chrono[len(chrono)-1]
+	base, head := chrono[0], chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
 		for i := len(chrono) - 2; i >= 1 && !moved; i-- {
@@ -827,8 +863,14 @@ func follow(chrono []state) (moves [][2]string) {
 				if len(was[old]) == 0 || stays || back {
 					continue
 				}
+				if _, bases := base[old]; bases {
+					continue
+				}
 				for _, name := range slices.Sorted(maps.Keys(next)) {
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
+						continue
+					}
+					if _, bases := base[name]; bases {
 						continue
 					}
 					for _, st := range chrono {
@@ -999,6 +1041,82 @@ func alone(edges [][]int, rights int) []int {
 	return out
 }
 
+// gains counts, for the removal of the guard (cond, body) of the function in,
+// the copies that could answer it (its condition or its body) function by
+// function: how many each gained over the base, less those of the base it lost,
+// and how many the base lost that no gain of their own function makes up for. In
+// the function of the removal, a copy of the base that most, the tree that held
+// the guard, had already lost is not counted lost again when the head holds, in
+// that very function, a copy most did not hold: the guard was written there in
+// its place, and what the head holds for it answers as an edit of it.
+//
+// ⛔ One copy of the head spares one copy of the base, and a function the head
+// does not have spares none (the eighth review, of #65): the base's guard
+// rewritten, then put back under another name or in another file, is the base's
+// guard lost AND the rewritten one lost, and it was read as neither.
+//
+// ⛔ A copy no sweep holds (swept says how many of a function's copies one does)
+// answers nothing, so it makes up for no loss of the base and spares none (the
+// ninth review, of #65): one unswept guard written where the base's stood paid
+// for the base's guard, which then answered, moved, for the swept one removed.
+//
+// ⛔ The copies the base lost are also returned one by one (lost, by function and
+// guard), because a count spent removal by removal let one gain pay the base's
+// loss for one removal and answer another (the tenth review, of #65): each is a
+// demand of its own in the pairing of sweptRemovals.
+//
+// ⛔ And a copy of the head spares one copy of the base for the whole PUSH, not
+// one per removal (the eleventh review, of #65): spent says how many copies of
+// each guard of in earlier removals spared by, and by how many this one does.
+// One guard left in a function, sharing its condition with one removed guard and
+// its body with another, spared a guard of the base in the count of each.
+func gains(was, head, most state, swept func(fn, id string) int, spent map[[2]string]int, in, cond, body string) (fresh map[string]int, lost, by map[[2]string]int, owed int) {
+	fresh, lost, by = map[string]int{}, map[[2]string]int{}, map[[2]string]int{}
+	could := func(id string) bool {
+		c, b, _ := strings.Cut(id, "\x00")
+		return c == cond || b == body
+	}
+	for fn, ids := range head {
+		for id, at := range ids {
+			if could(id) {
+				fresh[fn] += max(0, min(len(at)-len(was[fn][id]), swept(fn, id)))
+			}
+		}
+	}
+	spare := map[string]int{}
+	for id, at := range head[in] {
+		if could(id) {
+			spare[id] = max(0, min(len(at)-len(most[in][id]), swept(in, id))-spent[[2]string{in, id}])
+		}
+	}
+	sparing := slices.Sorted(maps.Keys(spare))
+	for fn, ids := range was {
+		// In order: which guard is spared must not change from one run to the next.
+		for _, id := range slices.Sorted(maps.Keys(ids)) {
+			// A guard the head holds as many copies of is no loss, and is not listed.
+			if at := ids[id]; could(id) && len(at) > len(head[fn][id]) {
+				n := len(at) - len(head[fn][id])
+				if fn == in {
+					ask := n - max(0, min(len(at), len(most[fn][id]))-len(head[fn][id]))
+					for _, copy := range sparing {
+						spared := min(ask, spare[copy])
+						spare[copy] -= spared
+						by[[2]string{in, copy}] += spared
+						ask -= spared
+						n -= spared
+					}
+				}
+				fresh[fn] -= n
+				lost[[2]string{fn, id}] = n // none when every copy is spared, which is said too
+			}
+		}
+	}
+	for _, n := range fresh {
+		owed += max(0, -n)
+	}
+	return fresh, lost, by, owed
+}
+
 // sweptRemovals is the invariant at the top of this file, applied to the push
 // from root: the swept contents its commits held and its head no longer answers.
 // An error is what could not be read; the caller refuses on it.
@@ -1165,43 +1283,176 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// for the copies the BASE holds in that very function, which answer for an edit
 	// of them this push took back: the function refuses there as it did before the
 	// push, and the base's own guards are no business of this ledger.
+	//
+	// ⛔ Gained over the BASE as well as over the tree that held the most (the sixth
+	// and seventh reviews, of #65), anywhere but under the removal's own function
+	// and condition: a copy the base holds there answers nothing, taken out and put
+	// back or not, and a function answers by no more copies than it gained over the
+	// base among those that could answer (fresh): the base's guard edited where it
+	// stands is no gain. Nor is the base's guard renamed or moved: a base function
+	// the push renames is not followed, so its guards arrive under a name nothing
+	// held: they are the base's, already swept, and were read as gained. A removal
+	// whose gains do not outnumber the copies the base lost (owed) has no answer.
+	//
+	// ⛔ And each copy the base lost is a demand of its own in the pairing, served
+	// BEFORE the removals, along every swept copy gained over the base that could
+	// answer a removal it counts for (the tenth review, of #65). It was a count,
+	// taken out of the first slots of each removal alone: a removal that owed
+	// nothing kept the slot that had paid for another's, so one gain paid the
+	// base's loss AND answered a removal, and which one did hung on the order of
+	// the file names. A count per removal says who has an answer at all; only the
+	// pairing says that no copy of the head is spent twice.
 	type slots struct{ first, n, back int }
 	answer, rights := map[string]slots{}, 0
+	var pays [][]int              // per copy the base lost, the slots that could be it
+	claim := map[[2]string]int{}  // the first of the copies a guard of the base lost, in pays
+	spared := map[[2]string]int{} // the copies of a guard of the base some removal spares
+	spent := map[[2]string]int{}  // the copies of a guard of the head removals spared by
+	sparer := map[int]int{}       // a slot spent that way, and the one removal it stays open to
+	losses := make([]map[[2]string]int, len(gone))
+	pools := make([][]int, len(gone))
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
+	holds := map[string]int{} // the copies of the head a sweep holds, read once
+	swept := func(fn, id string) int {
+		n, counted := holds[fn+"\x00"+id]
+		if !counted {
+			for _, p := range head[fn][id] {
+				if sweepHolds(p) {
+					n++
+				}
+			}
+			holds[fn+"\x00"+id] = n
+		}
+		return n
+	}
+	slot := func(fn, id string) slots {
+		s, counted := answer[fn+"\x00"+id]
+		if !counted {
+			s.first = rights
+			s.n = swept(fn, id)
+			s.back = min(len(head[fn][id])-s.n, len(was[fn][id]))
+			rights += s.n + s.back
+			answer[fn+"\x00"+id] = s
+		}
+		return s
+	}
 	for i, g := range gone {
+		fresh, lost, by, owed := gains(was, head, g.most, swept, spent, g.fn, g.cond, g.body)
+		// Whether the condition is still ASKED is a question of every copy, swept
+		// or not: the same count with each copy of the head taken as held.
+		stands, _, _, short := gains(was, head, g.most, func(fn, id string) int { return len(head[fn][id]) }, spent, g.fn, g.cond, g.body)
+		// The copies it spares the base's by are its own for the rest of the push:
+		// to any other removal, and to the base's losses, they are spent.
+		for key, n := range by {
+			s := slot(key[0], key[1])
+			for k := range n {
+				sparer[s.first+spent[key]+k] = i
+			}
+			spent[key] += n
+		}
+		asked := -short
+		var mine, pool []int // the slots that answer it; those a copy the base lost could be
+		count := 0           // the copies that answer it, no more per function than it gained
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
+			room, asks := max(0, fresh[fn]), 0
+			left := room
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
 				cond, body, _ := strings.Cut(id, "\x00")
-				gained := len(head[fn][id]) - len(g.most[fn][id])
-				if gained <= 0 || (cond != g.cond && body != g.body) {
+				if cond != g.cond && body != g.body {
 					continue
 				}
-				edited[i] = edited[i] || cond == g.cond
-				s, counted := answer[fn+"\x00"+id]
-				if !counted {
-					s.first = rights
-					for _, p := range head[fn][id] {
-						if sweepHolds(p) {
-							s.n++
+				own := fn == g.fn && cond == g.cond
+				over := len(head[fn][id]) - len(was[fn][id])
+				gained := len(head[fn][id]) - len(g.most[fn][id])
+				if !own {
+					gained = min(gained, over)
+				}
+				kept := 0 // the slots of its own it answers by: no copy of the base's
+				switch {
+				case gained <= 0:
+				case own:
+					s := slot(fn, id)
+					edited[i] = true
+					kept = min(gained, s.n+s.back)
+					for k := range kept {
+						edges[i] = append(edges[i], s.first+k)
+					}
+				default:
+					s := slot(fn, id)
+					if cond == g.cond {
+						asks += gained
+					}
+					n := min(gained, s.n, left)
+					left -= n
+					count += n
+					if room > 0 {
+						for k := range min(gained, s.n) {
+							mine = append(mine, s.first+k)
 						}
 					}
-					s.back = min(len(head[fn][id])-s.n, len(was[fn][id]))
-					rights += s.n + s.back
-					answer[fn+"\x00"+id] = s
 				}
-				n := s.n
-				if fn == g.fn && cond == g.cond {
-					n += s.back
+				if over > 0 {
+					s := slot(fn, id)
+					for k := kept; k < min(over, s.n); k++ {
+						pool = append(pool, s.first+k)
+					}
 				}
-				for k := range min(gained, n) {
-					edges[i] = append(edges[i], s.first+k)
-				}
+			}
+			asked += min(asks, max(0, stands[fn]))
+		}
+		// Its condition is asked by more copies than the base lost: one is new.
+		edited[i] = edited[i] || asked > 0
+		if count > owed {
+			edges[i] = append(edges[i], mine...)
+		}
+		losses[i], pools[i] = lost, pool
+		for key, n := range lost {
+			// A function's name holds its file's, hence a pair and no cutting.
+			spared[key] = max(spared[key], len(was[key[0]][key[1]])-len(head[key[0]][key[1]])-n)
+		}
+	}
+	// A copy of the base one removal spares is no demand on the others: what the
+	// head holds in its place is that removal's answer AND the base's guard, as it
+	// was edited twice, and asking for it apart took the answer away.
+	for i := range gone {
+		for key, n := range losses[i] {
+			first, counted := claim[key]
+			if !counted {
+				first = len(pays)
+				claim[key] = first
+				pays = append(pays, make([][]int, len(was[key[0]][key[1]])-len(head[key[0]][key[1]]))...)
+			}
+			for k := range min(n, len(was[key[0]][key[1]])-len(head[key[0]][key[1]])-spared[key]) {
+				pays[first+k] = append(pays[first+k], pools[i]...)
 			}
 		}
 	}
+	// A copy that spared a guard of the base for one removal answers that removal
+	// and stands for that guard, and nothing else: one copy, one guard of the base.
+	open := func(slots []int, to int) []int {
+		return slices.DeleteFunc(slots, func(r int) bool {
+			if i, taken := sparer[r]; taken && i != to {
+				return true
+			}
+			return false
+		})
+	}
+	// One slot is named once to a demand, however many removals it counts for.
+	for d := range pays {
+		slices.Sort(pays[d])
+		pays[d] = open(slices.Compact(pays[d]), -1)
+	}
+	for i := range edges {
+		edges[i] = open(edges[i], i)
+	}
 	var out []removal
-	for _, i := range alone(edges, rights) {
+	// The demands first: alone never takes back a left it has paired, so a removal
+	// is answered only by what the base's losses leave.
+	for _, i := range alone(append(pays, edges...), rights) {
+		if i -= len(pays); i < 0 {
+			continue // the base's own loss, unpaid: no business of this ledger
+		}
 		// Its condition is still asked, by a body no sweep holds: said as a change.
 		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i]})
 	}

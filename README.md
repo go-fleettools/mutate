@@ -821,7 +821,33 @@ branch reaches is upstream's: a rebase onto it that is undone removed nothing.
 A branch made
 by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in
-the same commit is not followed.
+the same commit is not followed. A rename made by amending or rebasing the
+commit that added a swept guard is refused as a removal, because the push never
+held the first name: sweep the guard again under its new name, or make the
+rename a commit of its own. No move is followed from or onto a function the
+base holds: a base function the push gave a swept guard and then renamed or
+moved to another file is refused as a removal under its first name, and so is
+a branch function moved onto a name the base holds. A deleted guard is answered
+only by a copy the head gained over the base too, the same guard being the same
+condition or the same body: a guard the base already holds answers for no other
+function, under its own name or a new one, edited or not. Each guard the base
+lost is read as moved to one swept copy of that kind the head gained elsewhere,
+and the other new copies answer. So when a push takes a swept guard of the
+branch out, deletes or edits a base guard and writes a guard of that kind new,
+one new copy answers nothing, and a `Refusal-Removed` trailer answers the
+removal; a push that only moves a base guard removes nothing here. The base's
+loss is paid once for the whole push, before any removal is answered: one new
+copy never pays it for one removal and answers another, wherever its file sorts.
+An edit of a base guard where it stands that no sweep holds is a base guard
+lost as well: beside the changed refusal never swept, the ledger also names a
+removal that a new copy of that kind would have answered, until the edit is
+swept. A function that leaves is held by any new function
+arriving in the same commit with the same guards: a rename that drops a swept
+guard, in the commit that adds an unrelated function holding a copy of it,
+reads as a move and is not refused. The working tree is read through a symbolic link:
+when the push's last commit does not exist yet, a file that is a link is judged
+on the text behind it, though the commit records the link; the next push reads
+what git recorded.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
