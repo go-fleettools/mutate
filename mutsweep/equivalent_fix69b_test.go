@@ -164,6 +164,25 @@ func TestIsAssignmentNames(t *testing.T) {
 	}
 }
 
+func TestRefspecsOfTheWordsAfterTheRemote(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"origin"}, ""},
+		{[]string{"-u", "origin"}, ""},
+		{[]string{"origin", "a"}, "a"},
+		{[]string{"-u", "origin", "a", "b"}, "a b"},
+		{[]string{"-o", "ci.skip", "origin", `"x"`}, "x"},
+		{[]string{"--force", "origin", "main:feat", "--tags"}, "main:feat"},
+	} {
+		if got := refspecsOf(tc.args); got != tc.want {
+			t.Errorf("refspecsOf(%q) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
 func trimNL(s string) string {
 	for len(s) > 0 && (s[len(s)-1] == '\n' || s[len(s)-1] == '\r') {
 		s = s[:len(s)-1]
