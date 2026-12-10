@@ -1302,7 +1302,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				}
 				// A guard in a function the one that lost its own never calls refuses
 				// nothing for it: it neither answers nor is said to be where it went.
-				if fn != g.fn && !graph.calls(g.fn, fn) {
+				// A function the head no longer has (split, renamed) calls nothing to judge.
+				if fn != g.fn && graph.fns[g.fn] != nil && !graph.calls(g.fn, fn) {
 					continue
 				}
 				edited[i] = edited[i] || cond == g.cond

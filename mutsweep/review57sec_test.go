@@ -126,7 +126,8 @@ func TestSec57AReadOverItsWorkIsUnread(t *testing.T) {
 	// Four trees (the base, three commits) of two listings each; the blobs of the
 	// hundred files, of h.go and the two of n.go; the two reflogs and the listing
 	// of what they name.
-	maxWork = 4*2 + lsChunk + 3 + 3
+	// Then the call graph: one read of each file the head holds a guard in (n.go).
+	maxWork = 4*2 + lsChunk + 3 + 3 + 1
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 	maxWork--
 	v := judged(t, work)
