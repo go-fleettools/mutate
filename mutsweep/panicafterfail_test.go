@@ -87,6 +87,22 @@ FAIL
 	}
 }
 
+// The table is built once: a second ask answers from it, not from a rebuild.
+func TestNextHeaderBuildsItsTableOnce(t *testing.T) {
+	all := []string{"x", "goroutine 1 [running]:", "y"}
+	var table []int
+	if got := nextHeader(all, &table, 0); got != 1 {
+		t.Fatalf("first ask = %d, want 1", got)
+	}
+	if table == nil {
+		t.Fatal("no table kept")
+	}
+	all[1] = "z" // a rebuild would now find no header
+	if got := nextHeader(all, &table, 0); got != 1 {
+		t.Errorf("second ask = %d, want 1 from the kept table", got)
+	}
+}
+
 // A fuzz body and an example print their FAIL block and re-panic through their
 // own runners (testing/fuzz.go doPanic, testing/example.go processRunResult).
 func TestFuzzAndExamplePanicsStayAPanic(t *testing.T) {
