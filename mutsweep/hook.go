@@ -317,21 +317,13 @@ func judgeRemovals(dir string) (verdictOf, error) {
 // "changed": what the record vouches for is the refusal, and its deletion is
 // the condition, so the condition's line is the one that has to be in the diff.
 func changedLines(root, base, f string) (map[int]bool, error) {
-	// ⛔ Literal: a file named `:n.go` is pathspec magic otherwise, and has no diff.
-	out, err := gitOut(root, "diff", "-U0", "--no-color", "--no-ext-diff", base, "HEAD", "--", literal(f))
+	hs, err := hunksOf(root, base, f)
 	if err != nil {
 		return nil, err
 	}
 	lines := map[int]bool{}
-	for _, l := range strings.Split(string(out), "\n") {
-		if !strings.HasPrefix(l, "@@ ") {
-			continue
-		}
-		start, count, err := newSide(l)
-		if err != nil {
-			return nil, err
-		}
-		for i := start; i < start+count; i++ {
+	for _, h := range hs {
+		for i := h.start; i < h.start+h.count; i++ {
 			lines[i] = true
 		}
 	}

@@ -40,6 +40,8 @@ type config struct {
 	// unreadExit and caughtExit are -unread-exit and -caught-exit as typed; empty
 	// (a hand-built config) means the defaults of internal/exitset.
 	unreadExit, caughtExit string
+	// scope is the -diff scope, nil for a sweep of whole files.
+	scope *diffScope
 }
 
 // exitSets reads the two lists, the defaults when empty.
@@ -103,6 +105,9 @@ type guard struct {
 	dir  string // the -dir it was found in
 	file string // its name within that directory
 	line int
+	// end is the last line of the site's span (the whole `if` statement for a
+	// refusal); 0 in a hand-built guard, which then spans its line alone.
+	end  int
 	cond string
 	// from and to are what mutate replaces. from is the guard, widened with
 	// preceding source until it occurs exactly once in the file, because two
@@ -172,6 +177,14 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 	fs.BoolVar(&cfg.tally, "tally", false, "count the refusals per FILE and stop, running nothing.\n"+
 		"For planning a campaign in chunks, and for checking afterwards that the chunks\n"+
 		"covered the package: no command is needed with it")
+	diff := fs.String("diff", "", "sweep only the refusals that `base-ref`..HEAD changes: a refusal is kept when\n"+
+		"ANY line of its span (the whole if statement) is in a hunk of\n"+
+		"git diff -U0 <base-ref>..HEAD, or its file is new there. Combines with -files,\n"+
+		"-sites, -mutate and -tally; contradicts -only. The sweep is filed as a PARTIAL\n"+
+		"record of just those lines, so the push gate still asks about the others.\n"+
+		"Zero refusals in the diff sweeps nothing, says so, and exits 0. The swept\n"+
+		"files must be committed: the diff is of commits, the lines are the file's")
+	fs.Usage = func() { usage(fs) }
 	if err := fs.Parse(argv); err != nil {
 		return cfg, nil, 2
 	}
@@ -198,6 +211,18 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 			return cfg, nil, 2
 		}
 	}
+	if set(fs, "diff") {
+		if cfg.only != nil {
+			fmt.Fprintln(stderr, "mutsweep: -diff and -only contradict each other: -only names the refusals, -diff chooses them")
+			return cfg, nil, 2
+		}
+		scope, err := resolveDiff(cfg.dir, *diff)
+		if err != nil {
+			fmt.Fprintln(stderr, "mutsweep:", err)
+			return cfg, nil, 2
+		}
+		cfg.scope = scope
+	}
 	if cfg.runIn == "" {
 		cfg.runIn = cfg.dir
 	}
@@ -206,8 +231,7 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		// -tally runs nothing, so it needs nothing to run. Every other mode
 		// does, and a sweep with no command would report every guard as
 		// surviving a suite that was never there.
-		fmt.Fprintln(stderr, "usage: mutsweep [-dir D] [-files a.go,b.go] [-only a.go:12,...] [-timeout 5m] -- command...")
-		fmt.Fprintln(stderr, "       mutsweep [-dir D] [-files a.go,b.go] -tally")
+		usageLines(stderr)
 		return cfg, nil, 2
 	}
 	if cfg.tags == "" {
@@ -591,6 +615,7 @@ func guardsOfIf(dir, p string, fset *token.FileSet, src []byte, ifs *ast.IfStmt,
 		dir:  dir,
 		file: p,
 		line: start.Line,
+		end:  end.Line,
 		cond: strings.Join(strings.Fields(cond.String()), " "),
 		from: from,
 		to:   to,
@@ -693,6 +718,7 @@ func boundaries(dir, file string, fset *token.FileSet, src string, cond ast.Expr
 			dir:  dir,
 			file: file,
 			line: pos.Line,
+			end:  fset.Position(b.End()).Line,
 			cond: fmt.Sprintf("%s  [%s to %s]", strings.Join(strings.Fields(c.String()), " "), b.Op, flip),
 			from: from,
 			to:   to + flip,
@@ -727,7 +753,7 @@ func returnSites(dir, file string, fset *token.FileSet, src string, ret *ast.Ret
 		for _, v := range []string{"true", "false"} {
 			kind := "return=" + v
 			out = append(out, guard{
-				dir: dir, file: file, line: s.Line, kind: kind,
+				dir: dir, file: file, line: s.Line, end: en.Line, kind: kind,
 				cond: kindOf(kind, strings.Join(strings.Fields(c.String()), " ")),
 				from: from, to: to + v,
 			})
