@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -70,4 +71,18 @@ func TestAGuardOfAPushedBranchAmendedAwayOnItsBaseIsRefused(t *testing.T) {
 	gitIn(t, work, "add", "-A")
 	gitIn(t, work, "commit", "-q", "--amend", "-m", "guard")
 	ciWant(t, judged(t, work), "n.go:One")
+}
+
+// ⛔ Whether a remote-tracking branch holds a dropped commit, when git cannot say:
+// UNREAD, never a dropped commit read as pushed.
+func TestAPushedDroppedCommitGitCannotSayIsUnread(t *testing.T) {
+	work := lbSquashed(t, true)
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootOf(t, work)
+	ciWant(t, rfJudge(root, base))
+	cuRefuse(t, func(a []string) bool { return a[0] == "for-each-ref" && slices.Contains(a, "--contains") })
+	dbWantUnread(t, rfJudge(root, base), "git said no")
 }
