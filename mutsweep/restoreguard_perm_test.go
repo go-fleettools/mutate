@@ -34,6 +34,26 @@ func TestEnsureRestoredCopyIsNoWiderThanTheModeItWasReadFrom(t *testing.T) {
 	}
 }
 
+// A foreign edit NOT longer than either side passes the bounded read, so only
+// the "is it the mutant" comparison refuses it: it is kept, never overwritten.
+func TestEnsureRestoredKeepsAShortForeignEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.go")
+	const theirs = "theirs\n"
+	if err := os.WriteFile(path, []byte(theirs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := ensureRestored(path, []byte("original\n"), []byte("mutant!!\n"), 0o600, nil)
+	if err == nil || !strings.Contains(err.Error(), "NOT RESTORED") {
+		t.Fatalf("got %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != theirs {
+		t.Fatalf("the file holds %q: the other writer's edit was erased", got)
+	}
+	if got, _ := os.ReadFile(path + ".mutsweep-orig"); string(got) != "original\n" {
+		t.Fatalf("the original beside it holds %q", got)
+	}
+}
+
 // A FIFO at the path must not block the read (R2-F2).
 func TestEnsureRestoredDoesNotBlockOnAFifo(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p.go")
