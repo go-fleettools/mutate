@@ -1,0 +1,60 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// go-vcs/gitproto, 2026-12-10 (mutate v0.24.0): a branch had held a guard in
+// refs_files.go and deleted it again before its pull request (#40) was
+// squash-merged. A branch cut afterwards from origin/main was refused for that
+// removal, which the push does not make: the guard is absent at its merge base, and
+// the branch that held it was pushed (and judged) long ago.
+
+// lbSquashed is a branch that committed a swept guard and deleted it again, was
+// pushed, then squash-merged by another clone (main moves on without the guard ever
+// being in its history), and whose clone then went on from the new origin/main.
+// pushed says whether the branch had reached the remote.
+func lbSquashed(t *testing.T, pushed bool) string {
+	t.Helper()
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciCommit(t, work, "n.go", ciNone)
+	if pushed {
+		gitIn(t, work, "push", "-q", "origin", "feature")
+	}
+	origin := strings.TrimSpace(gitIn(t, work, "remote", "get-url", "origin"))
+	other := filepath.Join(t.TempDir(), "other")
+	gitIn(t, filepath.Dir(other), "clone", "-q", origin, other)
+	gitIn(t, other, "config", "user.email", "o@example.com")
+	gitIn(t, other, "config", "user.name", "o")
+	ciPut(t, other, "h.go", "package g\n\nfunc H() int { return 1 }\n")
+	ciCommit(t, other, "n.go", ciNone) // the squash: the guard was never in main
+	gitIn(t, other, "push", "-q", "origin", "main")
+	gitIn(t, work, "fetch", "-q", "origin")
+	gitIn(t, work, "reset", "-q", "--hard", "origin/main")
+	ciCommit(t, work, "p.go", "package g\n\nfunc P() int { return 1 }\n")
+	return work
+}
+
+// A guard only a branch held, that the branch deleted before it was squash-merged,
+// is not removed by the push of a branch cut afterwards.
+func TestAGuardOfAPushedBranchSquashMergedIsNotRemovedByTheNextBranch(t *testing.T) {
+	ciWant(t, judged(t, lbSquashed(t, true)))
+}
+
+// ⛔ A draft never pushed is still a refusal (the 12th recurrence): the guard was
+// swept, deleted, and no push ever judged it.
+func TestAGuardNeverPushedAndDeletedBeforeAResetIsStillRefused(t *testing.T) {
+	ciWant(t, judged(t, lbSquashed(t, false)), "n.go:One")
+}
+
+// ⛔ The converse: a guard the merge base holds and the branch deletes is refused.
+func TestAGuardPresentAtTheMergeBaseAndDeletedByThePushIsRefused(t *testing.T) {
+	work := removalRepo(t, map[string]string{"o.go": ciBaseDraft}, map[string]string{"h.go": "package g\n\nfunc H() int { return 1 }\n"})
+	ciFiled(t, work, "o.go", ciBaseDraft)
+	ciCommit(t, work, "o.go", ciBase)
+	ciWant(t, judged(t, work), "o.go:O")
+}
