@@ -21,6 +21,19 @@ func TestAMalformedHunkHeaderIsAnErrorNotAnEmptyDiff(t *testing.T) {
 	}
 }
 
+// The lines a push changes are the hunk's new side and nothing past it: the
+// line after the edited one is not "changed".
+func TestChangedLinesAreTheNewSideOfTheHunkOnly(t *testing.T) {
+	work := diffRepo(t)
+	got, err := changedLines(work, "HEAD~1", "g.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[10] {
+		t.Errorf("changed lines %v, want only line 10", got)
+	}
+}
+
 // -tally -diff lists the files holding most refusals in the diff first, and a
 // file with fewer in the diff never above one with more, whatever its name.
 func TestTallyOfADiffOrdersByRefusalsInTheDiffThenName(t *testing.T) {
