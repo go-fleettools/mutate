@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -335,7 +334,7 @@ func TestScopeLineAndShortShas(t *testing.T) {
 	nilLine := func() (got string) {
 		defer func() {
 			if r := recover(); r != nil {
-				got = fmt.Sprint("panic: ", r)
+				got = "a crash on a nil scope"
 			}
 		}()
 		return (*diffScope)(nil).line("refusals")
