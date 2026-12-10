@@ -80,8 +80,9 @@ func TestReview70AnUncalledHelperSweptDoesNotAnswerADeletedGuard(t *testing.T) {
 	if _, _, w := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush -u origin feature"); true {
 		why = w
 	}
-	if !strings.Contains(why, fmt.Sprintf("-only rng.go:%d", line)) {
-		t.Fatalf("the refusal does not advise the sweep of line %d:\n%s", line, why)
+	// Contract of opus #3 and sec F2: an uncalled helper is never named.
+	if strings.Contains(why, fmt.Sprintf("-only rng.go:%d", line)) {
+		t.Fatalf("the refusal advises the sweep of line %d of a helper rndrWord does not call:\n%s", line, why)
 	}
 	rngOnly(t, rngUncalled, []int{line}) // a test of retryRNDR alone kills its mutants
 	if code, _, why := hookOn(t, work, "gitpush -u origin feature"); code == 0 {
