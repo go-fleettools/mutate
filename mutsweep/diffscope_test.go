@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -329,7 +330,17 @@ func TestHunkTouchesASpanOnlyFromInside(t *testing.T) {
 }
 
 func TestScopeLineAndShortShas(t *testing.T) {
-	if got := (*diffScope)(nil).line("refusals"); got != "scope: whole files" {
+	// A nil scope that panicked would read as a red suite whatever it printed:
+	// recover, so the verdict is the assertion's and not the crash's.
+	nilLine := func() (got string) {
+		defer func() {
+			if r := recover(); r != nil {
+				got = fmt.Sprint("panic: ", r)
+			}
+		}()
+		return (*diffScope)(nil).line("refusals")
+	}
+	if got := nilLine(); got != "scope: whole files" {
 		t.Errorf("no scope reads %q", got)
 	}
 	s := &diffScope{base: "0123456789abcdef", head: "short", kept: 1, total: 4}

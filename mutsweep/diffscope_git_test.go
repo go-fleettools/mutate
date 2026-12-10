@@ -1,10 +1,38 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
 )
+
+// A hunk header git printed that is not one is an error, not a file with no hunk.
+func TestAMalformedHunkHeaderIsAnErrorNotAnEmptyDiff(t *testing.T) {
+	work := diffRepo(t)
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if args[0] == "diff" {
+			return []byte("@@ bogus @@\n"), nil, true
+		}
+		return nil, nil, false
+	})
+	if hs, err := hunksOf(work, "HEAD~1", "g.go"); err == nil || hs != nil {
+		t.Errorf("hunks %v, error %v: a header that is not one was skipped", hs, err)
+	}
+}
+
+// -tally -diff lists the files holding most refusals in the diff first, and a
+// file with fewer in the diff never above one with more, whatever its name.
+func TestTallyOfADiffOrdersByRefusalsInTheDiffThenName(t *testing.T) {
+	all := []guard{{file: "a.go"}, {file: "b.go"}, {file: "b.go"}, {file: "c.go"}, {file: "c.go"}}
+	kept := []guard{{file: "b.go"}, {file: "c.go"}}
+	var out bytes.Buffer
+	tallyDiff(all, kept, config{dir: "d", scope: &diffScope{base: "1", head: "2", kept: 2, total: 5}}, &out)
+	want := "      1 of     2  b.go\n      1 of     2  c.go\n      0 of     1  a.go\n"
+	if !strings.HasSuffix(out.String(), want) {
+		t.Errorf("order wrong:\n%s", out.String())
+	}
+}
 
 // diffscope.go: where git cannot answer, -diff refuses and says so; it never
 // reads a failed answer as "nothing changed".
