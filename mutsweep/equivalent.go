@@ -296,7 +296,7 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 		}
 	case !hasCitation(proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, esc(f), esc(fn))}
-	case v.root != "" && !citationsOK(v.root, v.tips, proof):
+	case v.root != "" && !citationsOK(v.root, v.tips, f, proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: none of its citations is a file of the pushed tree, or of a module go.mod requires (at its pinned version in GOMODCACHE), with the cited lines inside it",
 			equivalentKey, esc(f), esc(fn))}
 	default:

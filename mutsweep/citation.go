@@ -83,7 +83,7 @@ func lineCount(b []byte) int {
 
 // citationsOK says whether at least one of proof's citations is valid in the tree of
 // one of tips (HEAD when none), under root.
-func citationsOK(root string, tips []string, proof string) bool {
+func citationsOK(root string, tips []string, declFile, proof string) bool {
 	if tips == nil {
 		tips = []string{"HEAD"}
 	}
@@ -91,7 +91,7 @@ func citationsOK(root string, tips []string, proof string) bool {
 		if !cleanCitedPath(c.path) {
 			continue
 		}
-		if citedInTree(root, tips, c) || citedInModule(root, tips, c) {
+		if citedInTree(root, tips, c) || citedInModule(root, tips, declFile, c) {
 			return true
 		}
 	}
@@ -114,6 +114,28 @@ func citedInTree(root string, tips []string, c cite) bool {
 		}
 	}
 	return false
+}
+
+// nearestGoMod reads, at tip, the go.mod nearest to declFile: its own directory's,
+// then each parent's up to the repository root.
+func nearestGoMod(root, tip, declFile string) ([]byte, error) {
+	dir := path.Dir(path.Clean(filepath.ToSlash(declFile)))
+	for {
+		p := "go.mod"
+		if dir != "." && dir != "/" && dir != "" {
+			p = dir + "/go.mod"
+		}
+		if strings.HasPrefix(p, "../") || strings.HasPrefix(p, "/") {
+			return gitOut(root, "show", tip+":go.mod")
+		}
+		if b, err := gitOut(root, "show", tip+":"+p); err == nil {
+			return b, nil
+		}
+		if p == "go.mod" {
+			return nil, os.ErrNotExist
+		}
+		dir = path.Dir(dir)
+	}
 }
 
 // requiredModules reads the require directives of a go.mod: module path -> version.
@@ -170,13 +192,16 @@ var modCacheDir = func() string {
 
 // citedInModule: the file is `<module>/<file>` of a module the pushed go.mod
 // requires, found in the module cache at the pinned version, holding the lines.
-func citedInModule(root string, tips []string, c cite) bool {
+//
+// The go.mod is the one nearest the DECLARED file (declFile, repo-relative): a
+// nested module's own go.mod, else a parent's, up to the root.
+func citedInModule(root string, tips []string, declFile string, c cite) bool {
 	cache := modCacheDir()
 	if cache == "" {
 		return false
 	}
 	for _, tip := range tips {
-		gomod, err := gitOut(root, "show", tip+":go.mod")
+		gomod, err := nearestGoMod(root, tip, declFile)
 		if err != nil {
 			continue
 		}

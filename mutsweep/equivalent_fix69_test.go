@@ -75,7 +75,7 @@ func TestCitationsAreChecked(t *testing.T) {
 		{"second citation valid", "see nope.go:1 and a.go:2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := citationsOK(root, nil, tc.proof); got != tc.want {
+			if got := citationsOK(root, nil, "a.go", tc.proof); got != tc.want {
 				t.Errorf("citationsOK(%q) = %v, want %v", tc.proof, got, tc.want)
 			}
 		})
@@ -84,7 +84,7 @@ func TestCitationsAreChecked(t *testing.T) {
 	old := modCacheDir
 	defer func() { modCacheDir = old }()
 	modCacheDir = func() string { return "" }
-	if citationsOK(root, nil, "see example.net/one/o.go:1") {
+	if citationsOK(root, nil, "a.go", "see example.net/one/o.go:1") {
 		t.Error("a module file was found with no module cache")
 	}
 }
@@ -102,8 +102,68 @@ func TestCitedModuleFileThatIsADirectoryOrAnEscapedSymlinkIsNotOne(t *testing.T)
 	if err := os.MkdirAll(filepath.Join(cache, "example.net", "one@v0.1.0", "d.go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if citationsOK(root, nil, "see example.net/one/d.go:1") {
+	if citationsOK(root, nil, "a.go", "see example.net/one/d.go:1") {
 		t.Error("a directory was accepted as a cited file")
+	}
+}
+
+// A nested module (playground/go.mod, no go.mod at the root): the module of a
+// citation is resolved from the go.mod nearest the DECLARED file.
+func TestCitedModuleIsResolvedFromTheGoModNearestTheDeclaredFile(t *testing.T) {
+	root := t.TempDir()
+	gitIn(t, root, "init", "-b", "main")
+	for p, body := range map[string]string{
+		"playground/go.mod":           "module example.com/pg\n\ngo 1.27\n\nrequire golang.org/x/net v0.63.0\n",
+		"playground/design_tag.go":    "package main\n",
+		"playground/sub/deep/x.go":    "package deep\n",
+		"other/y.go":                  "package other\n",
+		"playground/sub/inner/go.mod": "module example.com/inner\n\nrequire golang.org/x/text v0.1.0\n",
+		"playground/sub/inner/z.go":   "package inner\n",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, root, "add", ".")
+	gitIn(t, root, "commit", "-m", "x")
+	cache := t.TempDir()
+	t.Setenv("GOMODCACHE", cache)
+	for _, f := range []string{"golang.org/x/net@v0.63.0/html/token.go", "golang.org/x/text@v0.1.0/t.go"} {
+		full := filepath.Join(cache, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := ""
+		for i := 0; i < 1300; i++ {
+			body += "l\n"
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const tok = "see golang.org/x/net/html/token.go:1223-1234"
+	for _, tc := range []struct {
+		name, decl, proof string
+		want              bool
+	}{
+		{"declared in the nested module", "playground/design_tag.go", tok, true},
+		{"declared deeper in the nested module", "playground/sub/deep/x.go", tok, true},
+		{"declared outside it: no go.mod there", "other/y.go", tok, false},
+		{"declared in an inner module that does not require it", "playground/sub/inner/z.go", tok, false},
+		{"the inner module's own requirement", "playground/sub/inner/z.go", "see golang.org/x/text/t.go:10", true},
+		{"range past the end", "playground/design_tag.go", "see golang.org/x/net/html/token.go:1290-1400", false},
+		{"in-repo citations stay repo-root relative", "playground/design_tag.go", "see playground/design_tag.go:1", true},
+		{"in-repo, not module relative", "playground/design_tag.go", "see design_tag.go:1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := citationsOK(root, nil, tc.decl, tc.proof); got != tc.want {
+				t.Errorf("citationsOK(%s, %q) = %v, want %v", tc.decl, tc.proof, got, tc.want)
+			}
+		})
 	}
 }
 

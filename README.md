@@ -881,8 +881,11 @@ Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
   descending; preceded by a space or `( [ , ;` and followed by the end, a space or
   `) ] , ; . :`). The citation is **checked**, not only shaped: it must be a
   file at `HEAD` of the pushed tip (a blob, no `..`, not absolute) or a file of a
-  module required in that tip's `go.mod`, read in the module cache at the exact
-  version `go.mod` pins (`replace` directives are ignored); the line range must
+  module required in the `go.mod` nearest the declared file (a nested module's
+  own, else a parent's, up to the root; the citation is `<module path>/<file>`,
+  the longest required path that prefixes it), read in the module cache at the
+  exact version that `go.mod` pins (`replace` directives are ignored); in-repo
+  citations stay repo-root relative; the line range must
   lie inside the file. A missing module, a version that is not the pinned one, a
   line past the end or a `..` path is refused. At least one citation must hold.
 * `<Func>@<line>` binds the declaration to the guard on that line (the gate
