@@ -76,14 +76,13 @@ type equivalents struct {
 func esc(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		switch {
-		case !unicode.IsControl(r):
+		if !unicode.IsControl(r) {
 			b.WriteRune(r)
-		case r < 0x100:
-			fmt.Fprintf(&b, `\x%02x`, r)
-		default:
-			fmt.Fprintf(&b, `\u%04x`, r)
+			continue
 		}
+		// Unicode's control class (Cc) is U+0000-U+001F and U+007F-U+009F: two hex
+		// digits always hold it.
+		fmt.Fprintf(&b, `\x%02x`, r)
 	}
 	return b.String()
 }

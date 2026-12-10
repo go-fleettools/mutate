@@ -187,6 +187,37 @@ func TestUnreadableMessagesAreSaidInTheRefusal(t *testing.T) {
 	}
 }
 
+// A line number too large for an int is no citation, not a wrapped one.
+func TestACitedLineBeyondAnIntIsNoCitation(t *testing.T) {
+	if got := citations("see a.go:99999999999999999999 and b.go:2"); len(got) != 1 || got[0].path != "b.go" {
+		t.Errorf("citations = %+v, want only b.go:2", got)
+	}
+	root := citeRepo(t)
+	if citationsOK(root, nil, "a.go", "see a.go:99999999999999999999") {
+		t.Error("an overflowing line number was accepted")
+	}
+}
+
+// A module file the user cannot open is not a citation.
+func TestAnUnreadableModuleFileIsNotACitation(t *testing.T) {
+	root := citeRepo(t)
+	file := filepath.Join(os.Getenv("GOMODCACHE"), "example.net", "one@v0.1.0", "o.go")
+	if !citationsOK(root, nil, "a.go", "see example.net/one/o.go:1") {
+		t.Fatal("control: the readable module file is not accepted")
+	}
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(file, 0o644)
+	if f, err := os.Open(file); err == nil {
+		f.Close()
+		t.Skip("this user can open a mode-0 file (root, or a file system without modes)")
+	}
+	if citationsOK(root, nil, "a.go", "see example.net/one/o.go:1") {
+		t.Error("an unreadable module file was accepted")
+	}
+}
+
 func TestIsAssignmentNames(t *testing.T) {
 	for w, want := range map[string]bool{
 		"A=1": true, "a1=x": true, "_x=1": true, "A_b9=": true, "ab=c=d": true,
