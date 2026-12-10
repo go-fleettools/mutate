@@ -237,8 +237,12 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if cfg.tally {
+		// The scope closes the tally. It is deferred, not a statement of the
+		// refusal below, so that refusal keeps the body the gate knows it by.
+		defer fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
+	}
+	if cfg.tally {
 		code := tally(guards, cfg.dir, cfg.noun(), stdout)
-		fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 		if !cfg.allSites() {
 			// What this walk leaves out, so a claim of covering every guard can
 			// be checked against it (#21).

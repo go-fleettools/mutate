@@ -231,7 +231,8 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		// -tally runs nothing, so it needs nothing to run. Every other mode
 		// does, and a sweep with no command would report every guard as
 		// surviving a suite that was never there.
-		usageLines(stderr)
+		fmt.Fprintln(stderr, "usage: mutsweep [-dir D] [-files a.go,b.go] [-only a.go:12,...] [-diff base-ref] [-timeout 5m] -- command...")
+		fmt.Fprintln(stderr, "       mutsweep [-dir D] [-files a.go,b.go] [-diff base-ref] -tally")
 		return cfg, nil, 2
 	}
 	if cfg.tags == "" {

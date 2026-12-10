@@ -34,6 +34,26 @@ func TestChangedLinesAreTheNewSideOfTheHunkOnly(t *testing.T) {
 	}
 }
 
+// Both sides of the "no command" refusal in parse: a sweep without one exits 2
+// and its usage names -diff; -tally needs none and exits 0, its scope the LAST
+// line, after whatever the tally says about the sites it leaves out.
+func TestNoCommandIsRefusedForASweepAndAcceptedForATally(t *testing.T) {
+	work := diffRepo(t)
+	code, _, errOut := runOut("-dir", work)
+	if code != 2 {
+		t.Errorf("a sweep with no command exited %d, want 2", code)
+	}
+	mustContain(t, "the usage", errOut, "usage: mutsweep", "[-diff base-ref]")
+	code, out, errOut := runOut("-dir", work, "-tally")
+	if code != 0 {
+		t.Fatalf("-tally with no command exited %d: %s", code, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if last := lines[len(lines)-1]; last != "scope: whole files" {
+		t.Errorf("the last line of the tally is %q, want its scope:\n%s", last, out)
+	}
+}
+
 // -tally -diff lists the files holding most refusals in the diff first, and a
 // file with fewer in the diff never above one with more, whatever its name.
 func TestTallyOfADiffOrdersByRefusalsInTheDiffThenName(t *testing.T) {
