@@ -230,7 +230,8 @@ func verdict(wantPass bool) string {
 type mutation struct {
 	path, from, to, name string
 	original             []byte
-	mutant               []byte // the last bytes this process wrote to path
+	perm                 fs.FileMode // the mode the original was read from, kept for the copy beside it
+	mutant               []byte      // the last bytes this process wrote to path
 	applied              bool
 	restoreErr           error // the first restore's outcome, returned by every later call
 	stderr               io.Writer
@@ -248,6 +249,10 @@ type mutation struct {
 }
 
 func newMutation(path, from, to, name string, stderr io.Writer) (*mutation, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -266,7 +271,7 @@ func newMutation(path, from, to, name string, stderr io.Writer) (*mutation, erro
 		// one being described, and the report would name the small one.
 		return nil, fmt.Errorf("%s: the text to replace appears %d times — make it unique", path, n)
 	}
-	return &mutation{path: path, from: from, to: to, name: name, original: b, stderr: stderr, write: writeFile}, nil
+	return &mutation{path: path, from: from, to: to, name: name, original: b, perm: fi.Mode().Perm(), stderr: stderr, write: writeFile}, nil
 }
 
 // writeFile is how a mutation and its restore reach the disk. A variable so a test
@@ -434,7 +439,7 @@ func (m *mutation) keepApart(readErr error) error {
 	if readErr != nil {
 		why = "it cannot be read: " + readErr.Error()
 	}
-	side, err := atomicwrite.SaveBeside(m.path, m.original, 0o600)
+	side, err := atomicwrite.SaveBeside(m.path, m.original, m.perm)
 	if err != nil {
 		fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED (it may still hold the mutation), and the original could NOT be saved: %v\n", m.path, why, err)
 		return errors.Join(errChangedUnderneath, err)

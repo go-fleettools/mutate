@@ -469,7 +469,7 @@ func TestARestoreOfLastResortThatCannotWriteSaysSo(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	err := ensureRestored(path, []byte("package x\n"), []byte("if n <= 0 { // mutated\n"), nil)
+	err := ensureRestored(path, []byte("package x\n"), []byte("if n <= 0 { // mutated\n"), 0o600, nil)
 	if err == nil {
 		t.Fatal("a restore that could not be written reported nothing")
 	}
@@ -708,7 +708,7 @@ func TestARestoreNeverErasesAnEditMadeDuringTheSweep(t *testing.T) {
 	if err := os.WriteFile(path, []byte(theirs), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := ensureRestored(path, []byte("package x\n"), []byte("package x // mutant\n"), nil)
+	err := ensureRestored(path, []byte("package x\n"), []byte("package x // mutant\n"), 0o600, nil)
 	var rf *restoreFailure
 	if !errors.As(err, &rf) || !strings.Contains(err.Error(), path) {
 		t.Fatalf("err = %v, want a restoreFailure naming %s", err, path)
@@ -726,7 +726,7 @@ func TestARestoreNeverErasesAnEditMadeDuringTheSweep(t *testing.T) {
 	// The same save made by mutate (same bytes) is not a second failure to explain;
 	// a DIFFERENT original over an existing copy goes to a unique name, named in
 	// the failure, and the earlier copy survives.
-	err = ensureRestored(path, []byte("package y\n"), []byte("package x // mutant\n"), nil)
+	err = ensureRestored(path, []byte("package y\n"), []byte("package x // mutant\n"), 0o600, nil)
 	if !errors.As(err, &rf) || !strings.Contains(err.Error(), side+".1") {
 		t.Fatalf("err = %v, want a refusal that names %s.1", err, side)
 	}

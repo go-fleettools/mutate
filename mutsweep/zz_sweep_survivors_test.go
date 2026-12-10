@@ -24,7 +24,7 @@ func TestEnsureRestoredSaysWhenTheOriginalCannotBeSavedBesideAnEditedFile(t *tes
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })
-	err := ensureRestored(path, []byte("before"), []byte("mutant"), nil)
+	err := ensureRestored(path, []byte("before"), []byte("mutant"), 0o600, nil)
 	if err == nil || !strings.Contains(err.Error(), "could not be saved beside it") {
 		t.Fatalf("ensureRestored = %v, want it to say the original could not be saved", err)
 	}

@@ -135,7 +135,8 @@ func TestRV_SaveBesideTakesTheTargetMode(t *testing.T) {
 		t.Fatalf("copy of a vanished file has mode %o, want 0600", fi.Mode().Perm())
 	}
 
-	// The other direction: a public file's copy is not made private for no reason.
+	// The mode recorded at read time is a ceiling: a 0600 original stays private
+	// even when what now sits at the path is public.
 	public := filepath.Join(dir, "pub.go")
 	if err := os.WriteFile(public, []byte(rvEdit), 0o644); err != nil {
 		t.Fatal(err)
@@ -147,8 +148,24 @@ func TestRV_SaveBesideTakesTheTargetMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("copy of a 0600 original beside a 0644 file has mode %o, want 0600", fi.Mode().Perm())
+	}
+
+	// And a public original beside a public file is not made private for no reason.
+	pub2 := filepath.Join(dir, "pub2.go")
+	if err := os.WriteFile(pub2, []byte(rvEdit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pub2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	side, err = atomicwrite.SaveBeside(pub2, []byte(rvOrig), 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if fi, _ := os.Stat(side); fi.Mode().Perm() != 0o644 {
-		t.Fatalf("copy of a 0644 file has mode %o", fi.Mode().Perm())
+		t.Fatalf("copy of a 0644 original beside a 0644 file has mode %o", fi.Mode().Perm())
 	}
 }
 

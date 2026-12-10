@@ -187,12 +187,17 @@ func createExcl(path string, data []byte, perm fs.FileMode) (err error) {
 // (path+OrigSuffix+"."+n, created with O_EXCL) so it is always saved, and the
 // returned path names where.
 //
-// ⛔ THE COPY NEVER HAS A WIDER MODE THAN path. It holds the full contents, so a
-// private file (0600) must not leave a world-readable copy. perm is used only
-// when path cannot be stat'ed, and then only its owner bits.
+// ⛔ THE COPY NEVER HAS A WIDER MODE THAN THE FILE THE BYTES CAME FROM. It holds
+// the full contents, so a private file (0600) must not leave a world-readable
+// copy. perm is the mode recorded when original was READ: whatever sits at path
+// now is, by the very reason for this call, not that file (another writer
+// replaced it), so its mode is only a further narrowing, taken with Lstat so a
+// symlink is not followed to a public file. When path cannot be inspected, only
+// the owner bits of perm are used.
 func SaveBeside(path string, original []byte, perm fs.FileMode) (string, error) {
-	if fi, err := os.Stat(path); err == nil {
-		perm = fi.Mode().Perm()
+	perm = perm.Perm()
+	if fi, err := os.Lstat(path); err == nil {
+		perm &= fi.Mode().Perm()
 	} else {
 		perm &= 0o600
 	}
