@@ -39,10 +39,18 @@ func TestAFunctionTheGraphDoesNotHoldCallsNothing(t *testing.T) {
 		byName: map[string][]*fnRefusals{},
 		reach:  map[string]map[*fnRefusals]bool{},
 	}
-	if g.calls("p/a.go\x00missing", "p/a.go\x00to") {
+	asked := func(from, to string) (calls bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("calls(%q, %q) crashed: %v", from, to, r)
+			}
+		}()
+		return g.calls(from, to)
+	}
+	if asked("p/a.go\x00missing", "p/a.go\x00to") {
 		t.Error("a function the graph does not hold calls nothing")
 	}
-	if g.calls("p/a.go\x00to", "p/a.go\x00missing") {
+	if asked("p/a.go\x00to", "p/a.go\x00missing") {
 		t.Error("nothing calls a function the graph does not hold")
 	}
 }
