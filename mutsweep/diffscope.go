@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -98,6 +100,9 @@ func (h hunk) touches(from, to int) bool {
 	return h.start <= to && h.start+h.count-1 >= from
 }
 
+// maxDiffLine bounds one line of a diff: a longer one is an error, never skipped.
+var maxDiffLine = 1 << 20
+
 // hunksOf is the zero-context diff of f (repo-relative) between base and HEAD.
 func hunksOf(root, base, f string) ([]hunk, error) { return hunksBetween(root, base, "HEAD", f) }
 
@@ -111,7 +116,12 @@ func hunksBetween(root, base, head, f string) ([]hunk, error) {
 		return nil, err
 	}
 	var hs []hunk
-	for _, l := range strings.Split(string(out), "\n") {
+	// Line by line, under a bound: a diff of the largest size gitOut allows is not
+	// copied into a string and split into several times its size.
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(nil, maxDiffLine)
+	for sc.Scan() {
+		l := sc.Text()
 		if !strings.HasPrefix(l, "@@ ") {
 			continue
 		}
@@ -120,6 +130,9 @@ func hunksBetween(root, base, head, f string) ([]hunk, error) {
 			return nil, err
 		}
 		hs = append(hs, hunk{start, count})
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("-diff: the diff of %s has a line over %d bytes: %v", f, maxDiffLine, err)
 	}
 	return hs, nil
 }
@@ -144,7 +157,7 @@ func headHolds(s *diffScope, repoRel string) error {
 	if err != nil {
 		return fmt.Errorf("-diff: %s is not held by HEAD (ignored or untracked?): %v", repoRel, err)
 	}
-	got, _ := gitOut(s.root, "hash-object", "--", repoRel)
+	got, _ := gitOut(s.root, "hash-object", "--no-filters", "--", repoRel)
 	if strings.TrimSpace(string(want)) != strings.TrimSpace(string(got)) {
 		return fmt.Errorf("-diff: %s is not the file HEAD holds, so its lines are not those of HEAD's diff — commit it, or check git update-index flags", repoRel)
 	}

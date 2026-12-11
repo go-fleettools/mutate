@@ -203,6 +203,33 @@ func resolveDir(dir, arg string) string {
 	return filepath.Clean(arg)
 }
 
+// gitCmd is the one place a git process is built. ⛔ The bytes git reads are the
+// repository's, never a replace ref's, and the way it reads paths is ours, never
+// the environment's: GIT_LITERAL_PATHSPECS turns `:(literal)f` into a file name,
+// and a config injected through GIT_CONFIG_* can swap any behaviour.
+func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-C", dir}, args...)...)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !gitEnvDropped(name) {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	return cmd
+}
+
+// gitEnvDropped says whether an environment variable changes what git reads.
+func gitEnvDropped(name string) bool {
+	switch name {
+	case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+		"GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_COMMON_DIR",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+		return true
+	}
+	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+}
+
 // gitOut runs git in dir and returns its standard output UNMODIFIED: the blob
 // `git show` prints is hashed, and a trimmed blob is a different file.
 //
@@ -212,7 +239,7 @@ func resolveDir(dir, arg string) string {
 var gitOut = func(dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := gitCmd(ctx, dir, args...)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	out := &capped{left: maxGitOut, cancel: cancel}

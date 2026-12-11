@@ -59,6 +59,58 @@ func TestHeadHoldsOnlyTheFileItHolds(t *testing.T) {
 	}
 }
 
+// A clean filter does not make the file another one: with `git stripspace` as
+// the filter, the edited guard stays in the diff and the untouched one stays out,
+// and a file whose bytes a filter would hide from HEAD's blob is refused by name.
+func TestACleanFilterDoesNotMoveTheDiffScope(t *testing.T) {
+	work := diffRepo(t)
+	gitIn(t, work, "config", "filter.strip.clean", "git stripspace")
+	if err := os.WriteFile(filepath.Join(work, ".git", "info", "attributes"), []byte("g.go filter=strip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runOut("-dir", work, "-diff", "HEAD~1", "-tally")
+	if code != 0 || !strings.Contains(out, "    1 of     2  g.go") {
+		t.Errorf("exit %d, want 0 and the one edited guard of two:\n%s%s", code, out, errOut)
+	}
+	// A filter that turns any bytes into HEAD's blob does not make them HEAD's.
+	gitIn(t, work, "config", "filter.strip.clean", "git show HEAD:g.go")
+	if err := os.WriteFile(filepath.Join(work, "g.go"), []byte(guardedTwo+"\n// other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := resolveDiff(work, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := headHolds(s, "g.go"); err == nil || !strings.Contains(err.Error(), "not the file HEAD holds") {
+		t.Errorf("other bytes read as HEAD's through a filter: %v", err)
+	}
+}
+
+// A diff line over the bound is an error, not a line that is skipped.
+func TestADiffLineOverTheBoundIsRefused(t *testing.T) {
+	work := diffRepo(t)
+	old := maxDiffLine
+	maxDiffLine = 8
+	defer func() { maxDiffLine = old }()
+	if hs, err := hunksOf(work, "HEAD~1", "g.go"); err == nil || hs != nil {
+		t.Errorf("hunks %v, error %v: a line over the bound was read", hs, err)
+	}
+}
+
+// The environment git inherits does not change what it reads.
+func TestGitEnvDropsWhatChangesWhatGitReads(t *testing.T) {
+	for _, n := range []string{"GIT_LITERAL_PATHSPECS", "GIT_REPLACE_REF_BASE", "GIT_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_3"} {
+		if !gitEnvDropped(n) {
+			t.Errorf("%s reaches git", n)
+		}
+	}
+	for _, n := range []string{"PATH", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG"} {
+		if gitEnvDropped(n) {
+			t.Errorf("%s is dropped", n)
+		}
+	}
+}
+
 // The lines a push changes are the hunk's new side and nothing past it: the
 // line after the edited one is not "changed".
 func TestChangedLinesAreTheNewSideOfTheHunkOnly(t *testing.T) {
@@ -110,8 +162,13 @@ func TestTallyOfADiffOrdersByRefusalsInTheDiffThenName(t *testing.T) {
 func TestADiffGitCannotAnswerIsRefused(t *testing.T) {
 	work := diffRepo(t)
 	resolve := func() error { _, err := resolveDiff(work, "HEAD~1"); return err }
+	// A real head: headHolds reads HEAD's blob, never the index entry.
+	scope, err := resolveDiff(work, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	apply := func() error {
-		_, err := applyDiff(config{scope: &diffScope{root: work, base: "HEAD~1"}}, []guard{{file: "g.go", line: 1}})
+		_, err := applyDiff(config{scope: scope}, []guard{{file: "g.go", line: 1}})
 		return err
 	}
 	cases := []struct {
