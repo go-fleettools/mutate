@@ -694,7 +694,7 @@ func (t *trees) start(rev, base string) (string, error) {
 // squash-merge) and deleted it by a change of its own. The base's history is not
 // the pusher's to write, and a dropped commit that started from the base of today
 // has none: an amend, or a reset to the base, is answered by nothing here.
-func (t *trees) upstream(rev string, own state, base, fn, id string) (int, error) {
+func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 	from, err := t.start(rev, base)
 	if err != nil {
 		return 0, err
@@ -715,7 +715,7 @@ func (t *trees) upstream(rev string, own state, base, fn, id string) (int, error
 		return 0, err
 	}
 	if strings.TrimSpace(string(ahead)) == "0" {
-		gone, err := t.pushedGone(rev, own, fn, id)
+		gone, err := t.pushedGone(rev, fn, id)
 		if err != nil {
 			return 0, err
 		}
@@ -753,7 +753,14 @@ func (t *trees) upstream(rev string, own state, base, fn, id string) (int, error
 // that holds as many says nothing about the removal. A remote-tracking ref is a
 // local ref (git-update-ref(1)), so this is evidence of an honest clone, not
 // proof against one that forges a ref AND a commit that deletes the guard.
-func (t *trees) pushedGone(rev string, own state, fn, id string) (bool, error) {
+func (t *trees) pushedGone(rev string, fn, id string) (bool, error) {
+	// Both sides are read from the trees, under the names they hold there: the
+	// state the caller holds for a dropped commit is rekeyed by the push's renames,
+	// a tip's is not, and a count under another name is no count.
+	own, err := t.at(rev)
+	if err != nil {
+		return false, err
+	}
 	tips, known := t.sent[rev]
 	if !known {
 		out, err := t.git("for-each-ref", "--contains", rev, "--format=%(objectname)", "refs/remotes")
@@ -1167,7 +1174,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					// A dropped commit made before a rebase started from the base of ITS
 					// day: what upstream held there, or took in and deleted since, is no
 					// removal of this push. Asked only of a commit that lacks something.
-					up, err := t.upstream(loose[i-len(commits)], st, base, fn, id)
+					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
 					if err != nil {
 						return unread(err)
 					}

@@ -101,6 +101,34 @@ func TestAPushedDroppedCommitWhoseDistanceGitCannotReadIsUnread(t *testing.T) {
 	dbWantUnread(t, rfJudge(root, base), "git said no")
 }
 
+// ⛔ The tree of the dropped commit, read again to count its copies under the names
+// it holds, when git cannot read it THEN: UNREAD, never a count of nothing. Only the
+// reads after the distance was taken are refused: the earlier ones would make the
+// push UNREAD whether or not this one is checked.
+func TestAPushedDroppedCommitWhoseOwnTreeGitCannotReadAgainIsUnread(t *testing.T) {
+	work := lbSquashed(t, true)
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootOf(t, work)
+	ciWant(t, rfJudge(root, base))
+	// The first tree read once the distance is taken is the dropped commit's own;
+	// the remote tip's is read after git said which tips hold it.
+	counted, refused := false, false
+	cuRefuse(t, func(a []string) bool {
+		if a[0] == "rev-list" && slices.Contains(a, "--count") {
+			counted = true
+		}
+		if counted && !refused && a[0] == "ls-tree" {
+			refused = true
+			return true
+		}
+		return false
+	})
+	dbWantUnread(t, rfJudge(root, base), "git said no")
+}
+
 // ⛔ The tree of a remote tip that holds the dropped commit, when git cannot read it:
 // UNREAD, never that tip read as a tree without the guard (a removal excused).
 func TestAPushedDroppedCommitWhoseRemoteTipTreeGitCannotReadIsUnread(t *testing.T) {
