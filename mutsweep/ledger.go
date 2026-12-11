@@ -702,27 +702,6 @@ func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 	if from == "" || from == base {
 		return 0, nil
 	}
-	// The REMOVAL of the guard was pushed and judged then, when upstream has moved
-	// on since the commit started (a squash-merge folds a branch's drafts, added
-	// and deleted alike, into one commit that never held them): `from` is an
-	// ancestor of the base of today, and a remote-tracking tip that holds the
-	// dropped commit already holds FEWER copies of the guard than it did. A tip that
-	// still holds the guard says nothing about its removal: the push that rewrites
-	// the branch is that removal. Everything else is answered by nothing here: a
-	// branch cut from the base of today, an amend, a draft never pushed.
-	ahead, err := t.git("rev-list", "--count", "--end-of-options", base+".."+from)
-	if err != nil {
-		return 0, err
-	}
-	if strings.TrimSpace(string(ahead)) == "0" {
-		gone, err := t.pushedGone(rev, fn, id)
-		if err != nil {
-			return 0, err
-		}
-		if gone {
-			return 1 << 30, nil
-		}
-	}
 	file, _, _ := strings.Cut(fn, "\x00")
 	k := from + "\x00" + file
 	if _, done := t.ups[k]; !done {
@@ -747,39 +726,81 @@ func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 	return most, nil
 }
 
-// pushedGone is whether a remote-tracking tip that holds the dropped commit rev
-// holds FEWER copies of the content id in fn than rev does: a commit pushed after
-// it already deleted the guard, so its removal was judged by that push. A tip
-// that holds as many says nothing about the removal. A remote-tracking ref is a
-// local ref (git-update-ref(1)), so this is evidence of an honest clone, not
-// proof against one that forges a ref AND a commit that deletes the guard.
-func (t *trees) pushedGone(rev string, fn, id string) (bool, error) {
-	// Both sides are read from the trees, under the names they hold there: the
-	// state the caller holds for a dropped commit is rekeyed by the push's renames,
-	// a tip's is not, and a count under another name is no count.
+// pushed is how many copies of the content id in fn the dropped commit rev held
+// that a pushed commit already removed, and that this push therefore did not.
+//
+// The REMOVAL of the guard was pushed and judged then, when upstream has moved on
+// since the commit started (a squash-merge folds a branch's drafts, added and
+// deleted alike, into one commit that never held them): `from` is an ancestor of
+// the base of today, and a remote-tracking tip that holds the dropped commit
+// already holds FEWER copies of the guard than it did. A tip that still holds the
+// guard says nothing about its removal: the push that rewrites the branch is that
+// removal. Everything else is answered by nothing here: a branch cut from the base
+// of today, an amend, a draft never pushed.
+func (t *trees) pushed(rev string, moves [][2]string, base, fn, id string) (int, error) {
+	from, err := t.start(rev, base)
+	if err != nil {
+		return 0, err
+	}
+	if from == "" || from == base {
+		return 0, nil
+	}
+	ahead, err := t.git("rev-list", "--count", "--end-of-options", base+".."+from)
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(string(ahead)) != "0" {
+		return 0, nil
+	}
+	return t.pushedGone(rev, moves, fn, id)
+}
+
+// pushedGone is how many copies of the content id in fn a remote-tracking tip that
+// holds the dropped commit rev holds FEWER of than rev does (the most over the
+// tips): a commit pushed after it already deleted those copies, so their removal
+// was judged by that push. A tip that holds as many says nothing about the
+// removal, and exactly that many copies are excused, no others.
+//
+// Trust: a remote-tracking ref is a local ref (git-update-ref(1)), so this is
+// evidence of an honest clone, not proof against one that forges a ref AND a commit
+// that deletes the guard. A tip that came from a web edit, or from a push by a
+// clone without the hook, counts as a JUDGED removal too: nothing here can tell it
+// from one the hook judged.
+func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, error) {
+	// Both sides are read from the trees and given the names the caller's fn has: the
+	// push's own renames (the caller's states are rekeyed by them), then, for a tip,
+	// the renames the tip made since the dropped commit, found as the push finds its
+	// own. A count under another name is no count, and a guard a tip only moved is
+	// not one it removed.
 	own, err := t.at(rev)
 	if err != nil {
-		return false, err
+		return 0, err
+	}
+	for _, m := range moves {
+		own.rekey(m[0], m[1])
 	}
 	tips, known := t.sent[rev]
 	if !known {
 		out, err := t.git("for-each-ref", "--contains", rev, "--format=%(objectname)", "refs/remotes")
 		if err != nil {
-			return false, err
+			return 0, err
 		}
 		tips = strings.Fields(string(out))
 		t.sent[rev] = tips
 	}
+	most := 0
 	for _, tip := range tips {
 		st, err := t.at(tip)
 		if err != nil {
-			return false, err
+			return 0, err
 		}
-		if len(st[fn][id]) < len(own[fn][id]) {
-			return true, nil
+		for _, m := range moves {
+			st.rekey(m[0], m[1])
 		}
+		follow([]state{{}, own, st})
+		most = max(most, len(own[fn][id])-len(st[fn][id]))
 	}
-	return false, nil
+	return most, nil
 }
 
 // git is gitOut, counted against maxWork.
@@ -1179,6 +1200,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
+					// What a pushed commit removed was judged by that push.
+					gone, err := t.pushed(loose[i-len(commits)], moves, base, fn, id)
+					if err != nil {
+						return unread(err)
+					}
+					n -= gone
 				}
 				if n > lacks {
 					most, lacks, when = st, n, i
