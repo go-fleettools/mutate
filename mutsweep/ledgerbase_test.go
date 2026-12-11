@@ -86,3 +86,37 @@ func TestAPushedDroppedCommitGitCannotSayIsUnread(t *testing.T) {
 	cuRefuse(t, func(a []string) bool { return a[0] == "for-each-ref" && slices.Contains(a, "--contains") })
 	dbWantUnread(t, rfJudge(root, base), "git said no")
 }
+
+// ⛔ How far the dropped commit started behind the base, when git cannot say:
+// UNREAD, never a removal judged or excused.
+func TestAPushedDroppedCommitWhoseDistanceGitCannotReadIsUnread(t *testing.T) {
+	work := lbSquashed(t, true)
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootOf(t, work)
+	ciWant(t, rfJudge(root, base))
+	cuRefuse(t, func(a []string) bool { return a[0] == "rev-list" && slices.Contains(a, "--count") })
+	dbWantUnread(t, rfJudge(root, base), "git said no")
+}
+
+// ⛔ The tree of a remote tip that holds the dropped commit, when git cannot read it:
+// UNREAD, never that tip read as a tree without the guard (a removal excused).
+func TestAPushedDroppedCommitWhoseRemoteTipTreeGitCannotReadIsUnread(t *testing.T) {
+	work := lbSquashed(t, true)
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootOf(t, work)
+	// A tip nobody else reads: a commit on top of the pushed branch that a
+	// remote-tracking ref of its own holds, sorted before origin/feature so that it
+	// is read first. Only ITS tree is refused: any other read failing would make the
+	// push UNREAD whether or not this one is checked.
+	tip := strings.TrimSpace(gitIn(t, work, "commit-tree", "-p", "origin/feature", "-m", "tip", "origin/feature^{tree}"))
+	gitIn(t, work, "update-ref", "refs/remotes/origin/a-side", tip)
+	ciWant(t, rfJudge(root, base))
+	cuRefuse(t, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, tip) })
+	dbWantUnread(t, rfJudge(root, base), "git said no")
+}
