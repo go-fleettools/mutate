@@ -853,6 +853,47 @@ reason without rewriting history.
   is a removal;
 * generated files are the generator's.
 
+### `-hook` and a survivor that is provably equivalent: `Mutant-Equivalent`
+
+A SURVIVED guard in a push is refused until a test kills it. A few survivors are
+not a missing test but a mutant equivalent to the original (the deleted guard
+changes no observable behaviour). That is declared in public, per mutant, by a
+trailer in a commit of the pushed range:
+
+    Mutant-Equivalent: <file>:<Func>: <mutation>: <proof with path:line citations>
+
+For example, for a survivor the gate refuses as `survived g.go:10  n > 100`:
+
+    Mutant-Equivalent: g.go:Check: n > 100: the only caller clamps n to 0..100 first, see g.go:40-44 and api/limits.go:12
+
+Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
+**last paragraph** of the commit message, and a line above it answers nothing.
+
+* `<file>` is the repo-relative, slash-separated name the gate prints; `<Func>` is
+  `Name`, `Type.Name` for a method, or `(package level)`.
+* `<mutation>` is the guard's condition exactly as the gate prints it after
+  `survived file:line` (white space is folded). Edit the guard and its text, so
+  the mutation text, changes: the declaration then matches nothing, the survivor
+  is refused again, and so is the stale declaration.
+* `<proof>` must hold at least one **citation**: a `path:line` or
+  `path:line-line` token (the path made of letters, digits and `_ @ + . / ~ -`,
+  with a `.` or a `/` in it; the line a positive number, a range not
+  descending; preceded by a space or `( [ , ;` and followed by the end, a space or
+  `) ] , ; . :`). Only the shape is read, not the file.
+* One declaration exempts exactly **one** survivor; two identical survivors in
+  one function need two declarations. Only SURVIVED is exempted, never HUNG or
+  caught-by-PANIC, and `MUTSWEEP_SKIP` is not needed.
+* Every push that uses a declaration **prints** it (file, function, mutation and
+  proof), so the exemption is always visible. The guard stays in the code: this
+  is never a removal, and a later push that deletes it still needs
+  `Refusal-Removed`.
+* A declaration that matches no survivor of the push is **refused**, not warned,
+  and `MUTSWEEP_SKIP` does not reach it: a stale declaration is noise that hides
+  the next real one, and removing it costs one amended message. (The trailers
+  are read when the push has a surviving guard to answer; a push with none never
+  reads them, and exempts nothing.) A declaration
+  whose proof has no citation is refused with the survivor it names.
+
 ## Why it is a program and not a one-liner
 
 A green test says nothing on its own. It says something once you have seen
