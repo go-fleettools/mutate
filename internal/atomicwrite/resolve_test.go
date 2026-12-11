@@ -25,10 +25,18 @@ func TestResolveFollowsALinkAndOnlyALink(t *testing.T) {
 	if err := os.Symlink("nowhere", dangling); err != nil {
 		t.Fatal(err)
 	}
+	// A regular file reached through a symlinked DIRECTORY is not a link itself:
+	// it is returned as spelled, not rewritten to the directory's target.
+	dirLink := filepath.Join(dir, "dirlink")
+	if err := os.Symlink("sub", dirLink); err != nil {
+		t.Fatal(err)
+	}
+	viaDir := filepath.Join(dirLink, "real.txt")
 	want, _ := filepath.EvalSymlinks(real)
 	for path, expect := range map[string]string{
 		link:                          want,
 		real:                          real,                          // not a link: as given
+		viaDir:                        viaDir,                        // not a link: as given
 		dangling:                      dangling,                      // unresolvable: as given
 		filepath.Join(dir, "missing"): filepath.Join(dir, "missing"), // absent: as given
 	} {
