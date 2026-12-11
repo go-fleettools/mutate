@@ -213,8 +213,8 @@ func TestTheRemedyNamesTheDirectoryWhenNoRelativePathExists(t *testing.T) {
 	root := t.TempDir()
 	v := verdictOf{root: root, refused: map[string][]string{"g.go": {"why"}}, only: map[string][]string{}}
 	got := remedy(v)
-	if len(got) != 1 || !strings.Contains(got[0], "-dir "+root+" ") {
-		t.Errorf("remedy = %q, want -dir to be the absolute %s", got, root)
+	if len(got) != 1 || !strings.Contains(got[0], "-dir "+shq(root)+" ") {
+		t.Errorf("remedy = %q, want -dir to be the absolute %s (quoted as shq does)", got, shq(root))
 	}
 }
 

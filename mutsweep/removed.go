@@ -700,6 +700,28 @@ func judgedFilesZ(list string) []string {
 	return out
 }
 
+// mergeSwept adds the removals a sweep vouched for to those the base side says.
+// The base side may already say one. Where it is the same refusal, said with or
+// without where the guard went, it is said once: with where, which the base
+// side cannot know.
+func mergeSwept(gone, swept []removal) []removal {
+	for _, r := range swept {
+		at := slices.IndexFunc(gone, func(g removal) bool {
+			g.unswept = spot{}
+			plain := r
+			plain.unswept = spot{}
+			return g == plain
+		})
+		switch {
+		case at < 0:
+			gone = append(gone, r)
+		case r.unswept != spot{} && gone[at].unswept == spot{}:
+			gone[at].unswept = r.unswept
+		}
+	}
+	return gone
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -736,23 +758,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	for _, r := range swept {
-		// The base side may already say it. Where it is the same refusal, said with or
-		// without where the guard went, it is said once: with where, which the base
-		// side cannot know.
-		at := slices.IndexFunc(gone, func(g removal) bool {
-			g.unswept = spot{}
-			plain := r
-			plain.unswept = spot{}
-			return g == plain
-		})
-		switch {
-		case at < 0:
-			gone = append(gone, r)
-		case r.unswept != spot{} && gone[at].unswept == spot{}:
-			gone[at].unswept = r.unswept
-		}
-	}
+	gone = mergeSwept(gone, swept)
 	if len(gone) == 0 {
 		return
 	}
