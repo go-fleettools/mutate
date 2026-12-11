@@ -910,6 +910,21 @@ func (g *callGraph) calls(from, to string) bool {
 	return seen[target]
 }
 
+// headNames is the names the head holds a function under, for the name the ledger
+// keys it by (its first name): the name itself and each name follow gave it up for,
+// kept where the head's files hold that function. None when the head lost it.
+func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	if g.fns[first] != nil {
+		out = append(out, first)
+	}
+	for _, m := range moves {
+		if m[1] == first && g.fns[m[0]] != nil {
+			out = append(out, m[0])
+		}
+	}
+	return out
+}
+
 // builds is the platforms the file of a function that holds guards is built on.
 func builds(fn map[string][]place) (on []bool) {
 	for _, at := range fn {
@@ -1302,9 +1317,16 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				}
 				// A guard in a function the one that lost its own never calls refuses
 				// nothing for it: it neither answers nor is said to be where it went.
-				// A function the head no longer has (split, renamed) calls nothing to judge.
-				if fn != g.fn && graph.fns[g.fn] != nil && !graph.calls(g.fn, fn) {
-					continue
+				// The ledger keys a function by its FIRST name; the graph reads the head's own.
+				// A function the head no longer has (split, or renamed and edited in one
+				// commit, which follow cannot tie) calls nothing: it answers nothing.
+				if fn != g.fn {
+					from, to := headNames(graph, moves, g.fn), headNames(graph, moves, fn)
+					if !slices.ContainsFunc(from, func(a string) bool {
+						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
+					}) {
+						continue
+					}
 				}
 				edited[i] = edited[i] || cond == g.cond
 				// The copies this function GAINED: an older copy of the same guard is

@@ -199,13 +199,17 @@ func funcKey(fd *ast.FuncDecl) string {
 }
 
 // calleeName is the name a call spells, or "" for a call of anything else (a
-// function literal, an index expression).
+// function literal). An explicit instantiation, f[T](x) or f[T, U](x), calls f.
 func calleeName(fun ast.Expr) string {
 	switch f := fun.(type) {
 	case *ast.Ident:
 		return f.Name
 	case *ast.SelectorExpr:
 		return f.Sel.Name
+	case *ast.IndexExpr:
+		return calleeName(f.X)
+	case *ast.IndexListExpr:
+		return calleeName(f.X)
 	}
 	return ""
 }
