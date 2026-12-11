@@ -738,10 +738,8 @@ func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 // removal. Everything else is answered by nothing here: a branch cut from the base
 // of today, an amend, a draft never pushed.
 func (t *trees) pushed(rev string, moves [][2]string, base, fn, id string) (int, error) {
-	from, err := t.start(rev, base)
-	if err != nil {
-		return 0, err
-	}
+	// upstream asked for the start first and answered its error: it is cached here.
+	from, _ := t.start(rev, base)
 	if from == "" || from == base {
 		return 0, nil
 	}

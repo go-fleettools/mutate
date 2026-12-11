@@ -148,3 +148,40 @@ func TestAPushedDroppedCommitWhoseRemoteTipTreeGitCannotReadIsUnread(t *testing.
 	cuRefuse(t, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, tip) })
 	dbWantUnread(t, rfJudge(root, base), "git said no")
 }
+
+// ⛔ A pushed branch whose guard a LATER pushed commit deleted, reset to the base it
+// started from and pushed again: the dropped commits started from the base of today,
+// so the deletion is this push's, not an old push's (the tip's removal is no excuse).
+func TestAGuardOfAPushedBranchDeletedThenResetToItsBaseIsRefused(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciCommit(t, work, "n.go", ciNone)
+	gitIn(t, work, "push", "-q", "origin", "feature")
+	gitIn(t, work, "reset", "-q", "--hard", "origin/main")
+	ciCommit(t, work, "p.go", "package g\n\nfunc P() int { return 1 }\n")
+	ciWant(t, judged(t, work), "n.go:One")
+}
+
+// ⛔ A dropped commit that started from a commit AHEAD of the base of this push is not
+// answered by a tip that removed its guard: its removal is this push's.
+func TestAGuardOfAPushedBranchStartedAheadOfTheBaseIsRefused(t *testing.T) {
+	work := ciRepo(t)
+	old := strings.TrimSpace(gitIn(t, work, "rev-parse", "origin/main"))
+	origin := strings.TrimSpace(gitIn(t, work, "remote", "get-url", "origin"))
+	other := filepath.Join(t.TempDir(), "other")
+	gitIn(t, filepath.Dir(other), "clone", "-q", origin, other)
+	gitIn(t, other, "config", "user.email", "o@example.com")
+	gitIn(t, other, "config", "user.name", "o")
+	ciCommit(t, other, "m.go", "package g\n\nfunc M() int { return 1 }\n")
+	gitIn(t, other, "push", "-q", "origin", "main")
+	gitIn(t, work, "fetch", "-q", "origin")
+	gitIn(t, work, "rebase", "-q", "origin/main")
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciCommit(t, work, "n.go", ciNone)
+	gitIn(t, work, "push", "-q", "origin", "feature")
+	gitIn(t, work, "reset", "-q", "--hard", old)
+	ciCommit(t, work, "p.go", "package g\n\nfunc P() int { return 1 }\n")
+	ciWant(t, judged(t, work), "n.go:One")
+}
