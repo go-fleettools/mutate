@@ -93,3 +93,15 @@ func TestEnsureRestoredKeepsTheOriginalOfADanglingLink(t *testing.T) {
 		t.Errorf("the copy holds %q", got)
 	}
 }
+
+// A read that FAILED must not be read as an empty file: when the original is
+// itself empty, a vanished file would compare equal to it and pass for restored.
+func TestEnsureRestoredDoesNotTakeAFailedReadForAnEmptyOriginal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gone.go")
+	if err := ensureRestored(path, []byte{}, []byte("mutant\n"), 0o600, nil); err == nil || !strings.Contains(err.Error(), "NOT RESTORED") {
+		t.Fatalf("a vanished file with an empty original was taken for restored: %v", err)
+	}
+	if _, err := os.Lstat(path + ".mutsweep-orig"); err != nil {
+		t.Errorf("the original was not kept: %v", err)
+	}
+}
