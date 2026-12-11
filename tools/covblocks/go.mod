@@ -2,7 +2,7 @@ module github.com/go-fleettools/mutate/tools/covblocks
 
 // Side module pinning a fleet tool for "go tool covblocks": "go run pkg@version"
 // asks sum.golang.org about the LATEST release and broke on every new tag.
-go 1.27.4
+go 1.27.5
 
 tool github.com/go-fleettools/fleettools/cmd/covblocks
 
