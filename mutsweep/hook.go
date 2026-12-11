@@ -117,10 +117,10 @@ func refspecsOf(args []string) string {
 			pos = append(pos, a)
 		}
 	}
-	if len(pos) < 2 {
-		return ""
+	if len(pos) > 1 {
+		return strings.Join(pos[1:], " ")
 	}
-	return strings.Join(pos[1:], " ")
+	return ""
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
