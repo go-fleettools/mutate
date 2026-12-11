@@ -565,7 +565,7 @@ type trees struct {
 	parents map[string][]string // of each commit the head, the base and tip do not reach
 	from    map[string]string   // commit -> its merge base with the base
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
-	sent    map[string]bool     // dropped commit -> a remote-tracking branch holds it
+	sent    map[string][]string // dropped commit -> the remote-tracking tips that hold it
 }
 
 // gitFed is gitOut for a git that reads what it is asked on its standard input:
@@ -702,21 +702,26 @@ func (t *trees) upstream(rev, base, fn, id string) (int, error) {
 	if from == "" || from == base {
 		return 0, nil
 	}
-	// A dropped commit a remote-tracking branch holds was pushed, and judged then;
-	// upstream has moved on since it started (a squash-merge folds a branch's
-	// drafts, added and deleted alike, into one commit that never held them): the
-	// guard it held and the base lacks is upstream's to have dropped, not this
-	// push's removal. A branch cut from the base of today (from == base) is not
-	// such a commit: an amend of a pushed branch is answered by nothing here.
-	if _, known := t.sent[rev]; !known {
-		out, err := t.git("for-each-ref", "--count=1", "--contains", rev, "--format=%(refname)", "refs/remotes")
+	// The REMOVAL of the guard was pushed and judged then, when upstream has moved
+	// on since the commit started (a squash-merge folds a branch's drafts, added
+	// and deleted alike, into one commit that never held them): `from` is an
+	// ancestor of the base of today, and a remote-tracking tip that holds the
+	// dropped commit already holds FEWER copies of the guard than it did. A tip that
+	// still holds the guard says nothing about its removal: the push that rewrites
+	// the branch is that removal. Everything else is answered by nothing here: a
+	// branch cut from the base of today, an amend, a draft never pushed.
+	ahead, err := t.git("rev-list", "--count", "--end-of-options", base+".."+from)
+	if err != nil {
+		return 0, err
+	}
+	if strings.TrimSpace(string(ahead)) == "0" {
+		gone, err := t.pushedGone(rev, fn, id)
 		if err != nil {
 			return 0, err
 		}
-		t.sent[rev] = strings.TrimSpace(string(out)) != ""
-	}
-	if t.sent[rev] {
-		return 1 << 30, nil
+		if gone {
+			return 1 << 30, nil
+		}
 	}
 	file, _, _ := strings.Cut(fn, "\x00")
 	k := from + "\x00" + file
@@ -740,6 +745,41 @@ func (t *trees) upstream(rev, base, fn, id string) (int, error) {
 		most = max(most, len(st[fn][id]))
 	}
 	return most, nil
+}
+
+// pushedGone is whether a remote-tracking tip that holds the dropped commit rev
+// holds FEWER copies of the content id in fn than rev does: a commit pushed after
+// it already deleted the guard, so its removal was judged by that push. A tip
+// that holds as many says nothing about the removal. A remote-tracking ref is a
+// local ref (git-update-ref(1)), so this is evidence of an honest clone, not
+// proof against one that forges a ref AND a commit that deletes the guard.
+func (t *trees) pushedGone(rev, fn, id string) (bool, error) {
+	tips, known := t.sent[rev]
+	if !known {
+		out, err := t.git("for-each-ref", "--contains", rev, "--format=%(objectname)", "refs/remotes")
+		if err != nil {
+			return false, err
+		}
+		tips = strings.Fields(string(out))
+		t.sent[rev] = tips
+	}
+	if len(tips) == 0 {
+		return false, nil
+	}
+	own, err := t.at(rev)
+	if err != nil {
+		return false, err
+	}
+	for _, tip := range tips {
+		st, err := t.at(tip)
+		if err != nil {
+			return false, err
+		}
+		if len(st[fn][id]) < len(own[fn][id]) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // git is gitOut, counted against maxWork.
@@ -1045,7 +1085,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, sent: map[string]bool{}}
+	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, sent: map[string][]string{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
