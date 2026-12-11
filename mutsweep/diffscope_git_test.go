@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,6 +36,26 @@ func TestHeadHoldsOnlyTheFileItHolds(t *testing.T) {
 	}
 	if err := headHolds(s, "missing.go"); err == nil {
 		t.Error("a file the tree does not hold was read as HEAD's")
+	}
+	// A file HEAD does not hold says so, whatever its bytes hash to.
+	if err := os.WriteFile(filepath.Join(work, "new.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := headHolds(s, "new.go"); err == nil || !strings.Contains(err.Error(), "not held by HEAD") {
+		t.Errorf("an untracked file: %v, want 'not held by HEAD'", err)
+	}
+	// A symlink HEAD holds as such is still not a regular file.
+	if err := os.Symlink("g.go", filepath.Join(work, "ln.go")); err != nil {
+		t.Skip("no symlinks here")
+	}
+	gitIn(t, work, "add", "ln.go")
+	gitIn(t, work, "commit", "-q", "-m", "link")
+	s, err = resolveDiff(work, "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := headHolds(s, "ln.go"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a committed symlink: %v, want 'not a regular file'", err)
 	}
 }
 
