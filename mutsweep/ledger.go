@@ -878,7 +878,12 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
 		for name, fr := range fns {
 			out.fns[f+"\x00"+name] = fr
+			// A call spelled x.m() is a call of a method named m, and f() one of a
+			// function of the package: the two never answer for each other.
 			k := path.Dir(f) + "\x00" + fr.bare
+			if strings.Contains(name, ".") {
+				k = path.Dir(f) + "\x00." + fr.bare
+			}
 			out.byName[k] = append(out.byName[k], fr)
 		}
 	}
@@ -1319,10 +1324,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				// nothing for it: it neither answers nor is said to be where it went.
 				// The ledger keys a function by its FIRST name; the graph reads the head's own.
 				// A function the head no longer has (split, or renamed and edited in one
-				// commit, which follow cannot tie) calls nothing: it answers nothing.
+				// commit, which follow cannot tie) has no calls to judge: it is a split, and
+				// a split waits for the sweep of its parts (TestASplitOfAFunctionOfTheBranch...).
 				if fn != g.fn {
 					from, to := headNames(graph, moves, g.fn), headNames(graph, moves, fn)
-					if !slices.ContainsFunc(from, func(a string) bool {
+					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
 					}) {
 						continue

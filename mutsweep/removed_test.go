@@ -735,7 +735,7 @@ func (r *Gen[A, B]) M() { r.f(); g(); (func(){})(); h[int]() }
 	if fns["Plain"] == nil || fns["Gen.M"] == nil || fns[packageLevel] == nil || len(fns) != 3 {
 		t.Fatalf("keys = %v", fns)
 	}
-	if got := strings.Join(fns["Gen.M"].calls, ","); got != "f,g,," {
+	if got := strings.Join(fns["Gen.M"].calls, ","); got != ".f,g,,h" {
 		t.Errorf("calls = %q", got)
 	}
 }

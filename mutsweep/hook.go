@@ -501,7 +501,9 @@ var relPath = filepath.Rel
 // shell leaves alone, in single quotes otherwise. The command a refusal prints is
 // built from paths of the pushed tree, which are the pusher's to name.
 func shq(s string) string {
-	safe := s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+	// A word that starts with - is an option of cd, and one that starts with = is
+	// zsh's command-path expansion: both are quoted.
+	safe := s != "" && s[0] != '-' && s[0] != '=' && !strings.ContainsFunc(s, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r))
 	})
 	if safe {

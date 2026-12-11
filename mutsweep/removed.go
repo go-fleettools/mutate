@@ -205,7 +205,7 @@ func calleeName(fun ast.Expr) string {
 	case *ast.Ident:
 		return f.Name
 	case *ast.SelectorExpr:
-		return f.Sel.Name
+		return "." + f.Sel.Name // a method, or a name of another package: never a function of this one
 	case *ast.IndexExpr:
 		return calleeName(f.X)
 	case *ast.IndexListExpr:

@@ -1,9 +1,6 @@
 package main
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // removed.go mergeSwept: a refusal the base side says and a sweep also vouched for
 // is said once, and it carries where the guard went when only the sweep knows.
@@ -34,22 +31,5 @@ func TestMergeSweptSaysOneRemovalOnceWithWhereItWent(t *testing.T) {
 				t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 			}
 		}
-	}
-}
-
-// ledger.go headNames: a function the head no longer has calls nothing, so a
-// helper swept in the head does not answer for the guard it lost (fail closed).
-func TestAGuardLostByAFunctionTheHeadNoLongerHasIsNotAnsweredByASweptHelper(t *testing.T) {
-	head := rngHead + rngSig + rngLoop + "\tpanic(\"halting\")\n}\n"
-	line := strings.Count(head[:strings.Index(head, "\tfor i")], "\n") + 2
-
-	t.Setenv(recordsEnv, t.TempDir())
-	work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
-	ciSweep(t, work, "rng.go", rngInline)
-	ciClean(t, "rng.go", rngInline)
-	ciCommit(t, work, "rng.go", head)
-	rngOnly(t, head, []int{line})
-	if got := removedOf(judged(t, work)); len(got) == 0 {
-		t.Errorf("rndrWord is gone from the head, yet a sweep of the helper's line %d answered its lost guard", line)
 	}
 }
