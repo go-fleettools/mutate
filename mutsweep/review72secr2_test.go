@@ -51,7 +51,7 @@ func TestSec72R2ACleanFilterDoesNotMakeOtherBytesHeads(t *testing.T) {
 		t.Fatal(err)
 	}
 	edited := strings.Replace(guardedTwo, "n > 100", "n > 99", 1)
-	edited = strings.Replace(edited, "n < 0", "n < -9", 1) // weakens the guard on line 7
+	edited = strings.Replace(edited, "n < 0", "n < -9", 1)         // weakens the guard on line 7
 	edited = strings.Replace(edited, "a hundred.", "a hundred", 1) // same size: git trusts the size before the bytes
 	writeAll(t, work, map[string]string{"g.go": edited})
 	code, out, errOut := runOut("-dir", work, "-diff", "HEAD~1", "-tally")
