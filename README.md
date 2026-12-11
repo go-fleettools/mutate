@@ -325,7 +325,9 @@ their guards deleted because every restore failed too. Now:
 - a restore that failed (mutate exits **4**, or the file does not hold its
   original bytes afterwards) stops the sweep at once, exits **4**, and prints
   `LEFT MUTATED: <file>` for every file that no longer holds the bytes it had at
-  the start;
+  the start; a file **edited by someone else** during the sweep is not restored
+  over: it is kept as it is, its original bytes go to `<file>.mutsweep-orig`, and
+  the exit is **4** (`NOT RESTORED`);
 - before each mutant, `-min-free-mb` (default 1024, 0 turns it off) refuses a file
   system, the run directory's or the temporary directory's, with less free than
   that. A platform that cannot say (Windows) is "unknown", not "full".
@@ -884,6 +886,21 @@ target, so at each instant the file holds either all of its old contents or
 all of the new ones. The pattern was already here, in `mutsweep/record.go`:
 the ledger was written atomically and the source code was not.
 
+⛔ **A restore narrows the window in which someone else's edit can be erased; it
+does not close it.** Before writing the original back, `mutate` (and the sweep's
+last-resort restore) compares the file with the mutant it wrote. If the file holds
+anything else (an editor, another session, a formatter changed it while the
+command ran, or it vanished), the file is **left as the other writer made it**,
+the original bytes are saved beside it as `<file>.mutsweep-orig` (never over an
+existing, different copy: then `<file>.mutsweep-orig.1`, `.2`, … and the message
+names the path; the copy has the file's own mode, never wider, `0600` when the
+file is gone), and the run exits **4** naming the file. That file **may still
+hold the mutation** (an edit made on top of the mutant keeps it): check it.
+Delete the copy once you have merged the two. A file already back to its original
+is a quiet no-op. A file that is not a regular file (a FIFO, a link put there during
+the run) is never read, and the sweep keeps its original beside it too. The compare and the rename are still two steps, so an edit landing between
+them is erased; POSIX has no way to make that one step.
+
 ⚠ The file that was emptied happened to be committed, so nothing was lost. An
 hour of uncommitted work would have been.
 
@@ -891,10 +908,17 @@ hour of uncommitted work would have been.
 installs a *new inode*, which carries the temporary file's `0o600`, so an
 executable or a group-readable source would have come back private after every
 mutation. The mode is read off the target and handed back — read **once**, in
-the writer, rather than by each caller: the callers that used to stat the file
-themselves each gained an error path that cannot be reached, since a stat
-failing after the same file has just been read is a race no test can arrange.
-`mutsweep` reported two of them as surviving, and it was right to.
+the writer, which reads the mode of the file it is about to replace. The one
+other place a mode is recorded is where the original is *read*: the copy kept
+beside a file someone else changed is never wider than that mode, and by then
+the file at the name is not the one that was read.
+
+⛔ **A symlinked source stays a symlink.** `mutate` mutates the file the link
+points to, through the link's resolved name, and the writer renames over *that*
+file, so the link itself is never replaced by a regular file. The sweep's
+last-resort restore reads a symlinked source through its link too, so an
+untouched one is not taken for a foreign edit. A link at the name of a file the
+run did not start with is still refused, never read.
 
 A replacement matching **twice** is refused too: replacing both is a larger
 mutation than the one being described, and the report would name the small

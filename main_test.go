@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -382,5 +383,178 @@ func TestUsage(t *testing.T) {
 	}
 	if code, _, _ := runMutate(t, "-file", "x", "-from", "y"); code != 2 {
 		t.Error("no command is not a usage error")
+	}
+}
+
+// ⛔⛔ AN EDIT MADE BY SOMEONE ELSE WHILE THE COMMAND RUNS must survive the
+// restore. The saved original written back over it erased the edit in silence.
+func TestARestoreDoesNotEraseAnEditMadeWhileMutated(t *testing.T) {
+	path := write(t, t.TempDir(), "g.go", "keep me\n")
+	var errb bytes.Buffer
+	m, err := newMutation(path, "keep", "drop", "", &errb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("their edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Fatalf("restore = %v, want errChangedUnderneath", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "their edit\n" {
+		t.Errorf("the file holds %q: the other edit was erased", b)
+	}
+	side := path + atomicwrite.OrigSuffix
+	if b, _ := os.ReadFile(side); string(b) != "keep me\n" {
+		t.Errorf("the original beside it holds %q", b)
+	}
+	if !strings.Contains(errb.String(), path) || !strings.Contains(errb.String(), side) {
+		t.Errorf("it said %q, which does not name the file and the saved copy", errb.String())
+	}
+	// A second restore does nothing more, and repeats the refusal (a signal
+	// after a refused restore must still exit with the restore code).
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Errorf("second restore = %v, want the first refusal again", err)
+	}
+}
+
+// The file is gone: nothing to compare, so nothing is written over the absence,
+// and the original is kept.
+func TestARestoreOfAFileThatVanishedKeepsTheOriginalBeside(t *testing.T) {
+	path := write(t, t.TempDir(), "g.go", "keep me\n")
+	var errb bytes.Buffer
+	m, _ := newMutation(path, "keep", "drop", "", &errb)
+	if err := m.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Fatalf("restore = %v", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the file was recreated")
+	}
+	if b, _ := os.ReadFile(path + atomicwrite.OrigSuffix); string(b) != "keep me\n" {
+		t.Errorf("the original beside it holds %q", b)
+	}
+	if !strings.Contains(errb.String(), "cannot be read") {
+		t.Errorf("it said %q, not why", errb.String())
+	}
+}
+
+// Someone already put the original back: nothing to restore, nothing to keep.
+func TestARestoreOfAFileAlreadyBackToTheOriginalIsQuiet(t *testing.T) {
+	path := write(t, t.TempDir(), "g.go", "keep me\n")
+	var errb bytes.Buffer
+	m, _ := newMutation(path, "keep", "drop", "", &errb)
+	if err := m.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.restore(); err != nil || errb.Len() != 0 {
+		t.Errorf("restore = %v, said %q", err, errb.String())
+	}
+	if _, err := os.Stat(path + atomicwrite.OrigSuffix); err == nil {
+		t.Error("a copy was kept for a file that was fine")
+	}
+}
+
+// An existing copy is never overwritten: the original goes to a unique name that
+// the message names, and the edit is still left alone.
+func TestARestoreNeverOverwritesAnEarlierSavedCopy(t *testing.T) {
+	path := write(t, t.TempDir(), "g.go", "keep me\n")
+	side := write(t, filepath.Dir(path), "g.go"+atomicwrite.OrigSuffix, "an older original\n")
+	var errb bytes.Buffer
+	m, _ := newMutation(path, "keep", "drop", "", &errb)
+	if err := m.apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("their edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.restore(); !errors.Is(err, errChangedUnderneath) {
+		t.Fatalf("restore = %v, want a refusal", err)
+	}
+	if b, _ := os.ReadFile(side); string(b) != "an older original\n" {
+		t.Errorf("the earlier copy holds %q", b)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "their edit\n" {
+		t.Errorf("the file holds %q", b)
+	}
+	if b, _ := os.ReadFile(side + ".1"); string(b) != "keep me\n" {
+		t.Errorf("the original was not saved under a unique name: %q", b)
+	}
+	if !strings.Contains(errb.String(), side+".1") {
+		t.Errorf("the message does not name the unique copy: %q", errb.String())
+	}
+}
+
+// The whole binary, normal end: the command edits the file itself while it runs,
+// and the exit status says the restore was refused.
+func TestARunWhoseFileIsEditedByTheCommandIsNotRestoredAndExitsFour(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	path := write(t, t.TempDir(), "g.go", "keep me\n")
+	code, _, errb := runMutate(t, "-file", path, "-from", "keep", "-to", "drop", "--",
+		"sh", "-c", "printf 'their edit\\n' > "+path)
+	if code != exitRestore {
+		t.Fatalf("exit %d, want %d; stderr %q", code, exitRestore, errb)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "their edit\n" {
+		t.Errorf("the file holds %q", b)
+	}
+	if b, _ := os.ReadFile(path + atomicwrite.OrigSuffix); string(b) != "keep me\n" {
+		t.Errorf("the original beside it holds %q", b)
+	}
+	if !strings.Contains(errb, path) {
+		t.Errorf("stderr does not name the file: %q", errb)
+	}
+}
+
+// The stopped path: a signal restores and exits 130, or exitRestore when the
+// restore was refused or failed (130 must not hide it).
+func TestStoppedByASignalTheExitStatusSaysWhetherTheFileIsBack(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		edit bool
+		want int
+	}{{"restored", false, 130}, {"edited meanwhile", true, exitRestore}} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := write(t, t.TempDir(), "g.go", "keep me\n")
+			m, _ := newMutation(path, "keep", "drop", "", &bytes.Buffer{})
+			if err := m.apply(); err != nil {
+				t.Fatal(err)
+			}
+			if tt.edit {
+				if err := os.WriteFile(path, []byte("their edit\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := -1
+			old := osExit
+			t.Cleanup(func() { osExit = old })
+			osExit = func(c int) { got = c }
+			sig := make(chan os.Signal, 1)
+			sig <- syscall.SIGTERM
+			stopOn(sig, m)
+			if got != tt.want {
+				t.Errorf("exit %d, want %d", got, tt.want)
+			}
+			want := "keep me\n"
+			if tt.edit {
+				want = "their edit\n"
+			}
+			if b, _ := os.ReadFile(path); string(b) != want {
+				t.Errorf("the file holds %q, want %q", b, want)
+			}
+		})
 	}
 }
