@@ -601,8 +601,10 @@ func guardsOfIf(dir, p string, fset *token.FileSet, src []byte, ifs *ast.IfStmt,
 		}
 		return gs
 	}
-	start := fset.Position(ifs.Pos())
-	end := fset.Position(ifs.End())
+	// PositionFor(.., false): a refusal is addressed by its PHYSICAL line, the
+	// numbering git diff uses, not the one a //line directive rewrites.
+	start := fset.PositionFor(ifs.Pos(), false)
+	end := fset.PositionFor(ifs.End(), false)
 	text := string(src[start.Offset:end.Offset])
 	// Take the newline with it, so deleting the guard does not leave a blank
 	// line where it stood and gofmt has nothing to say about the mutant.
@@ -710,7 +712,7 @@ func boundaries(dir, file string, fset *token.FileSet, src string, cond ast.Expr
 		if !ok {
 			return true
 		}
-		pos := fset.Position(b.OpPos)
+		pos := fset.PositionFor(b.OpPos, false)
 		end := pos.Offset + len(b.Op.String())
 		from, to := unique(src, pos.Offset, end)
 		var c strings.Builder
@@ -718,8 +720,8 @@ func boundaries(dir, file string, fset *token.FileSet, src string, cond ast.Expr
 		out = append(out, guard{
 			dir:  dir,
 			file: file,
-			line: pos.Line,
-			end:  fset.Position(b.End()).Line,
+			line: fset.PositionFor(b.Pos(), false).Line,
+			end:  fset.PositionFor(b.End(), false).Line,
 			cond: fmt.Sprintf("%s  [%s to %s]", strings.Join(strings.Fields(c.String()), " "), b.Op, flip),
 			from: from,
 			to:   to + flip,
@@ -747,7 +749,7 @@ func returnSites(dir, file string, fset *token.FileSet, src string, ret *ast.Ret
 			out = append(out, gs...)
 			continue
 		}
-		s, en := fset.Position(e.Pos()), fset.Position(e.End())
+		s, en := fset.PositionFor(e.Pos(), false), fset.PositionFor(e.End(), false)
 		from, to := unique(src, s.Offset, en.Offset)
 		var c strings.Builder
 		printer.Fprint(&c, fset, e)

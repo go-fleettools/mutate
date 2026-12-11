@@ -434,7 +434,9 @@ func judgeFile(v *verdictOf, base, f string) {
 	}
 	changed, err := changedLines(v.root, base, f)
 	if err != nil {
-		v.unjudged = append(v.unjudged, f+": "+err.Error())
+		// ⛔ Fail closed: a diff the gate cannot read (a line over the bound, say)
+		// is not "no change", and one long line must not switch the judgement off.
+		v.failed = append(v.failed, "in "+v.root+": the diff of "+f+": "+err.Error())
 		return
 	}
 	var mine []guard

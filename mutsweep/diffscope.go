@@ -83,7 +83,26 @@ func resolveDiff(dir, ref string) (*diffScope, error) {
 		return nil, fmt.Errorf("-diff: no HEAD commit to compare %q with: %v", ref, err)
 	}
 	s.base, s.head = strings.TrimSpace(string(base)), strings.TrimSpace(string(head))
+	// ⛔ `^rev` passes --verify and comes back as "^<id>", a negated revision.
+	for _, id := range []string{s.base, s.head} {
+		if !isCommitID(id) {
+			return nil, fmt.Errorf("-diff %q does not resolve to a commit id: %q", ref, id)
+		}
+	}
 	return s, nil
+}
+
+// isCommitID says whether s is a full hex object id (40 or 64 digits).
+func isCommitID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // hunk is the HEAD side of one hunk of a zero-context diff. A pure deletion has
