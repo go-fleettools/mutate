@@ -56,9 +56,18 @@ func TestPushedFilesRefusesWhatItCannotRead(t *testing.T) {
 		"rename 1 nam": ":100644 100644 1111111 2222222 R100\x00old.go\x00",
 		"copy 1 name":  ":100644 100644 1111111 2222222 C100\x00old.go",
 	} {
-		if got, err := pushedFiles([]byte(list)); err == nil {
-			t.Errorf("%s: read as %v, want an error", name, got)
-		}
+		func() {
+			// A parser that no longer refuses may crash on the listing instead;
+			// that is a failed assertion here, not a lost test binary.
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panicked (%v) instead of refusing", name, r)
+				}
+			}()
+			if got, err := pushedFiles([]byte(list)); err == nil {
+				t.Errorf("%s: read as %v, want an error", name, got)
+			}
+		}()
 	}
 }
 
