@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+// A nil scope says "whole files"; a real one names both ends and both counts.
+func TestDiffScopeLine(t *testing.T) {
+	if got, want := (*diffScope)(nil).line("x"), "scope: whole files"; got != want {
+		t.Errorf("nil scope = %q, want %q", got, want)
+	}
+	s := &diffScope{base: strings.Repeat("a", 40), head: strings.Repeat("b", 40), kept: 3, total: 7}
+	want := "scope: diff aaaaaaaaaaaa..bbbbbbbbbbbb, 3 of 7 refusals in the swept files"
+	if got := s.line("refusals"); got != want {
+		t.Errorf("scope = %q, want %q", got, want)
+	}
+}
+
 // isCommitID takes a full hex id of 40 (sha1) or 64 (sha256) digits and nothing
 // else: a short id, an odd length, a negated or upper-case one are not bases.
 func TestIsCommitID(t *testing.T) {
