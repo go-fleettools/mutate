@@ -51,13 +51,15 @@ func TestSec71AForgedRemoteTrackingRefDoesNotExcuseAGuardNeverPushed(t *testing.
 	work := ciRepo(t)
 	ciCommit(t, work, "n.go", ciGuarded)
 	ciSweep(t, work, "n.go", ciGuarded)
-	held := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	ciPut(t, work, "n.go", ciNone)
 	gitIn(t, work, "add", "-A")
 	gitIn(t, work, "commit", "-q", "--amend", "-m", "guard")
+	// The draft's OWN deletion, which no push judged, named by the branch's own
+	// remote-tracking ref with no fetch or push behind it.
+	gone := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	r71MoveUpstream(t, work)
 	gitIn(t, work, "rebase", "-q", "origin/main")
 	ciWant(t, judged(t, work), "n.go:One") // the control: refused as it stands
-	gitIn(t, work, "update-ref", "refs/remotes/nowhere/x", held)
+	gitIn(t, work, "update-ref", "refs/remotes/origin/"+branchOf(rootOf(t, work)), gone)
 	ciWant(t, judged(t, work), "n.go:One")
 }

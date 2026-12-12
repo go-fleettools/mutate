@@ -594,7 +594,17 @@ type trees struct {
 	parents map[string][]string // of each commit the head, the base and tip do not reach
 	from    map[string]string   // commit -> its merge base with the base
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
-	sent    map[string][]string // dropped commit -> the remote-tracking tips that hold it
+	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
+	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
+	tipsOK  bool                // tips was read
+}
+
+// remoteTip is a remote-tracking tip of the branch under push: the commits it holds
+// that the remote's default branch does not, and its tree over the push's files.
+type remoteTip struct {
+	holds  map[string]bool
+	st     state
+	unlike map[string]bool // the files that differ between the tip and the default branch
 }
 
 // gitFed is gitOut for a git that reads what it is asked on its standard input:
@@ -767,67 +777,192 @@ func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 // removal. Everything else is answered by nothing here: a branch cut from the base
 // of today, an amend, a draft never pushed.
 func (t *trees) pushed(rev string, moves [][2]string, base, fn, id string) (int, error) {
-	// upstream asked for the start first and answered its error: it is cached here.
-	from, _ := t.start(rev, base)
-	if from == "" || from == base {
-		return 0, nil
-	}
-	ahead, err := t.git("rev-list", "--count", "--end-of-options", base+".."+from)
+	from, err := t.start(rev, base)
 	if err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(string(ahead)) != "0" {
+	if from == "" || from == base {
+		return 0, nil
+	}
+	moved, known := t.ahead[from]
+	if !known {
+		ahead, err := t.git("rev-list", "--count", "--end-of-options", base+".."+from)
+		if err != nil {
+			return 0, err
+		}
+		moved = strings.TrimSpace(string(ahead)) == "0"
+		t.ahead[from] = moved
+	}
+	if !moved {
 		return 0, nil
 	}
 	return t.pushedGone(rev, moves, fn, id)
 }
 
-// pushedGone is how many copies of the content id in fn a remote-tracking tip that
-// holds the dropped commit rev holds FEWER of than rev does (the most over the
-// tips): a commit pushed after it already deleted those copies, so their removal
-// was judged by that push. A tip that holds as many says nothing about the
-// removal, and exactly that many copies are excused, no others.
+// remoteTips are the remote-tracking tips of THIS branch (the ref under a remote
+// that has the branch's own name), each read once. A tip counts only when
+//   - its reflog says git put it there by a fetch or a push, not by a hand's
+//     update-ref (that said nothing, and a forged ref lifted the refusal);
+//   - every .go file that the commits it holds beyond the remote's default branch
+//     changed is one this push names: a tip that moved the guard into a file the
+//     push does not read has removed nothing this push can see;
+//   - the file of the function judged holds at the tip what the remote's default
+//     branch holds (unlike), which is what a squash-merge of the tip leaves there: a
+//     removal that the default branch never took in was not merged, and a rebase
+//     that folds it away together with its trailer removes it. A file the default
+//     branch changed since is refused too: nothing here tells that from a removal
+//     not merged, and the author's trailer lifts it.
 //
-// Trust: a remote-tracking ref is a local ref (git-update-ref(1)), so this is
-// evidence of an honest clone, not proof against one that forges a ref AND a commit
-// that deletes the guard. A tip that came from a web edit, or from a push by a
-// clone without the hook, counts as a JUDGED removal too: nothing here can tell it
-// from one the hook judged.
+// A tip that fails any of them gives no excuse. Another branch's tip never counts.
+func (t *trees) remoteTips() ([]*remoteTip, error) {
+	if t.tipsOK {
+		return t.tips, nil
+	}
+	out, err := t.git("rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	branch := strings.TrimSpace(string(out))
+	refs := []byte(nil)
+	if branch != "HEAD" {
+		if refs, err = t.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes"); err != nil {
+			return nil, err
+		}
+	}
+	var tips []*remoteTip
+	for line := range strings.SplitSeq(string(refs), "\n") {
+		sha, ref, ok := strings.Cut(line, " ")
+		rest, under := strings.CutPrefix(ref, "refs/remotes/")
+		_, name, remote := strings.Cut(rest, "/")
+		if !ok || !under || !remote || name != branch {
+			continue
+		}
+		tip, err := t.remoteTip(sha, ref)
+		if err != nil {
+			return nil, err
+		}
+		if tip != nil {
+			tips = append(tips, tip)
+		}
+	}
+	t.tips, t.tipsOK = tips, true
+	return tips, nil
+}
+
+// remoteTip reads the tip sha, named ref, or nil when it gives no excuse.
+func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
+	why, err := t.git("log", "-g", "-n", "1", "--format=%gs", ref, "--")
+	if err != nil {
+		return nil, err
+	}
+	if s := string(why); !strings.HasPrefix(s, "fetch") && !strings.HasPrefix(s, "update by push") {
+		return nil, nil
+	}
+	set, err := t.git("rev-list", sha, "--not", t.tip)
+	if err != nil {
+		return nil, err
+	}
+	names, err := t.git("log", "-z", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--full-history", "-m", sha, "--not", t.tip, "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	differ, err := t.git("diff", "--name-only", "--no-renames", "-z", sha, t.tip, "--", "*.go")
+	if err != nil {
+		return nil, err
+	}
+	unlike := map[string]bool{}
+	for _, f := range judgedFilesZ(string(differ)) {
+		unlike[f] = true
+	}
+	for _, f := range judgedFilesZ(string(names)) {
+		if _, named := slices.BinarySearch(t.files, f); !named {
+			return nil, nil
+		}
+	}
+	st, err := t.at(sha)
+	if err != nil {
+		return nil, err
+	}
+	holds := map[string]bool{}
+	for _, c := range strings.Fields(string(set)) {
+		holds[c] = true
+	}
+	return &remoteTip{holds: holds, st: st, unlike: unlike}, nil
+}
+
+// pushedGone is how many copies of the content id in fn a remote-tracking tip of
+// this branch that holds the dropped commit rev holds FEWER of than rev does (the
+// least over those tips): a commit pushed after it already deleted those copies, so
+// their removal was judged by that push. The copies are counted in fn, and across
+// every function of the tree (a guard a tip only moved is still held). A tip that
+// holds as many says nothing about the removal, and exactly that many copies are
+// excused, no others.
+//
+// Trust: this is evidence of an honest clone, not proof against one that forges
+// it. A ref counts only when its reflog says git wrote it (fetch, push): a plain
+// `git update-ref` leaves no such subject and is refused, but `update-ref -m
+// fetch`, a hand-written reflog or a forged commit that deletes the guard still
+// lift the refusal. A tip that came from a web edit, or from a push by a clone
+// without the hook, counts as a JUDGED removal too: nothing here can tell it from
+// one the hook judged.
 func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, error) {
 	// Both sides are read from the trees and given the names the caller's fn has: the
 	// push's own renames (the caller's states are rekeyed by them), then, for a tip,
 	// the renames the tip made since the dropped commit, found as the push finds its
 	// own. A count under another name is no count, and a guard a tip only moved is
 	// not one it removed.
-	own, err := t.at(rev)
+	tips, err := t.remoteTips()
 	if err != nil {
 		return 0, err
 	}
-	for _, m := range moves {
-		own.rekey(m[0], m[1])
-	}
-	tips, known := t.sent[rev]
-	if !known {
-		out, err := t.git("for-each-ref", "--contains", rev, "--format=%(objectname)", "refs/remotes")
-		if err != nil {
-			return 0, err
-		}
-		tips = strings.Fields(string(out))
-		t.sent[rev] = tips
-	}
-	most := 0
+	var own state
+	least, found := 0, false
 	for _, tip := range tips {
-		st, err := t.at(tip)
-		if err != nil {
-			return 0, err
+		// The file of fn holds at the tip what the default branch holds: the tip's
+		// removal reached it (a squash-merge), and was not folded away unmerged.
+		file, _, _ := strings.Cut(fn, "\x00")
+		if !tip.holds[rev] || tip.unlike[file] {
+			continue
 		}
+		if own == nil {
+			if own, err = t.at(rev); err != nil {
+				return 0, err
+			}
+		}
+		mine, st := own.clone(), tip.st.clone()
+		every := mine.total(id) - st.total(id)
 		for _, m := range moves {
+			mine.rekey(m[0], m[1])
 			st.rekey(m[0], m[1])
 		}
-		follow([]state{{}, own, st})
-		most = max(most, len(own[fn][id])-len(st[fn][id]))
+		follow([]state{{}, mine, st})
+		gone := max(0, min(len(mine[fn][id])-len(st[fn][id]), every))
+		if !found || gone < least {
+			least, found = gone, true
+		}
 	}
-	return most, nil
+	return least, nil
+}
+
+// total is how many copies of the content id the whole tree holds.
+func (s state) total(id string) int {
+	n := 0
+	for _, ids := range s {
+		n += len(ids[id])
+	}
+	return n
+}
+
+// clone is a copy that rekey and follow may change.
+func (s state) clone() state {
+	out := make(state, len(s))
+	for fn, ids := range s {
+		out[fn] = make(map[string][]place, len(ids))
+		for id, at := range ids {
+			out[fn][id] = slices.Clone(at)
+		}
+	}
+	return out
 }
 
 // git is gitOut, counted against maxWork.
@@ -1288,7 +1423,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, sent: map[string][]string{}}
+	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}

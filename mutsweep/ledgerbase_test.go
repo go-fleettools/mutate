@@ -83,7 +83,7 @@ func TestAPushedDroppedCommitGitCannotSayIsUnread(t *testing.T) {
 	}
 	root := rootOf(t, work)
 	ciWant(t, rfJudge(root, base))
-	cuRefuse(t, func(a []string) bool { return a[0] == "for-each-ref" && slices.Contains(a, "--contains") })
+	cuRefuse(t, func(a []string) bool { return a[0] == "for-each-ref" && slices.Contains(a, "refs/remotes") })
 	dbWantUnread(t, rfJudge(root, base), "git said no")
 }
 
@@ -138,12 +138,12 @@ func TestAPushedDroppedCommitWhoseRemoteTipTreeGitCannotReadIsUnread(t *testing.
 		t.Fatal(err)
 	}
 	root := rootOf(t, work)
-	// A tip nobody else reads: a commit on top of the pushed branch that a
-	// remote-tracking ref of its own holds, sorted before origin/feature so that it
-	// is read first. Only ITS tree is refused: any other read failing would make the
-	// push UNREAD whether or not this one is checked.
+	// A tip nobody else reads: a commit on top of the pushed branch, which the
+	// branch's own remote-tracking ref is moved to as a fetch would. Only ITS tree is
+	// refused: any other read failing would make the push UNREAD whether or not this
+	// one is checked.
 	tip := strings.TrimSpace(gitIn(t, work, "commit-tree", "-p", "origin/feature", "-m", "tip", "origin/feature^{tree}"))
-	gitIn(t, work, "update-ref", "refs/remotes/origin/a-side", tip)
+	gitIn(t, work, "update-ref", "-m", "fetch origin: fast-forward", "refs/remotes/origin/feature", tip)
 	ciWant(t, rfJudge(root, base))
 	cuRefuse(t, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, tip) })
 	dbWantUnread(t, rfJudge(root, base), "git said no")
