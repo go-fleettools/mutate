@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,34 @@ func TestPushedFilesRefusesWhatItCannotRead(t *testing.T) {
 		if got, err := pushedFiles([]byte(list)); err == nil {
 			t.Errorf("%s: read as %v, want an error", name, got)
 		}
+	}
+}
+
+// A listing the gate cannot parse is a refusal, never "no pushed files".
+func TestAListingTheGateCannotParseRefuses(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if len(args) > 1 && args[0] == "diff" && args[1] == "--raw" {
+			return []byte("g.go\x00"), nil, true
+		}
+		return nil, nil, false
+	})
+	code, msg, why := hookOn(t, work, "gitpush")
+	if code != 2 || !strings.Contains(why, "not a raw entry") {
+		t.Errorf("exit %d, %q, %q: an unreadable listing was not refused", code, msg, why)
+	}
+}
+
+// changedLines no longer serves the gate, but it still answers an error rather
+// than an empty set when git fails.
+func TestChangedLinesReportsAGitFailure(t *testing.T) {
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		return nil, errors.New("git gone"), true
+	})
+	got, err := changedLines(t.TempDir(), "HEAD", "g.go")
+	if err == nil || got != nil {
+		t.Errorf("got %v, %v: a git failure was read as no change", got, err)
 	}
 }
 
