@@ -239,7 +239,8 @@ func TestRefspecsOfTheWordsAfterTheRemote(t *testing.T) {
 		{[]string{"-u", "origin"}, ""},
 		{[]string{"origin", "a"}, "a"},
 		{[]string{"-u", "origin", "a", "b"}, "a b"},
-		{[]string{"-o", "ci.skip", "origin", `"x"`}, "x"},
+		{[]string{"-o", "ci.skip", "origin", "x"}, "x"},
+		{[]string{"-o", "ci.skip", "origin", `"x"`}, unparsableRefs}, // a quoted word is not read: fail closed
 		{[]string{"--force", "origin", "main:feat", "--tags"}, "main:feat"},
 	} {
 		if got := refspecsOf(tc.args); got != tc.want {

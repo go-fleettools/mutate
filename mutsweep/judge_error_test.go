@@ -19,6 +19,11 @@ func TestJudgeOfADirectoryOutsideAnyRepositoryIsAnError(t *testing.T) {
 	if len(v.refused) != 0 || len(v.panics) != 0 {
 		t.Errorf("judge returned a verdict beside its error: %+v", v)
 	}
+	// The error is baseOf's own: without the guard the later `git diff` fails too,
+	// and err != nil alone cannot tell the two apart.
+	if strings.Contains(err.Error(), "diff") {
+		t.Errorf("the error is git diff's, not baseOf's: the guard after baseOf did not return: %v", err)
+	}
 }
 
 // judge answers a push whose HEAD tree git cannot read with an error and no

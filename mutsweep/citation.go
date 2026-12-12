@@ -23,10 +23,16 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/mod/module"
 )
 
 // maxCitedFile bounds the size of a cited file that is read to count its lines.
 const maxCitedFile = 32 << 20
+
+// maxCitations bounds the citations of one proof that are checked: a proof that
+// holds more is refused (citationsOK).
+const maxCitations = 16
 
 // cite is one citation of a proof: a path and a line range (to == from for one line).
 type cite struct {
@@ -83,11 +89,19 @@ func lineCount(b []byte) int {
 
 // citationsOK says whether at least one of proof's citations is valid in the tree of
 // one of tips (HEAD when none), under root.
+//
+// A proof of more than maxCitations citations is refused whole: each citation costs
+// git processes per pushed tip, and the running time of the hook is not the author's
+// to choose.
 func citationsOK(root string, tips []string, declFile, proof string) bool {
 	if tips == nil {
 		tips = []string{"HEAD"}
 	}
-	for _, c := range citations(proof) {
+	cs := citations(proof)
+	if len(cs) > maxCitations {
+		return false
+	}
+	for _, c := range cs {
 		if !cleanCitedPath(c.path) {
 			continue
 		}
@@ -186,6 +200,12 @@ var modCacheDir = func() string {
 	return ""
 }
 
+// underDir says whether file lies strictly under dir, once both are cleaned.
+func underDir(dir, file string) bool {
+	rel, err := filepath.Rel(dir, file)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // citedInModule: the file is `<module>/<file>` of a module the pushed go.mod
 // requires, found in the module cache at the pinned version, holding the lines.
 //
@@ -203,6 +223,11 @@ func citedInModule(root string, tips []string, declFile string, c cite) bool {
 		}
 		best, ver := "", ""
 		for mod, v := range requiredModules(gomod) {
+			// A module path or a version the go command would refuse names no cache
+			// directory: "v1/../../x" is a walk out of GOMODCACHE, not a version.
+			if module.Check(mod, v) != nil {
+				continue
+			}
 			if strings.HasPrefix(c.path, mod+"/") && len(mod) > len(best) {
 				best, ver = mod, v
 			}
@@ -210,7 +235,11 @@ func citedInModule(root string, tips []string, declFile string, c cite) bool {
 		if best == "" {
 			continue
 		}
-		file := filepath.Join(cache, filepath.FromSlash(escapeModPath(best)+"@"+escapeModPath(ver)), filepath.FromSlash(strings.TrimPrefix(c.path, best+"/")))
+		modDir := filepath.Join(cache, filepath.FromSlash(escapeModPath(best)+"@"+escapeModPath(ver)))
+		file := filepath.Join(modDir, filepath.FromSlash(strings.TrimPrefix(c.path, best+"/")))
+		if !underDir(cache, file) {
+			continue
+		}
 		st, err := os.Stat(file)
 		if err != nil || !st.Mode().IsRegular() || st.Size() > maxCitedFile {
 			continue

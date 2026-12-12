@@ -103,16 +103,62 @@ type push struct {
 // pushOptionsWithValue are the gitpush options whose value is the NEXT word.
 var pushOptionsWithValue = map[string]bool{"-o": true, "--push-option": true, "--receive-pack": true, "--exec": true, "--repo": true}
 
+// unparsableRefs is what refspecsOf answers when it cannot tell, from the TEXT of a
+// command, which refspecs git will be handed: pushedTips reads it as "nothing is
+// known to be pushed", so no declaration is read and a survivor stays refused. The
+// character cannot come out of a command line (splitSegments cuts at it).
+const unparsableRefs = "\x00"
+
+// bareOptions are the gitpush options that take no value, so the word after one is
+// a refspec. Any other option without an "=" is one whose arity this reading does
+// not know, and the command is unparsable (`--recurse-submodules check` is read by
+// git one way and by a wrapper another).
+var bareOptions = map[string]bool{
+	"-f": true, "--force": true, "-u": true, "--set-upstream": true, "-n": true, "--dry-run": true,
+	"--tags": true, "--follow-tags": true, "--no-verify": true, "-v": true, "--verbose": true,
+	"-q": true, "--quiet": true, "--atomic": true, "-d": true, "--delete": true, "--prune": true,
+	"--all": true, "--mirror": true, "--force-with-lease": true, "--force-if-includes": true,
+	"--thin": true, "--no-thin": true, "--porcelain": true, "--progress": true, "--no-progress": true,
+}
+
+// plainWord says whether a word of the command is only characters a shell hands to
+// the program unchanged and git reads as itself: no quote, comment, redirection,
+// expansion, glob or escape. The text is not run through a shell here, so a word
+// the shell would drop or rewrite must not be believed.
+func plainWord(w string) bool {
+	if w == "" || w[0] == '~' {
+		return false
+	}
+	for _, r := range w {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._/-+:@^~=,", r)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // refspecsOf is the refspec words of a gitpush command's arguments: the words after
-// the first positional one (the remote), options skipped.
+// the first positional one (the remote), options skipped. The command is a TEXT, not
+// what the shell will run, so it is read only when every word of it is plain and
+// every option's arity is known; otherwise it answers unparsableRefs (fail closed).
 func refspecsOf(args []string) string {
 	var pos []string
 	for i := 0; i < len(args); i++ {
-		a := strings.Trim(args[i], `"'`)
+		a := args[i]
+		if !plainWord(a) {
+			return unparsableRefs
+		}
 		switch {
 		case pushOptionsWithValue[a]:
 			i++
-		case strings.HasPrefix(a, "-"): // a flag; no refspec starts with "-"
+			if i >= len(args) || !plainWord(args[i]) {
+				return unparsableRefs
+			}
+		case strings.HasPrefix(a, "--") && strings.Contains(a, "="): // --opt=value
+		case bareOptions[a]:
+		case strings.HasPrefix(a, "-"): // an option whose arity is unknown
+			return unparsableRefs
 		default:
 			pos = append(pos, a)
 		}

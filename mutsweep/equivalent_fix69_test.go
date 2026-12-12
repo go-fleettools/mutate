@@ -202,9 +202,12 @@ func TestPushedTipsAndTheRangeTheTrailersAreReadFrom(t *testing.T) {
 	if got := pushedTips(root, ""); got != nil {
 		t.Errorf("no refspec: tips = %v, want nil (HEAD)", got)
 	}
-	tips := pushedTips(root, "+HEAD~1:refs/heads/f :gone -bad main* nonesuch")
-	if !reflect.DeepEqual(tips, []string{head}) {
-		t.Errorf("tips = %v, want [%s]", tips, head)
+	// HEAD~1 (head) does not hold HEAD: it cannot carry the judged code, so only
+	// the tip that does is kept (TestPushedTipsKeepsOnlyTheTipsThatCarryHEAD).
+	tip := strings.TrimSpace(gitIn(t, root, "rev-parse", "HEAD"))
+	tips := pushedTips(root, "+HEAD~1:refs/heads/f +HEAD:refs/heads/g :gone -bad main* nonesuch")
+	if !reflect.DeepEqual(tips, []string{tip}) {
+		t.Errorf("tips = %v, want [%s]", tips, tip)
 	}
 	if got := pushedTips(root, ":gone"); got == nil || len(got) != 0 {
 		t.Errorf("a push that sends nothing nameable: tips = %#v, want empty and non-nil", got)

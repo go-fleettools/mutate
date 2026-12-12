@@ -175,6 +175,9 @@ func (q *equivalents) stale() []string {
 	return out
 }
 
+// key identifies a declaration: what it names and says, as written.
+func (d *equivalent) key() string { return d.file + ":" + d.fnAt() + ": " + d.rest }
+
 // fnAt is the function field as written: "Func", or "Func@line" for a declaration
 // bound to a line.
 func (d *equivalent) fnAt() string {
@@ -190,12 +193,32 @@ func loadEquivalents(root, base string, tips ...string) (*equivalents, error) {
 	if len(tips) == 0 {
 		tips = []string{"HEAD"}
 	}
-	args := append([]string{"log", "--format=%(trailers:key=" + equivalentKey + ",valueonly,unfold)"}, tips...)
-	out, err := gitOut(root, append(args, "^"+base)...)
-	if err != nil {
-		return nil, err
+	// A declaration must be in the history of EVERY tip: each of them carries the
+	// survivor, and a ref that does not hold the declaration publishes the code
+	// without its proof. The sets are read one tip at a time and intersected.
+	var q *equivalents
+	for _, tip := range tips {
+		out, err := gitOut(root, "log", "--format=%(trailers:key="+equivalentKey+",valueonly,unfold)", tip, "^"+base)
+		if err != nil {
+			return nil, err
+		}
+		p := parseEquivalents(string(out))
+		if q == nil {
+			q = p
+			continue
+		}
+		have := map[string]bool{}
+		for _, d := range p.decls {
+			have[d.key()] = true
+		}
+		kept := q.decls[:0]
+		for _, d := range q.decls {
+			if have[d.key()] {
+				kept = append(kept, d)
+			}
+		}
+		q.decls = kept
 	}
-	q := parseEquivalents(string(out))
 	// Lines of the messages that spell the key outside the trailer block: git does
 	// not read them, the author must hear it.
 	msgs, err := gitOut(root, append(append([]string{"log", "-z", "--format=%B"}, tips...), "^"+base)...)
@@ -227,10 +250,22 @@ func loadEquivalents(root, base string, tips ...string) (*equivalents, error) {
 // pushedTips resolves the refspec words of a push to the commits it sends. No
 // words: nil, which is HEAD. Words that resolve to nothing leave an empty, non-nil
 // answer: nothing is known to be pushed, so no declaration is read.
+//
+// Only the tips that CARRY the judged code are kept: those that hold HEAD, whose
+// files the sweep read. A ref that does not hold HEAD (`decl:refs/heads/tmp` beside
+// the branch with the survivor) cannot answer for it, and a declaration must be in
+// the history of every ref that carries the survivor (loadEquivalents). More than
+// maxPushedTips words are refused whole.
 func pushedTips(root, refs string) []string {
+	if refs == unparsableRefs {
+		return []string{}
+	}
 	words := strings.Fields(refs)
 	if len(words) == 0 {
 		return nil
+	}
+	if len(words) > maxPushedTips {
+		return []string{}
 	}
 	tips := []string{}
 	for _, w := range words {
@@ -239,12 +274,21 @@ func pushedTips(root, refs string) []string {
 			continue
 		}
 		out, err := gitOut(root, "rev-parse", "--verify", "--quiet", src+"^{commit}")
-		if sha := strings.TrimSpace(string(out)); err == nil && sha != "" {
+		sha := strings.TrimSpace(string(out))
+		if err != nil || sha == "" {
+			continue
+		}
+		// Exit 0: HEAD is an ancestor of the tip (or the tip). Anything else: the tip
+		// does not carry the judged code.
+		if _, err := gitOut(root, "merge-base", "--is-ancestor", "HEAD", sha); err == nil {
 			tips = append(tips, sha)
 		}
 	}
 	return tips
 }
+
+// maxPushedTips bounds the refspec words of one push that are resolved.
+const maxPushedTips = 32
 
 // enclosingFunc is the function key of the refusal that starts at line.
 func enclosingFunc(dir, name string, src []byte, line int) (string, bool) {
@@ -300,8 +344,8 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 	case !hasCitation(proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, esc(f), esc(fn))}
 	case v.root != "" && !citationsOK(v.root, v.tips, f, proof):
-		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: none of its citations is a file of the pushed tree, or of a module go.mod requires (at its pinned version in GOMODCACHE), with the cited lines inside it",
-			equivalentKey, esc(f), esc(fn))}
+		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: none of its citations is a file of the pushed tree, or of a module go.mod requires (at its pinned version in GOMODCACHE), with the cited lines inside it (a proof of more than %d citations is refused whole)",
+			equivalentKey, esc(f), esc(fn), maxCitations)}
 	default:
 		v.allowed = append(v.allowed, fmt.Sprintf("mutant EQUIVALENT, allowed by %s (the guard stays in the code): %s:%d in %s  if %s  -- %s",
 			equivalentKey, esc(f), e.Line, esc(fn), fields(e.Cond), proof))
