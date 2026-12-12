@@ -89,6 +89,19 @@ func resolveDiff(dir, ref string) (*diffScope, error) {
 			return nil, fmt.Errorf("-diff %q does not resolve to a commit id: %q", ref, id)
 		}
 	}
+	// ⛔ The change is what HEAD added since it left <ref>, not the difference
+	// between the two tips: once <ref> has moved on, a diff against it lists the
+	// lines of other people's commits as removed and hides the branch's own. Judge
+	// against the merge base, and refuse when it cannot be read.
+	mb, err := gitOut(s.root, "merge-base", s.base, s.head)
+	if err != nil {
+		return nil, fmt.Errorf("-diff %q: no merge base with HEAD: %v", ref, err)
+	}
+	if id := strings.TrimSpace(string(mb)); isCommitID(id) {
+		s.base = id
+	} else {
+		return nil, fmt.Errorf("-diff %q: the merge base is not a commit id: %q", ref, id)
+	}
 	return s, nil
 }
 

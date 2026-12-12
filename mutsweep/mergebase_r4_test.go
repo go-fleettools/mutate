@@ -1,0 +1,50 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// R4-6: main has moved past the fork point. The change is what the topic added
+// since it left main, so -diff main judges against the merge base: the guard
+// main's own commit moved is not the topic's, and the one the topic moved is.
+func TestDiffJudgesAgainstTheMergeBaseWhenTheRefMovedOn(t *testing.T) {
+	work := diffRepo(t) // main: A (two guards), B (second bound moved)
+	fork := shaOf(t, work, "HEAD~1")
+	gitIn(t, work, "checkout", "-q", "-b", "topic", fork)
+	writeAll(t, work, map[string]string{"g.go": strings.Replace(guardedTwo, "n < 0", "n < 1", 1)})
+	gitIn(t, work, "commit", "-q", "-am", "move the first bound")
+
+	s, err := resolveDiff(work, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.base != fork {
+		t.Errorf("base %s, want the merge base %s, not main's tip %s", s.base, fork, shaOf(t, work, "main"))
+	}
+	code, out, errOut := runOut("-dir", work, "-diff", "main", "-tally")
+	if code != 0 || !strings.Contains(out, "    1 of     2  g.go") {
+		t.Errorf("exit %d, want the one guard the topic moved, of two:\n%s%s", code, out, errOut)
+	}
+}
+
+// A merge base the gate cannot read is a refusal, not a diff against the tip.
+func TestDiffRefusesWhenTheMergeBaseCannotBeRead(t *testing.T) {
+	work := diffRepo(t)
+	for name, reply := range map[string]func() ([]byte, error, bool){
+		"git fails":  func() ([]byte, error, bool) { return nil, errors.New("no merge base"), true },
+		"not an id":  func() ([]byte, error, bool) { return []byte("^abc\n"), nil, true },
+		"empty line": func() ([]byte, error, bool) { return []byte("\n"), nil, true },
+	} {
+		withGit(t, func(args []string) ([]byte, error, bool) {
+			if args[0] == "merge-base" {
+				return reply()
+			}
+			return nil, nil, false
+		})
+		if s, err := resolveDiff(work, "HEAD~1"); err == nil || s != nil {
+			t.Errorf("%s: scope %v, error %v: an unreadable merge base was allowed", name, s, err)
+		}
+	}
+}
