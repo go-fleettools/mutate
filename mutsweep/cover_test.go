@@ -126,8 +126,8 @@ func TestAHunkHeaderThatCannotBeReadIsNotJudgedSilently(t *testing.T) {
 		return nil, nil, false
 	})
 	code, msg, why := hookOn(t, work, "gitpush")
-	if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED g.go: ") || !strings.Contains(msg, "not a hunk header") {
-		t.Errorf("exit %d, %q, %q: an unreadable hunk header was not said to be unjudged", code, msg, why)
+	if code != 2 || !strings.Contains(why, "the diff of g.go: ") || !strings.Contains(why, "not a hunk header") {
+		t.Errorf("exit %d, %q, %q: an unreadable hunk header was not refused", code, msg, why)
 	}
 }
 

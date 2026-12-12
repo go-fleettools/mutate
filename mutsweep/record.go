@@ -285,7 +285,9 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		}
 		key := contentKey(src)
 		rs := byFile[p]
-		if len(cfg.only) == 0 {
+		// ⛔ A -diff sweep ran a SELECTION of the file's refusals, as -only does: its
+		// record is partial, or the gate would read it as a sweep of them all.
+		if len(cfg.only) == 0 && cfg.scope == nil {
 			rec := record{SHA256: key, File: p, Guards: len(rs), At: now}
 			rec.stamp(cfg, true)
 			for _, r := range rs {

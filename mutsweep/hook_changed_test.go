@@ -92,16 +92,16 @@ func TestOnlyStartsARecordThatCoversJustItsLines(t *testing.T) {
 	}
 }
 
-// A diff that cannot be taken leaves the file NOT JUDGED (allowed, and said),
+// A diff that cannot be taken FAILS the gate (refused unless MUTSWEEP_SKIP=1),
 // rather than judged on an empty set of changed lines -- which would read as
-// "this push changed no refusal" and allow in silence.
+// "this push changed no refusal" and allow in silence -- or allowed as unjudged.
 func TestADiffThatCannotBeTakenIsNotJudgedSilently(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	v := verdictOf{root: work, refused: map[string][]string{}, only: map[string][]string{}}
 	judgeFile(&v, "0000000000000000000000000000000000000bad", "g.go")
-	if len(v.unjudged) != 1 || !strings.HasPrefix(v.unjudged[0], "g.go: ") || !strings.Contains(v.unjudged[0], "git diff") {
-		t.Fatalf("a failed diff was not reported as unjudged for g.go: unjudged %q, refused %v", v.unjudged, v.refused)
+	if len(v.failed) != 1 || !strings.Contains(v.failed[0], "the diff of g.go: ") || !strings.Contains(v.failed[0], "git diff") || len(v.unjudged) != 0 {
+		t.Fatalf("a failed diff was not a failure for g.go: failed %q, unjudged %q, refused %v", v.failed, v.unjudged, v.refused)
 	}
 }
 
