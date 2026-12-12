@@ -162,6 +162,7 @@ func TestAnUnreadablePayloadIsAllowedButSaidToBeUnjudged(t *testing.T) {
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false",
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "user.email=test@example.invalid", "-c", "user.name=test", "-C", dir}, args...)
 	out, err := exec.Command("git", full...).CombinedOutput()
 	if err != nil {
