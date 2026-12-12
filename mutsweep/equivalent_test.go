@@ -237,7 +237,7 @@ func TestJudgeReadsTheDeclarationsOrRefuses(t *testing.T) {
 		}
 		return nil, nil, false
 	})
-	v, err := judge(work)
+	v, err := judge(work, "")
 	if err != nil || len(v.unjudged) != 1 || !strings.Contains(v.unjudged[0], "git exploded") {
 		t.Errorf("err = %v, unjudged = %q: an unreadable trailer log is said, not silent", err, v.unjudged)
 	}

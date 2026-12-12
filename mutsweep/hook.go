@@ -294,11 +294,9 @@ func judgedFiles(list []byte) []string {
 	return out
 }
 
-// judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) { return judgePush(dir, "") }
-
-// judgePush is judge for a push that sends refs (the refspec words, "" for HEAD).
-func judgePush(dir, refs string) (verdictOf, error) {
+// judge reads what a push from dir would send and decides each file. refs are
+// the refspec words of the push ("" for HEAD).
+func judge(dir, refs string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
@@ -755,7 +753,7 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judgePush(ps.dir, ps.refs)
+		v, err := judge(ps.dir, ps.refs)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue
