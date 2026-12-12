@@ -883,8 +883,8 @@ func C(s string) error {
 	}
 	// Most first, and the name as the tie-break so two runs agree.
 	lines := strings.Split(strings.TrimSpace(got), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("want a header and three files:\n%s", got)
+	if len(lines) != 5 || lines[4] != "scope: whole files" {
+		t.Fatalf("want a header, three files and the scope:\n%s", got)
 	}
 	if !strings.Contains(lines[1], "many.go") {
 		t.Errorf("the file with the most refusals is not first: %q", lines[1])

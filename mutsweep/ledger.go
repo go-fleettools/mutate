@@ -155,7 +155,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -572,7 +571,7 @@ type trees struct {
 var gitFed = func(dir, in string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd := gitCmd(ctx, dir, args...)
 	cmd.Stdin = strings.NewReader(in)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
