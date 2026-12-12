@@ -47,6 +47,10 @@ func TestPushedFilesReadsRawZListing(t *testing.T) {
 func TestPushedFilesRefusesWhatItCannotRead(t *testing.T) {
 	for name, list := range map[string]string{
 		"not raw":      "a.go\x00",
+		"no colon":     "100644 100644 1111111 2222222 M\x00a.go\x00",
+		"cut short":    ":100644 100644 1111111 2222222 M",
+		"empty name":   ":100644 100644 1111111 2222222 M\x00\x00a.go\x00",
+		"empty old":    ":100644 100644 1111111 2222222 R100\x00\x00new.go\x00",
 		"short":        ":100644 100644 1111111 M\x00a.go\x00",
 		"no name":      ":100644 100644 1111111 2222222 M\x00",
 		"rename 1 nam": ":100644 100644 1111111 2222222 R100\x00old.go\x00",
