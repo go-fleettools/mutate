@@ -130,9 +130,6 @@ func bombed(files []*ast.File) string {
 			}
 		}
 	}
-	if len(grows) == 0 {
-		return ""
-	}
 	sites := map[string]int{}
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {

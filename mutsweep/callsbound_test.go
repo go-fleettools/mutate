@@ -94,6 +94,15 @@ func TestAGenericMethodThatDoublesIsABomb(t *testing.T) {
 	}
 }
 
+// A func type with no results (a nil field list) that spells the parameter twice in
+// its parameters is counted, and does not panic.
+func TestAResultFuncTypeWithoutResultsStillCounts(t *testing.T) {
+	src := "package g\n\nfunc f[T any](x T) func(a, b T) { return nil }\n\nfunc A() { f(1) }\nfunc B() { f(2) }\n"
+	if _, err := callEdges(map[string][]byte{"g/a.go": []byte(src)}); err == nil {
+		t.Error("func(a, b T) spells T twice and was not counted")
+	}
+}
+
 // A checker that does not finish within its budget is an error, not an empty graph.
 func TestATypeCheckPastItsBudgetIsAnErrorNotAnEmptyGraph(t *testing.T) {
 	old := checkBudget
