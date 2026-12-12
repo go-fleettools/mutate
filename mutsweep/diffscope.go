@@ -123,7 +123,13 @@ func (h hunk) touches(from, to int) bool {
 var maxDiffLine = 1 << 20
 
 // hunksOf is the zero-context diff of f (repo-relative) between base and HEAD.
-func hunksOf(root, base, f string) ([]hunk, error) { return hunksBetween(root, base, "HEAD", f) }
+func hunksOf(root, base, f string) ([]hunk, error) {
+	hs, err := hunksBetween(root, base, "HEAD", f)
+	if err != nil {
+		return nil, err
+	}
+	return hs, nil
+}
 
 // hunksBetween is hunksOf against a named commit.
 func hunksBetween(root, base, head, f string) ([]hunk, error) {
