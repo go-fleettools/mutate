@@ -69,6 +69,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -496,6 +497,21 @@ func moduleRoot(dir, root string) string {
 // no path a POSIX test can build makes it fail here.
 var relPath = filepath.Rel
 
+// shq is s as one word of a POSIX shell: as it is where it holds only characters a
+// shell leaves alone, in single quotes otherwise. The command a refusal prints is
+// built from paths of the pushed tree, which are the pusher's to name.
+func shq(s string) string {
+	// A word that starts with - is an option of cd, and one that starts with = is
+	// zsh's command-path expansion: both are quoted.
+	safe := s != "" && s[0] != '-' && s[0] != '=' && !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r))
+	})
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // remedy is the command that clears a refusal, per package directory.
 func remedy(v verdictOf) []string {
 	byDir := map[string][]string{}
@@ -532,11 +548,11 @@ func remedy(v verdictOf) []string {
 		}
 		if len(targets) > 0 {
 			out = append(out, fmt.Sprintf("cd %s && mutsweep -dir %s -run-in . -only %s -- go test ./...",
-				mod, rel, strings.Join(targets, ",")))
+				shq(mod), shq(rel), shq(strings.Join(targets, ","))))
 			continue
 		}
 		out = append(out, fmt.Sprintf("cd %s && mutsweep -dir %s -run-in . -files %s -- go test ./...",
-			mod, rel, strings.Join(names, ",")))
+			shq(mod), shq(rel), shq(strings.Join(names, ","))))
 	}
 	return out
 }
@@ -576,15 +592,29 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base, or a sweep of this branch, has.")
 	fmt.Fprintln(stderr)
 	asked := map[string]bool{}
-	var keys []string
+	var keys, moved []string
 	for _, r := range removals {
 		fmt.Fprintln(stderr, "  refusal removed  "+r.String())
 		if k := r.trailerKeyOf(); !asked[k] {
 			asked[k] = true
 			keys = append(keys, k)
 		}
+		at := fmt.Sprintf("-dir %s -only %s", shq(path.Dir(r.unswept.file)), shq(fmt.Sprintf("%s:%d", path.Base(r.unswept.file), r.unswept.line)))
+		if r.unswept != (spot{}) && !asked[at] {
+			asked[at] = true
+			moved = append(moved, at)
+		}
 	}
 	fmt.Fprintln(stderr)
+	if len(moved) > 0 {
+		fmt.Fprintln(stderr, "A refusal that MOVED is answered by a sweep, not by a trailer: the guard named above")
+		fmt.Fprintln(stderr, "answers for the one that is gone once a sweep of its file AS COMMITTED asked about its")
+		fmt.Fprintln(stderr, "line and nothing survived there. Sweep from the repository root, then push again:")
+		for _, at := range moved {
+			fmt.Fprintln(stderr, "  mutsweep "+at+" -- <a command that exercises it>")
+		}
+		fmt.Fprintln(stderr)
+	}
 	fmt.Fprintln(stderr, "Removing a guard to quiet mutsweep is refused practice (the standing rule: we do not")
 	fmt.Fprintln(stderr, "go around a problem, we solve it; ten recurrences). Instead: write the test that asserts")
 	fmt.Fprintln(stderr, "BOTH sides of it, add a seam so a test can force the path, or restructure so the check")

@@ -798,6 +798,16 @@ are no part of it.
   extended, a condition tightened, and swept again), or, when the push edited a
   guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
+* A guard **moved into a helper** is such a gained guard: it answers once the
+  helper's file is swept as committed, and not before. Until then the refusal
+  names it and the sweep it lacks, instead of calling it a changed return value:
+
+      refusal removed  arm64/rng.go:rndrWord  if ok  (a guard of this condition is at arm64/rng.go:retryRNDR, line 30, which no sweep of arm64/rng.go as committed holds)
+        mutsweep -dir arm64 -only rng.go:30 -- <a command that exercises it>
+
+  Naming it credits nothing: a sweep of other bytes, of another line, or one the
+  guard survived leaves the push refused. A reworded message (a `panic` text, an
+  error string) is not a changed outcome; a different returned value is.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 

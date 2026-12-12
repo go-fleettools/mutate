@@ -421,6 +421,36 @@ type place struct {
 	key      string
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
+	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+}
+
+// freshOf is the copies of a guard a function holds in head that it did not hold
+// in was: per way of sitting in the function (place.in), the copies beyond those
+// was had, the later ones; where the nesting changed too, the last of what is left.
+// There are exactly as many as head holds beyond was, or none.
+func freshOf(head, was []place) []place {
+	gained := len(head) - len(was)
+	if gained <= 0 {
+		return nil
+	}
+	left := map[string]int{}
+	for _, p := range was {
+		left[p.in]++
+	}
+	old := make([]bool, len(head))
+	for i, p := range head { // the first copies of each nesting are the old ones
+		if left[p.in] > 0 {
+			left[p.in]--
+			old[i] = true
+		}
+	}
+	var out []place
+	for i, p := range head {
+		if !old[i] {
+			out = append(out, p)
+		}
+	}
+	return out[max(0, len(out)-gained):]
 }
 
 // state is the guards the files of a push hold in one tree: the function (its
@@ -538,7 +568,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -788,11 +818,116 @@ func (t *trees) worktree() (state, error) {
 // sweepHolds says whether a sweep of the very bytes p is in asked about p's line
 // and nothing survived there (invariant 4). A record that cannot be read holds
 // nothing.
-func sweepHolds(p place) bool {
-	rec, ok, err := lookupRecord(p.key)
-	return err == nil && ok && rec.covers(p.line, p.total) && !slices.ContainsFunc(rec.Needed, func(e entry) bool {
-		return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
-	})
+func sweepHolds(p place) bool { return holder()(p) }
+
+// holder is sweepHolds that reads the record of each file once: a judgment asks it
+// of every copy a head holds for every guard that is gone, and a read per question
+// is a read per pair (the hook is killed, and so allows, at thirty seconds).
+func holder() func(place) bool {
+	type found struct {
+		rec record
+		ok  bool
+		err error
+	}
+	cache := map[string]found{}
+	return func(p place) bool {
+		f, seen := cache[p.key]
+		if !seen {
+			f.rec, f.ok, f.err = lookupRecord(p.key)
+			cache[p.key] = f
+		}
+		return f.err == nil && f.ok && f.rec.covers(p.line, p.total) && !slices.ContainsFunc(f.rec.Needed, func(e entry) bool {
+			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+		})
+	}
+}
+
+// callGraph is what the functions of the head call: the function (its file, NUL,
+// its receiver and name) -> its bare name and the names it calls.
+type callGraph struct {
+	fns    map[string]*fnRefusals
+	byName map[string][]*fnRefusals // per directory, NUL, bare name
+	reach  map[string]map[*fnRefusals]bool
+}
+
+func (g *callGraph) dir(fn string) string { f, _, _ := strings.Cut(fn, "\x00"); return path.Dir(f) }
+
+// callsOf reads the calls of the functions the head state holds, from the working
+// tree or from HEAD. A guard moved into a helper answers for the function that
+// lost it only where that function calls the helper (transitively, within the
+// package): the ledger counts copies, and a copy nothing calls refuses nothing.
+func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
+	ref := "HEAD"
+	if worktree {
+		ref = ""
+	}
+	out := &callGraph{fns: map[string]*fnRefusals{}, byName: map[string][]*fnRefusals{}, reach: map[string]map[*fnRefusals]bool{}}
+	files := map[string]bool{}
+	for fn := range head {
+		f, _, _ := strings.Cut(fn, "\x00")
+		files[f] = true
+	}
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		if t.work++; t.work > maxWork {
+			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+		}
+		src, err := source{t.root, ref}.read(f)
+		if err != nil {
+			return nil, err
+		}
+		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
+		for name, fr := range fns {
+			out.fns[f+"\x00"+name] = fr
+			// A call spelled x.m() is a call of a method named m, and f() one of a
+			// function of the package: the two never answer for each other.
+			k := path.Dir(f) + "\x00" + fr.bare
+			if strings.Contains(name, ".") {
+				k = path.Dir(f) + "\x00." + fr.bare
+			}
+			out.byName[k] = append(out.byName[k], fr)
+		}
+	}
+	return out, nil
+}
+
+// calls says whether the function from calls the function to, transitively among
+// the functions of one package (a directory).
+func (g *callGraph) calls(from, to string) bool {
+	start, target := g.fns[from], g.fns[to]
+	if start == nil || target == nil {
+		return false
+	}
+	seen, done := g.reach[from]
+	if !done {
+		seen = map[*fnRefusals]bool{}
+		for queue := []*fnRefusals{start}; len(queue) > 0; queue = queue[1:] {
+			for _, name := range queue[0].calls {
+				for _, c := range g.byName[g.dir(from)+"\x00"+name] {
+					if !seen[c] {
+						seen[c] = true
+						queue = append(queue, c)
+					}
+				}
+			}
+		}
+		g.reach[from] = seen
+	}
+	return seen[target]
+}
+
+// headNames is the names the head holds a function under, for the name the ledger
+// keys it by (its first name): the name itself and each name follow gave it up for,
+// kept where the head's files hold that function. None when the head lost it.
+func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	if g.fns[first] != nil {
+		out = append(out, first)
+	}
+	for _, m := range moves {
+		if m[1] == first && g.fns[m[0]] != nil {
+			out = append(out, m[0])
+		}
+	}
+	return out
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
@@ -1167,8 +1302,16 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// push, and the base's own guards are no business of this ledger.
 	type slots struct{ first, n, back int }
 	answer, rights := map[string]slots{}, 0
+	holds := holder()
+	var graph *callGraph
+	if len(gone) > 0 {
+		if graph, err = t.callsOf(head, worktree); err != nil {
+			return unread(err)
+		}
+	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
+	went, same := make([]spot, len(gone)), make([]bool, len(gone))
 	for i, g := range gone {
 		for _, fn := range slices.Sorted(maps.Keys(head)) {
 			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
@@ -1177,16 +1320,48 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				if gained <= 0 || (cond != g.cond && body != g.body) {
 					continue
 				}
+				// A guard in a function the one that lost its own never calls refuses
+				// nothing for it: it neither answers nor is said to be where it went.
+				// The ledger keys a function by its FIRST name; the graph reads the head's own.
+				// A function the head no longer has (split, or renamed and edited in one
+				// commit, which follow cannot tie) has no calls to judge: it is a split, and
+				// a split waits for the sweep of its parts (TestASplitOfAFunctionOfTheBranch...).
+				if fn != g.fn {
+					from, to := headNames(graph, moves, g.fn), headNames(graph, moves, fn)
+					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
+						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
+					}) {
+						continue
+					}
+				}
 				edited[i] = edited[i] || cond == g.cond
+				// The copies this function GAINED: an older copy of the same guard is
+				// not where the one that lost its own went.
+				fresh := freshOf(head[fn][id], g.most[fn][id])
+				// Where it went, for the refusal to say: a copy ANOTHER function
+				// gained that no sweep holds, the one that answers the same thing
+				// before any other. Naming it gives it no slot below.
+				if cond == g.cond && fn != g.fn && (went[i] == spot{} || body == g.body && !same[i]) {
+					if at := slices.IndexFunc(fresh, func(p place) bool { return !holds(p) }); at >= 0 {
+						p := fresh[at]
+						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
+					}
+				}
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
 					s.first = rights
+					swept := 0
 					for _, p := range head[fn][id] {
-						if sweepHolds(p) {
+						if holds(p) {
+							swept++
+						}
+					}
+					for _, p := range fresh {
+						if holds(p) {
 							s.n++
 						}
 					}
-					s.back = min(len(head[fn][id])-s.n, len(was[fn][id]))
+					s.back = min(len(head[fn][id])-swept, len(was[fn][id]))
 					rights += s.n + s.back
 					answer[fn+"\x00"+id] = s
 				}
@@ -1202,8 +1377,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	var out []removal
 	for _, i := range alone(edges, rights) {
-		// Its condition is still asked, by a body no sweep holds: said as a change.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i]})
+		// Its condition is still asked, by a body no sweep holds: said as a change,
+		// or, where another function asks it now, as the guard that lacks its sweep.
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i], went[i]})
 	}
 	return out, nil
 }

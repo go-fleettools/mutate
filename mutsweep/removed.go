@@ -81,6 +81,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -103,6 +104,37 @@ type ref struct {
 	body string
 	ors  []string
 	line int // where the `if` starts; not part of what the refusal is (id)
+	// in is the statements the `if` sits in, outermost first: what tells two copies
+	// of one guard of a function apart when no line number can (not part of id).
+	in string
+}
+
+// nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
+// enclose it, in one walk (a walk per `if` would square the work on a long function).
+func nestingsOf(fd *ast.FuncDecl) map[*ast.IfStmt]string {
+	out := map[*ast.IfStmt]string{}
+	kinds := map[reflect.Type]string{}
+	var path []string
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if n == nil {
+			path = path[:len(path)-1]
+			return true
+		}
+		if ifs, ok := n.(*ast.IfStmt); ok {
+			out[ifs] = strings.Join(path, ">")
+		}
+		kind := ""
+		if _, ok := n.(ast.Stmt); ok {
+			rt := reflect.TypeOf(n)
+			if kind, ok = kinds[rt]; !ok {
+				kind = fmt.Sprintf("%T", n)
+				kinds[rt] = kind
+			}
+		}
+		path = append(path, kind)
+		return true
+	})
+	return out
 }
 
 func (r ref) id() string { return r.cond + "\x00" + r.body }
@@ -120,11 +152,26 @@ type removal struct {
 	fn      string // Name, or Type.Name for a method, whatever its receiver's pointer-ness
 	cond    string
 	changed bool // the function still has the condition, but returns something else
+	// unswept is a guard of the condition that ANOTHER function of the head
+	// gained and that no sweep of its file as committed holds: where the refusal
+	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
+	// and it answers nothing.
+	unswept spot
+}
+
+// spot is where a guard is, as a refusal names it.
+type spot struct {
+	file, fn string
+	line     int
 }
 
 func (r removal) String() string {
 	s := r.file + ":" + r.fn + "  if " + r.cond
-	if r.changed {
+	switch {
+	case r.unswept != spot{}:
+		s += fmt.Sprintf("  (a guard of this condition is at %s:%s, line %d, which no sweep of %s as committed holds)",
+			r.unswept.file, r.unswept.fn, r.unswept.line, r.unswept.file)
+	case r.changed:
 		s += "  (its returned value or error changed)"
 	}
 	return s
@@ -152,13 +199,17 @@ func funcKey(fd *ast.FuncDecl) string {
 }
 
 // calleeName is the name a call spells, or "" for a call of anything else (a
-// function literal, an index expression).
+// function literal). An explicit instantiation, f[T](x) or f[T, U](x), calls f.
 func calleeName(fun ast.Expr) string {
 	switch f := fun.(type) {
 	case *ast.Ident:
 		return f.Name
 	case *ast.SelectorExpr:
-		return f.Sel.Name
+		return "." + f.Sel.Name // a method, or a name of another package: never a function of this one
+	case *ast.IndexExpr:
+		return calleeName(f.X)
+	case *ast.IndexListExpr:
+		return calleeName(f.X)
 	}
 	return ""
 }
@@ -279,6 +330,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			})
 		}
 	}
+	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found.
@@ -286,13 +338,17 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if alwaysFalse(ifs.Cond) {
 			continue // a guard that cannot fire refuses nothing
 		}
-		fr := out[packageLevel]
+		fr, in := out[packageLevel], ""
 		for _, fd := range decls {
 			if g.line >= fset.Position(fd.Pos()).Line && g.line <= fset.Position(fd.End()).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
+				if nest[fd] == nil {
+					nest[fd] = nestingsOf(fd)
+				}
+				in = nest[fd][ifs]
 			}
 		}
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in})
 	}
 	return out, nil
 }
@@ -388,11 +444,11 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 		switch {
 		case done[i]:
 		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file, key, u.cond, true})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
 		case take(&spare, func(r ref) bool { return r.body == u.body }):
 			// The condition was edited in place: the sweep judges the edited line.
 		default:
-			gone = append(gone, removal{file, key, u.cond, false})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}
 	}
 	return gone
@@ -419,7 +475,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			// refusals are answered only by the same refusal in a NEW function.
 			for _, b := range was.refs {
 				if !take(&pool, func(r ref) bool { return r.id() == b.id() }) {
-					gone = append(gone, removal{file, key, b.cond, false})
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
 			continue
@@ -648,6 +704,28 @@ func judgedFilesZ(list string) []string {
 	return out
 }
 
+// mergeSwept adds the removals a sweep vouched for to those the base side says.
+// The base side may already say one. Where it is the same refusal, said with or
+// without where the guard went, it is said once: with where, which the base
+// side cannot know.
+func mergeSwept(gone, swept []removal) []removal {
+	for _, r := range swept {
+		at := slices.IndexFunc(gone, func(g removal) bool {
+			g.unswept = spot{}
+			plain := r
+			plain.unswept = spot{}
+			return g == plain
+		})
+		switch {
+		case at < 0:
+			gone = append(gone, r)
+		case r.unswept != spot{} && gone[at].unswept == spot{}:
+			gone[at].unswept = r.unswept
+		}
+	}
+	return gone
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -684,11 +762,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	for _, r := range swept {
-		if !slices.Contains(gone, r) { // the base side already says it
-			gone = append(gone, r)
-		}
-	}
+	gone = mergeSwept(gone, swept)
 	if len(gone) == 0 {
 		return
 	}
