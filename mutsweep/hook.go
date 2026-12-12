@@ -70,6 +70,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,16 +274,62 @@ type verdictOf struct {
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
 }
 
-// judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
-// not tests, not testdata/ or vendor/.
-func judgedFiles(list []byte) []string {
-	var out []string
-	for _, f := range strings.Split(strings.TrimSpace(string(list)), "\n") {
-		if f != "" && !strings.HasSuffix(f, "_test.go") && !underSkippedDir(f) {
+// pushedFile is one Go file a push adds, copies, modifies, renames or retypes.
+type pushedFile struct {
+	path string // at HEAD
+	old  string // the name it had at base, for a rename or a copy; else ""
+	mode string // its mode at HEAD: 100644, 100755, 120000 (a link)...
+}
+
+// pushedFiles reads `git diff --raw -z` (https://git-scm.com/docs/git-diff, "Raw
+// output format"): ":srcmode dstmode srcsha dstsha status" then the NUL-terminated
+// name, two names for a rename or a copy. -z keeps a name git would C-quote
+// (é.go) raw. It keeps the Go files the gate reads: not tests, not testdata/ or
+// vendor/. ⛔ A listing it cannot parse is an error, which refuses: never "no files".
+func pushedFiles(list []byte) ([]pushedFile, error) {
+	var out []pushedFile
+	toks := strings.Split(string(list), "\x00")
+	for i := 0; i < len(toks); i++ {
+		if toks[i] == "" {
+			continue
+		}
+		meta := strings.Fields(strings.TrimPrefix(toks[i], ":"))
+		if !strings.HasPrefix(toks[i], ":") || len(meta) != 5 {
+			return nil, fmt.Errorf("git diff --raw -z: not a raw entry: %q", toks[i])
+		}
+		names := 1
+		if c := meta[4][0]; c == 'R' || c == 'C' {
+			names = 2
+		}
+		if i+names >= len(toks) || slices.Contains(toks[i+1:i+names+1], "") {
+			return nil, fmt.Errorf("git diff --raw -z: %q has no name", toks[i])
+		}
+		f := pushedFile{path: toks[i+names], mode: meta[1]}
+		if names == 2 {
+			f.old = toks[i+1]
+		}
+		i += names
+		if strings.HasSuffix(f.path, ".go") && !strings.HasSuffix(f.path, "_test.go") && !underSkippedDir(f.path) {
 			out = append(out, f)
 		}
 	}
-	return out
+	return out, nil
+}
+
+// changeSet is what a push changes in one file: the hunks of its zero-context diff.
+type changeSet []hunk
+
+// touches says whether the push changes a refusal: any line of its CONDITION (all
+// of its lines, not the one where it starts), or a line removed from inside it.
+// A change to the body alone is not a change of the refusal.
+func (c changeSet) touches(g guard) bool {
+	last := max(g.condEnd, g.line)
+	for _, h := range c {
+		if h.touches(g.line, last) {
+			return true
+		}
+	}
+	return false
 }
 
 // judge reads what a push from dir would send and decides each file.
@@ -293,11 +340,18 @@ func judge(dir string) (verdictOf, error) {
 	if err != nil {
 		return v, err
 	}
-	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
+	// ⛔ -M on the command line, not the user's diff.renames: `copies` gives a new
+	// file the status C, and a filter that forgot C let it go. Added, Copied,
+	// Modified, Renamed and Type-changed are all pushed code.
+	list, err := gitOut(v.root, "diff", "--raw", "-z", "-M", "--diff-filter=ACMRT", base, "HEAD", "--", "*.go")
 	if err != nil {
 		return v, err
 	}
-	for _, f := range judgedFiles(list) {
+	files, err := pushedFiles(list)
+	if err != nil {
+		return v, err
+	}
+	for _, f := range files {
 		judgeFile(&v, base, f)
 	}
 	judgeRemoved(&v, base, false)
@@ -405,7 +459,16 @@ func (v *verdictOf) markerAdded(base, f string) bool {
 // guard whose condition line is in the diff against base. The others were there
 // before this push and are not its to answer for -- they are judged when their
 // own lines change, and a full sweep remains the way to audit them all.
-func judgeFile(v *verdictOf, base, f string) {
+func judgeFile(v *verdictOf, base string, pf pushedFile) {
+	f := pf.path
+	// ⛔ NOT JUDGED never means allowed. A link's blob is the path it points to, not
+	// code, and the code behind it is what `go build` compiles: the gate does not
+	// follow it, so it refuses. A submodule or any other non-file mode is the same.
+	if pf.mode != "100644" && pf.mode != "100755" {
+		v.refused[f] = append(v.refused[f], "it is not a regular file (mode "+pf.mode+", a symbolic link, say): "+
+			"its target is not judged, so commit the code under this name")
+		return
+	}
 	src, err := gitOut(v.root, "show", "HEAD:"+f)
 	if err != nil {
 		v.unjudged = append(v.unjudged, f+": "+err.Error())
@@ -432,7 +495,8 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
-	changed, err := changedLines(v.root, base, f)
+	hs, err := hunksRenamed(v.root, base, "HEAD", f, pf.old)
+	changed := changeSet(hs)
 	if err != nil {
 		// ⛔ Fail closed: a diff the gate cannot read (a line over the bound, say)
 		// is not "no change", and one long line must not switch the judgement off.
@@ -440,9 +504,11 @@ func judgeFile(v *verdictOf, base, f string) {
 		return
 	}
 	var mine []guard
+	touched := map[int]bool{} // guard line -> the push changed its refusal
 	for _, g := range gs {
-		if changed[g.line] {
+		if changed.touches(g) {
 			mine = append(mine, g)
+			touched[g.line] = true
 		}
 	}
 	if len(mine) == 0 {
@@ -484,7 +550,7 @@ func judgeFile(v *verdictOf, base, f string) {
 		return
 	}
 	for _, e := range rec.Needed {
-		if !changed[e.Line] {
+		if !touched[e.Line] {
 			continue // a verdict on a refusal this push did not touch
 		}
 		switch e.Verdict {

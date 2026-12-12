@@ -652,9 +652,9 @@ func judgedFilesZ(list string) []string {
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {

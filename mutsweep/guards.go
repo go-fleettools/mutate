@@ -107,8 +107,10 @@ type guard struct {
 	line int
 	// end is the last line of the site's span (the whole `if` statement for a
 	// refusal); 0 in a hand-built guard, which then spans its line alone.
-	end  int
-	cond string
+	end int
+	// condEnd is the last line of the condition (0 in a hand-built guard: its line).
+	condEnd int
+	cond    string
 	// from and to are what mutate replaces. from is the guard, widened with
 	// preceding source until it occurs exactly once in the file, because two
 	// guards in one file often have IDENTICAL text -- `if used <= 0 { return
@@ -619,9 +621,12 @@ func guardsOfIf(dir, p string, fset *token.FileSet, src []byte, ifs *ast.IfStmt,
 		file: p,
 		line: start.Line,
 		end:  end.Line,
-		cond: strings.Join(strings.Fields(cond.String()), " "),
-		from: from,
-		to:   to,
+		// The condition's own last line: a push judges a refusal by its condition,
+		// the whole of it, not by the line where it starts.
+		condEnd: fset.PositionFor(ifs.Cond.End(), false).Line,
+		cond:    strings.Join(strings.Fields(cond.String()), " "),
+		from:    from,
+		to:      to,
 	}
 	// The second mutation: the condition becomes `false && (C)`. The Init
 	// statement and every use of its variables stay, so it compiles where
