@@ -136,6 +136,18 @@
 // no refusal is an error naming the target: the two ways an -only list goes
 // stale are the file moving on and the line being mistyped, and both otherwise
 // end as a sweep of nothing that reads like a clean one.
+//
+// # ONLY WHAT A CHANGE TOUCHES
+//
+//	mutsweep -diff main -- go test ./...
+//
+// -diff <base-ref> keeps a refusal when any line of its span intersects a hunk
+// of git diff -U0 <base>..HEAD, or its file is new. Every summary states its
+// scope, "scope: diff <sha12>..<sha12>, N of M refusals in the swept files" or
+// "scope: whole files". A diff with no refusal says "0 refusals in diff" and
+// files no record: it is not a clean sweep of the files, and a diff-scoped
+// record never satisfies -hook for refusals outside the diff. -diff conflicts
+// with -only (exit 2).
 package main
 
 import (
@@ -208,6 +220,26 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		// all arrive here, and all of them read as success if this returns 0.
 		fmt.Fprintln(stderr, "mutsweep: no refusal found to delete — the walk is wrong, not the package")
 		return 2
+	}
+	whole := guards
+	if cfg.scope != nil {
+		if guards, err = applyDiff(cfg, guards); err != nil {
+			fmt.Fprintln(stderr, "mutsweep:", err)
+			return 2
+		}
+	}
+	if cfg.tally && cfg.scope != nil {
+		tallyDiff(whole, guards, cfg, stdout)
+		return 0
+	}
+	if len(guards) == 0 {
+		noneInDiff(cfg, stdout)
+		return 0
+	}
+	if cfg.tally {
+		// The scope closes the tally. It is deferred, not a statement of the
+		// refusal below, so that refusal keeps the body the gate knows it by.
+		defer fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 	}
 	if cfg.tally {
 		code := tally(guards, cfg.dir, cfg.noun(), stdout)

@@ -87,6 +87,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		method = byJSON
 	}
 	fmt.Fprintf(stdout, "mutsweep: a red suite is read from %s, to tell an assertion from a panic\n", method)
+	fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 
 	if err := checkFreeSpace(cfg); err != nil {
 		fmt.Fprintln(stderr, "mutsweep:", err)
@@ -118,6 +119,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		results = append(results, r)
 	}
 	code = report(results, cfg.timeout, stdout, stderr)
+	fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 	// Only a DELETE-mode sweep is filed: the push gate asks whether each refusal
 	// was deleted with the suite watching, and a boundary sweep answers a
 	// different question about the same lines.
