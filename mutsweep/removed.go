@@ -263,7 +263,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
-			ifAt[fmt.Sprint(fset.Position(i.Pos()).Line, "\x00", norm(fset, i.Cond))] = i
+			ifAt[fmt.Sprint(fset.PositionFor(i.Pos(), false).Line, "\x00", norm(fset, i.Cond))] = i
 		}
 		return true
 	})
@@ -288,7 +288,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		}
 		fr := out[packageLevel]
 		for _, fd := range decls {
-			if g.line >= fset.Position(fd.Pos()).Line && g.line <= fset.Position(fd.End()).Line {
+			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
 			}
 		}

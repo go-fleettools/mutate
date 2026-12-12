@@ -173,6 +173,24 @@ compiles the file — so the mutant is a real mutant — but cannot go red for a
 mutation that still compiles. Every refusal came back `SURVIVED` in one second. A
 sweep needs a command that *can* fail.
 
+### Only what a change touches: `-diff <base-ref>`
+
+`mutsweep -diff main -- go test ./...` keeps a refusal when any line of its span
+(the whole `if` statement) intersects a hunk of `git diff -U0 <base>..HEAD`, or
+when its file is new. The ref is resolved with `git rev-parse --verify`; a ref that
+starts with `-`, or is no commit, exits 2, as does `-diff` with `-only`, and a
+swept file with uncommitted edits (the line numbers would lie). It combines with
+`-files`, `-sites` and `-mutate`. A deleted line next to a guard does not put the
+guard in the diff.
+
+Every summary line and `-tally` state the scope, `scope: diff <sha12>..<sha12>, N
+of M refusals in the swept files` or `scope: whole files`; `-tally -diff` prints
+per-file counts in the diff against the whole file. A diff with no refusal prints
+`0 refusals in diff` and exits 0: nothing was swept and **no record is filed** — it
+is not a clean sweep of the files. A diff-scoped record covers only the lines
+swept, so it does not satisfy `-hook` for refusals outside the diff. `--help`
+documents every exit code and suggests `-failfast` when the runner is `go test`.
+
 ### The suite is measured once, before anything is deleted
 
 Two wrong answers come from not doing this, and the first is the worse.
