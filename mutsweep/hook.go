@@ -74,6 +74,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // skipEnv is the waiver's variable, as a command prefix.
@@ -698,9 +699,44 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 	fmt.Fprintln(stderr, "mutsweep/records/branches) and sweep the branch again. There is no variable that skips this.")
 }
 
-// hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
-// on stderr, which Claude Code shows to the model.
+// hookBudget is how long the hook may judge before it REFUSES. The host kills a
+// hook at thirty seconds and a killed hook allows the push: a judgment that runs
+// that long must have answered before then, and the only answer it can give late
+// is no.
+var hookBudget = 25 * time.Second
+
+// hookMain answers one PreToolUse payload, within hookBudget: a judgment that has
+// not finished by then is refused (2), never left to the host's kill, which allows.
+// What the judgment prints is kept apart until it is done, so a late one writes
+// nothing after the refusal.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
+	type answer struct {
+		code        int
+		out, errOut bytes.Buffer
+	}
+	done := make(chan *answer, 1)
+	go func() {
+		a := &answer{}
+		a.code = hookRun(in, &a.out, &a.errOut)
+		done <- a
+	}()
+	timer := time.NewTimer(hookBudget)
+	defer timer.Stop()
+	select {
+	case a := <-done:
+		_, _ = io.Copy(stdout, &a.out)
+		_, _ = io.Copy(stderr, &a.errOut)
+		return a.code
+	case <-timer.C:
+		fmt.Fprintf(stderr, "⛔ mutsweep gate: this push is refused — the judgment of it took over %v and was stopped, not finished.\n", hookBudget)
+		fmt.Fprintln(stderr, "A hook the host kills ALLOWS the push, so this one answers no instead: what could not be read in")
+		fmt.Fprintln(stderr, "time is UNREAD, and UNREAD is not a pass. Push fewer commits or files at once, or sweep and push in parts.")
+		return 2
+	}
+}
+
+// hookRun is hookMain without the budget.
+func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	var p hookPayload
 	if err := json.NewDecoder(in).Decode(&p); err != nil {
 		return systemMessage(stdout, "mutsweep gate: NOT JUDGED, the hook payload could not be read ("+

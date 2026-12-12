@@ -322,11 +322,15 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
-			ast.Inspect(fd, func(n ast.Node) bool {
-				if c, ok := n.(*ast.CallExpr); ok {
-					fr.calls = append(fr.calls, calleeName(c.Fun))
+			if fd.Body == nil {
+				continue
+			}
+			locals := localNames(fd)
+			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
+				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+					return // a local closure or parameter, not the package's function
 				}
-				return true
+				fr.calls = append(fr.calls, calleeName(c.Fun))
 			})
 		}
 	}

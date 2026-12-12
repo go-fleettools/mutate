@@ -891,7 +891,11 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		srcs[path.Dir(f)][f] = src
 	}
 	for _, dir := range slices.Sorted(maps.Keys(srcs)) {
-		maps.Copy(out.edges, callEdges(srcs[dir]))
+		edges, err := callEdges(srcs[dir])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		maps.Copy(out.edges, edges)
 	}
 	return out, nil
 }
@@ -923,6 +927,38 @@ func (g *callGraph) calls(from, to string) bool {
 		g.reach[from] = seen
 	}
 	return seen[to]
+}
+
+// calledSet is the functions something of the package calls.
+func (g *callGraph) calledSet() map[string]bool {
+	called := map[string]bool{}
+	for _, to := range g.edges {
+		for _, t := range to {
+			called[t] = true
+		}
+	}
+	return called
+}
+
+// suspectTie says follow must NOT tie name to old: name holds the guards old held,
+// but nothing calls it and old's file holds an heir (see heirs) that is the likelier
+// place old went. The guards are then left to the answer loop, which asks whether
+// the function that lost them calls the one that holds them.
+func (g *callGraph) suspectTie(name, old string) bool {
+	fr := g.fns[name]
+	return fr != nil && !g.calledSet()[name] && len(g.heirs(fileOf(old))) > 0
+}
+
+// heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
+// not tie it.
+func (g *callGraph) heirs(file string) (out []string) {
+	called := g.calledSet()
+	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
+		if fr := g.fns[key]; fileOf(key) == file && fr.bare != packageLevel && len(fr.refs) == 0 && !called[key] {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // headNames is the names the head holds a function under, for the name the ledger
@@ -960,7 +996,7 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
-func follow(chrono []state) (moves [][2]string) {
+func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -974,6 +1010,9 @@ func follow(chrono []state) (moves [][2]string) {
 				}
 				for _, name := range slices.Sorted(maps.Keys(next)) {
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
+						continue
+					}
+					if suspect != nil && suspect(name, old) {
 						continue
 					}
 					for _, st := range chrono {
@@ -1213,7 +1252,20 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 		chrono = append(chrono, st)
 	}
-	moves := follow(chrono)
+	// A tie is judged against the head's calls, read once and only when follow finds a
+	// candidate: a guard moved into a helper nothing calls, while the function that
+	// held it is renamed and edited, is no rename of that function.
+	var tieGraph *callGraph
+	var tieErr error
+	moves := follow(chrono, func(name, old string) bool {
+		if tieErr == nil && tieGraph == nil {
+			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
+		}
+		return tieErr == nil && tieGraph.suspectTie(name, old)
+	})
+	if tieErr != nil {
+		return unread(tieErr)
+	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
 	dropped, err := t.drops(loose)
@@ -1351,6 +1403,15 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				// a split waits for the sweep of its parts (TestASplitOfAFunctionOfTheBranch...).
 				if fn != g.fn {
 					from, to := headNames(graph, moves, g.fn), headNames(graph, moves, fn)
+					if len(from) == 0 {
+						// Fail closed: the head has no function by its name or by a name
+						// follow tied to it, so it may be renamed AND edited, its guard moved
+						// into a helper. Where its file holds a function nothing calls and
+						// that holds no refusal (the likely heir), the helper answers only if
+						// that function calls it; a file with none is a split, which waits
+						// for the sweep of its parts.
+						from = graph.heirs(fileOf(g.fn))
+					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
 					}) {

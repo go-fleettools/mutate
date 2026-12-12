@@ -14,7 +14,11 @@ func edgesOf(files map[string]string) map[string][]string {
 	for n, s := range files {
 		srcs[n] = []byte(s)
 	}
-	return callEdges(srcs)
+	edges, err := callEdges(srcs)
+	if err != nil {
+		panic(err)
+	}
+	return edges
 }
 
 // k is the key of a function of a file in the edges.
@@ -53,12 +57,12 @@ func Gen[X any](x X)  {}
 func Gen2[X, Y any]() {}
 func plain()          {}
 
-func A(t *T, w W) {
+func A(t *T, w W, n int) {
 	plain()
 	(plain)()
 	t.M()
 	t.V()
-	Gen[int](1)
+	Gen[int](n)
 	Gen2[int, string]()
 	w.Promoted()
 	f := t.M
@@ -72,7 +76,7 @@ func B(t *T) {
 	plain()
 }
 
-func C() { Gen(1) }
+func C(n int) { Gen(n) }
 `
 	got := edgesOf(map[string]string{"a.go": src})
 	wantEdges(t, got, k("a.go", "A"), k("a.go", "E.Promoted"), k("a.go", "Gen"), k("a.go", "Gen2"), k("a.go", "T.M"), k("a.go", "T.V"), k("a.go", "plain"))
@@ -306,7 +310,7 @@ func A(t T, p func()) {
 	var got []string
 	for _, d := range f.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "A" {
-			liveCalls(fd.Body, func(c *ast.CallExpr) {
+			liveCalls(info, fd.Body, func(c *ast.CallExpr) {
 				defer func() {
 					if r := recover(); r != nil {
 						t.Errorf("calleeOf panicked: %v", r)
