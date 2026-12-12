@@ -285,6 +285,14 @@ func TestADestinationNeedsHeadToBeWhatIsSentAndNoPushConfig(t *testing.T) {
 		{"origin main", ""},
 		{"origin :feature", ""},
 		{"origin refs/heads/main:feature", ""},
+		// A destination that is not a branch name is refused, each way git names it.
+		{"origin HEAD:@", ""},
+		{"origin HEAD:heads/x", ""},
+		{"origin HEAD:tags/x", ""},
+		{"origin HEAD:remotes/x", ""},
+		{"origin HEAD:refs/tags/t", ""},
+		{"origin HEAD:a..b", ""},
+		{"origin HEAD:-x", ""},
 	} {
 		d, bad := destinations(work, c.args)
 		switch {
@@ -300,6 +308,9 @@ func TestADestinationNeedsHeadToBeWhatIsSentAndNoPushConfig(t *testing.T) {
 	gitIn(t, work, "checkout", "--detach")
 	if d, bad := destinations(work, "origin feature"); bad == "" {
 		t.Errorf("a detached HEAD sends no branch: %v", d)
+	}
+	if d, bad := destinations(work, "origin HEAD"); bad == "" {
+		t.Errorf("a detached HEAD pushed as HEAD names no branch: %v", d)
 	}
 	gitIn(t, work, "checkout", "feature")
 	for _, c := range []struct{ key, val string }{

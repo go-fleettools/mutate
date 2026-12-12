@@ -271,10 +271,7 @@ func pushExpandURL(root, u string) (string, bool) {
 			best, base = len(val), key[len("url."):len(key)-len(".pushinsteadof")]
 		}
 	}
-	if best == 0 {
-		return u, true
-	}
-	return base + u[best:], true
+	return base + u[best:], true // no match: base "" and best 0, which is u itself
 }
 
 // shellFields splits a command line the way a shell does: on space, tab and
