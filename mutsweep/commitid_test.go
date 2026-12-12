@@ -7,9 +7,17 @@ import (
 
 // A nil scope says "whole files"; a real one names both ends and both counts.
 func TestDiffScopeLine(t *testing.T) {
-	if got, want := (*diffScope)(nil).line("x"), "scope: whole files"; got != want {
-		t.Errorf("nil scope = %q, want %q", got, want)
-	}
+	func() {
+		// Without the guard a nil scope dereferences: say so by assertion.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a nil scope must not panic, it says whole files: %v", r)
+			}
+		}()
+		if got, want := (*diffScope)(nil).line("x"), "scope: whole files"; got != want {
+			t.Errorf("nil scope = %q, want %q", got, want)
+		}
+	}()
 	s := &diffScope{base: strings.Repeat("a", 40), head: strings.Repeat("b", 40), kept: 3, total: 7}
 	want := "scope: diff aaaaaaaaaaaa..bbbbbbbbbbbb, 3 of 7 refusals in the swept files"
 	if got := s.line("refusals"); got != want {
