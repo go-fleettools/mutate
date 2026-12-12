@@ -842,15 +842,20 @@ func holder() func(place) bool {
 	}
 }
 
-// callGraph is what the functions of the head call: the function (its file, NUL,
-// its receiver and name) -> its bare name and the names it calls.
-type callGraph struct {
-	fns    map[string]*fnRefusals
-	byName map[string][]*fnRefusals // per directory, NUL, bare name
-	reach  map[string]map[*fnRefusals]bool
-}
+// maxCallSteps bounds the calls one judgment follows, over every function it asks
+// about: past it no function reaches another, and a moved guard counts as removed.
+var maxCallSteps = 4_000_000
 
-func (g *callGraph) dir(fn string) string { f, _, _ := strings.Cut(fn, "\x00"); return path.Dir(f) }
+// callGraph is what the functions of the head call: the function (its file, NUL,
+// its receiver and name), and the functions the type checker resolved its calls to
+// (each spelled once, however many calls name it: see callEdges).
+type callGraph struct {
+	fns   map[string]*fnRefusals
+	edges map[string][]string
+	on    map[string][]bool // file -> the platforms that build it
+	reach map[string]map[string]bool
+	steps int
+}
 
 // callsOf reads the calls of the functions the head state holds, from the working
 // tree or from HEAD. A guard moved into a helper answers for the function that
@@ -861,7 +866,8 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 	if worktree {
 		ref = ""
 	}
-	out := &callGraph{fns: map[string]*fnRefusals{}, byName: map[string][]*fnRefusals{}, reach: map[string]map[*fnRefusals]bool{}}
+	out := &callGraph{fns: map[string]*fnRefusals{}, edges: map[string][]string{}, on: map[string][]bool{}, reach: map[string]map[string]bool{}}
+	srcs := map[string]map[string][]byte{} // per directory, the files read
 	files := map[string]bool{}
 	for fn := range head {
 		f, _, _ := strings.Cut(fn, "\x00")
@@ -878,41 +884,46 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
 		for name, fr := range fns {
 			out.fns[f+"\x00"+name] = fr
-			// A call spelled x.m() is a call of a method named m, and f() one of a
-			// function of the package: the two never answer for each other.
-			k := path.Dir(f) + "\x00" + fr.bare
-			if strings.Contains(name, ".") {
-				k = path.Dir(f) + "\x00." + fr.bare
-			}
-			out.byName[k] = append(out.byName[k], fr)
 		}
+		out.on[f] = builtOn(f, src)
+		if srcs[path.Dir(f)] == nil {
+			srcs[path.Dir(f)] = map[string][]byte{}
+		}
+		srcs[path.Dir(f)][f] = src
+	}
+	for _, dir := range slices.Sorted(maps.Keys(srcs)) {
+		maps.Copy(out.edges, callEdges(srcs[dir]))
 	}
 	return out, nil
 }
 
 // calls says whether the function from calls the function to, transitively among
-// the functions of one package (a directory).
+// the functions of one package (a directory) -- and on every platform that builds
+// from: a function that only another platform builds is no call of from's there
+// (on the others the name is a function that checks nothing, or none).
 func (g *callGraph) calls(from, to string) bool {
-	start, target := g.fns[from], g.fns[to]
-	if start == nil || target == nil {
+	if g.fns[from] == nil || g.fns[to] == nil {
 		return false
 	}
 	seen, done := g.reach[from]
 	if !done {
-		seen = map[*fnRefusals]bool{}
-		for queue := []*fnRefusals{start}; len(queue) > 0; queue = queue[1:] {
-			for _, name := range queue[0].calls {
-				for _, c := range g.byName[g.dir(from)+"\x00"+name] {
-					if !seen[c] {
-						seen[c] = true
-						queue = append(queue, c)
-					}
+		seen = map[string]bool{}
+		need := g.on[fileOf(from)]
+		for queue := []string{from}; len(queue) > 0 && need != nil && g.steps <= maxCallSteps; queue = queue[1:] {
+			for _, next := range g.edges[queue[0]] {
+				g.steps++
+				if on := g.on[fileOf(next)]; !seen[next] && on != nil && covers(on, need) {
+					seen[next] = true
+					queue = append(queue, next)
 				}
 			}
 		}
+		if g.steps > maxCallSteps {
+			seen = map[string]bool{} // work past the bound is no proof of a call
+		}
 		g.reach[from] = seen
 	}
-	return seen[target]
+	return seen[to]
 }
 
 // headNames is the names the head holds a function under, for the name the ledger
@@ -1312,12 +1323,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
 	went, same := make([]spot, len(gone)), make([]bool, len(gone))
+	// What the head holds, in order, read once: a guard that is gone asks it all, and
+	// sorting and splitting it per guard squares the work of a wide push.
+	type headID struct{ id, cond, body string }
+	headFns := slices.Sorted(maps.Keys(head))
+	headIDs := map[string][]headID{}
+	for _, fn := range headFns {
+		for _, id := range slices.Sorted(maps.Keys(head[fn])) {
+			cond, body, _ := strings.Cut(id, "\x00")
+			headIDs[fn] = append(headIDs[fn], headID{id, cond, body})
+		}
+	}
 	for i, g := range gone {
-		for _, fn := range slices.Sorted(maps.Keys(head)) {
-			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
-				cond, body, _ := strings.Cut(id, "\x00")
+		for _, fn := range headFns {
+			for _, h := range headIDs[fn] {
+				id, cond, body := h.id, h.cond, h.body
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				if gained <= 0 || (cond != g.cond && body != g.body) {
+				// Another function answers only for the condition that is gone: the
+				// same body under another condition is another question.
+				if gained <= 0 || (cond != g.cond && (body != g.body || fn != g.fn)) {
 					continue
 				}
 				// A guard in a function the one that lost its own never calls refuses

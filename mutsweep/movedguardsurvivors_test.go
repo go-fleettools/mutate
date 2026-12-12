@@ -35,9 +35,8 @@ func TestTheCallsOfAFileThatCannotBeReadAreAnError(t *testing.T) {
 // split or renamed one): it calls nothing, and that is no crash.
 func TestAFunctionTheGraphDoesNotHoldCallsNothing(t *testing.T) {
 	g := &callGraph{
-		fns:    map[string]*fnRefusals{"p/a.go\x00to": {bare: "to"}},
-		byName: map[string][]*fnRefusals{},
-		reach:  map[string]map[*fnRefusals]bool{},
+		fns:   map[string]*fnRefusals{"p/a.go\x00to": {bare: "to"}},
+		reach: map[string]map[string]bool{},
 	}
 	asked := func(from, to string) (calls bool) {
 		defer func() {
