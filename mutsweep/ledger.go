@@ -25,6 +25,9 @@ package main
 //     guard no sweep judged, or one a sweep found caught, and then amended away, was
 //     a draft that proved nothing: it removes nothing. A sweep of another branch or
 //     worktree, a boundary sweep and a sweep on a detached HEAD speak for nothing here.
+//     Neither does a sweep made at a commit the dropped one is not on a line with
+//     (a branch deleted and recreated under its name), and a commit a remote-tracking
+//     ref reaches was PUSHED: it is judged as at main, never by 3b.
 //     A verdict that is missing or not known is not caught (fail closed),
 //     and a guard the merge base holds is judged by the base, never by 3b. If the
 //     draft deleted the guard AND the test that caught it, the verdict still reads
@@ -83,7 +86,7 @@ package main
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
 //   - 3b trusts the last deletion sweep's verdict per (branch, file, function,
-//     condition, body); an entry filed before verdicts were kept has none and stays
+//     condition, body), filed with the commit it was swept at; an entry filed before verdicts were kept has none and stays
 //     refused, as does one swept under another branch name (branch -m) or on a
 //     detached HEAD: a fresh sweep settles it. The ledger is read, changed and
 //     written without a lock, so two sweeps at once can lose one's verdicts (a lost
@@ -198,7 +201,7 @@ type ledger struct {
 	Branches map[string][]ledgerEntry `json:"branches"`
 	// Verdicts is what the LAST DELETION sweep of a branch found for a guard, by the
 	// branch, the guard's file, function, condition and body (verdictKey). It is the
-	// link between an entry and its sweep: a draft guard only a dropped commit held
+	// link between an entry and its sweep, as "verdict@commit" (verdictValue): a draft guard only a dropped commit held
 	// is refused when that verdict is not "caught" (invariant 3b). An entry with no
 	// verdict here was filed before verdicts were, by hand, by a boundary sweep, on a
 	// detached HEAD, or under another branch name: it is not caught.
@@ -217,6 +220,18 @@ func verdictKey(branch, file, fn, cond, body string) string {
 // missing or not one this version knows.
 func heldBySweep(v string) bool {
 	return v == string(caught)
+}
+
+// verdictValue is what ledger.Verdicts files: the verdict and the commit the branch
+// was at when it was swept, so that a branch of the same name that never held that
+// commit (deleted and recreated, reset elsewhere) does not inherit it.
+func verdictValue(v, commit string) string { return v + "@" + commit }
+
+// heldAt says whether a filed value shows a guard live for a commit that comparable
+// accepts the swept commit of. A value with no commit (any older shape) is not held.
+func heldAt(val string, comparable func(commit string) bool) bool {
+	v, commit, ok := strings.Cut(val, "@")
+	return ok && commit != "" && heldBySweep(v) && comparable(commit)
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -458,7 +473,11 @@ func noteBranchAs(p string, src []byte, swept []result, deletion bool) error {
 			}
 		}
 	}
-	return addJudged(root, branch, add, found)
+	filed := make(map[string]string, len(found))
+	for k, v := range found {
+		filed[k] = verdictValue(v, commit)
+	}
+	return addJudged(root, branch, add, filed)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -1281,17 +1300,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			byID[id] = append(byID[id], k)
 		}
 	}
-	// notHeld says whether a sweep of the guard id in fn found it not caught, or left
-	// no verdict that says so: the answer for a guard only a dropped commit held. The
-	// sweeps of that function decide; where none asked about it there, those of the
-	// same content elsewhere do, and a single doubt among them stands.
-	notHeld := func(fn, id string) bool {
-		keys := byID[id]
-		if k := fn + "\x00" + id; byFn[k] {
-			keys = []string{k}
-		}
-		return slices.ContainsFunc(keys, func(k string) bool { return !heldBySweep(l.Verdicts[k]) })
-	}
 	if len(asked) == 0 {
 		return nil, nil
 	}
@@ -1311,11 +1319,55 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
+	// notHeld says whether a sweep of the guard id in fn found it not caught, or left
+	// no verdict that says so: the answer for a guard only the dropped commit d held.
+	// The sweeps of that function decide; where none asked about it there, those of
+	// the same content elsewhere do, and a single doubt among them stands. fn is the
+	// state's function, file NUL name: the verdictKey of this branch minus its name
+	// and its guard's content, so that the filing and the lookup agree. A verdict
+	// counts only if the commit it was swept at is on a line with d (an ancestor or a
+	// descendant): a branch recreated under the name never held that commit.
+	related := map[[2]string]bool{}
+	notHeld := func(fn, id, d string) bool {
+		on := func(commit string) bool {
+			k := [2]string{commit, d}
+			if ok, seen := related[k]; seen {
+				return ok
+			}
+			ok := commit == d
+			for _, pair := range [][2]string{{commit, d}, {d, commit}} {
+				if ok {
+					break
+				}
+				_, err := t.git("merge-base", "--is-ancestor", pair[0], pair[1])
+				ok = err == nil
+			}
+			related[k] = ok
+			return ok
+		}
+		keys := byID[id]
+		if k := cur + "\x00" + fn + "\x00" + id; byFn[k] {
+			keys = []string{k}
+		}
+		return slices.ContainsFunc(keys, func(k string) bool { return !heldAt(l.Verdicts[k], on) })
+	}
 	// ⛔ Asked even of a push with no commit yet: a branch reset to its base still
 	// held what its reflog says.
 	loose, err := t.droppedCommits(base)
 	if err != nil {
 		return unread(err)
+	}
+	// ⛔ A dropped commit that a remote-tracking ref reaches was pushed: invariant 3b
+	// is for a draft that never left this clone, and a pushed guard stays refused.
+	unpushed := map[string]bool{}
+	for chunk := range slices.Chunk(loose, lsChunk) {
+		out, err := t.git(append(append([]string{"rev-list", "--ignore-missing"}, chunk...), "--not", "--remotes")...)
+		if err != nil {
+			return unread(err)
+		}
+		for _, c := range strings.Fields(string(out)) {
+			unpushed[c] = true
+		}
 	}
 	for chunk := range slices.Chunk(loose, lsChunk) {
 		// The dropped commits name files the push may no longer name: those they
@@ -1405,18 +1457,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					}
 				}
 				n := len(top) - max(here, len(was[fn][id]))
-				if n > lacks && i >= len(commits) {
-					// A dropped commit made before a rebase started from the base of ITS
-					// day: what upstream held there, or took in and deleted since, is no
-					// removal of this push. Asked only of a commit that lacks something.
-					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
+				if n > lacks {
+					// A commit made before a rebase or a merge of the base started from the
+					// base of ITS day: what upstream held there, or took in and deleted or
+					// moved since, is no removal of this push -- of a commit of the push as
+					// of a dropped one. Asked only of a commit that lacks something.
+					rev := ""
+					if i < len(commits) {
+						rev = commits[i] // a commit of the push, made before a merge of the base
+					} else {
+						rev = loose[i-len(commits)]
+					}
+					up, err := t.upstream(rev, base, fn, id)
 					if err != nil {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
 					// ⛔ A copy only a commit the push dropped held, and that no sweep
 					// found live (invariant 3b), is a draft nothing showed to be dead.
-					if !notHeld(fn, id) {
+					if i >= len(commits) && unpushed[rev] && !notHeld(fn, id, rev) {
 						n = 0
 					}
 				}
