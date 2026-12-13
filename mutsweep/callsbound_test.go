@@ -598,7 +598,14 @@ func t() {
 // A checker that panics is an error that says so, not a graph.
 func TestACheckerThatPanicsIsAnErrorNotAGraph(t *testing.T) {
 	fset := token.NewFileSet()
-	err := checked("g", fset, []*ast.File{{}}, &types.Info{})
+	// A var spec with no names makes the checker index out of range: a panic the
+	// runtime raises in software. An empty *ast.File would make it dereference nil,
+	// a hardware fault that crashes the Go 1.27.5 runtime on windows under -race
+	// ("exception dispatched below goroutine stack bottom").
+	bad := &ast.File{Name: ast.NewIdent("g"), Decls: []ast.Decl{
+		&ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{&ast.ValueSpec{}}},
+	}}
+	err := checked("g", fset, []*ast.File{bad}, &types.Info{})
 	if err == nil || !strings.Contains(err.Error(), "type checker failed") {
 		t.Fatalf("a file the checker cannot read: err %v, want it to say the checker failed", err)
 	}
