@@ -9,9 +9,15 @@ package main
 // The trailer follows git-interpret-trailers(1): it must sit in the LAST paragraph
 // of the commit message; a line outside it is said, never read. It is read like
 // Refusal-Removed (removed.go), but only from the commits the push SENDS (the
-// refspecs of the gitpush, HEAD when it names none) that base does not hold, never
-// from a local commit the refspec leaves behind; and git replace refs are not
-// followed (gitOut).
+// refspecs of the gitpush; HEAD when it names none AND the configuration says git
+// sends HEAD: no remote.<name>.push, push.default simple/current/upstream; with
+// --all, --mirror, --tags, --prune or --delete the refs sent are unknown and a
+// survivor stays refused) that base does not hold, never from a local commit the
+// refspec leaves behind. The declaration must be in EVERY pushed ref that shares
+// a non-base commit with HEAD, below it or above it. Git replace refs, grafts
+// (GIT_GRAFT_FILE is an empty file) and the repository's core.commentChar and
+// trailer.separators are not followed (gitCmd). The git processes the citations
+// start are bounded for the whole push (maxEquivGit); over it the proof is refused.
 //
 //   - <file> is the repo-relative, slash-separated name of the file the sweep
 //     printed; <Func> is the enclosing function ("Name", or "Type.Name" for a
@@ -262,9 +268,18 @@ func pushedTips(root, refs string) []string {
 	}
 	words := strings.Fields(refs)
 	if len(words) == 0 {
+		// No refspec word: git sends what its CONFIGURATION says, and HEAD is only the
+		// default of the default. Anything else is unknown, so nothing is read.
+		if !sendsHEAD(root) {
+			return []string{}
+		}
 		return nil
 	}
 	if len(words) > maxPushedTips {
+		return []string{}
+	}
+	_, base, err := baseOf(root)
+	if err != nil {
 		return []string{}
 	}
 	tips := []string{}
@@ -278,13 +293,60 @@ func pushedTips(root, refs string) []string {
 		if err != nil || sha == "" {
 			continue
 		}
-		// Exit 0: HEAD is an ancestor of the tip (or the tip). Anything else: the tip
-		// does not carry the judged code.
-		if _, err := gitOut(root, "merge-base", "--is-ancestor", "HEAD", sha); err == nil {
+		if sharesPushedCommits(root, base, sha) {
 			tips = append(tips, sha)
 		}
 	}
 	return tips
+}
+
+// sharesPushedCommits says whether the tip carries code of the judged push: it holds
+// a commit the base does not, that HEAD holds too. That is true of a tip above HEAD,
+// of one below it (the survivor's own branch, with HEAD on the declaration), and of a
+// diverged one that shares such a commit. An error is "yes": a tip that cannot be
+// compared is not dropped from the intersection.
+func sharesPushedCommits(root, base, tip string) bool {
+	out, err := gitOut(root, "merge-base", "--all", "HEAD", tip)
+	if err != nil {
+		// Exit 1 with no output is "no common ancestor": unrelated histories share nothing.
+		return !exitedOne(err)
+	}
+	for _, m := range strings.Fields(string(out)) {
+		held, err := gitOut(root, "rev-list", "-n", "1", m, "^"+base)
+		if err != nil || strings.TrimSpace(string(held)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// exitedOne says whether a gitOut error is git's exit status 1 exactly (not 128, which
+// also starts with it): gitOut words it "git <args>: exit status N: <stderr>".
+func exitedOne(err error) bool {
+	return strings.Contains(err.Error(), ": exit status 1: ")
+}
+
+// sendsHEAD says whether a push with no refspec word sends HEAD, as far as the
+// configuration says: no remote.<name>.push (which names the refspecs, whatever the
+// branch) and a push.default that sends the current branch. A configuration that
+// cannot be read is "no".
+func sendsHEAD(root string) bool {
+	out, err := gitOut(root, "config", "--get-regexp", `^remote\..*\.push$`)
+	if err == nil && strings.TrimSpace(string(out)) != "" {
+		return false
+	}
+	if err != nil && !exitedOne(err) {
+		return false
+	}
+	out, err = gitOut(root, "config", "--get", "push.default")
+	if err != nil {
+		return exitedOne(err) // unset: simple
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "simple", "current", "upstream", "tracking":
+		return true
+	}
+	return false // matching, nothing, or a value this reading does not know
 }
 
 // maxPushedTips bounds the refspec words of one push that are resolved.
@@ -343,15 +405,27 @@ func (v *verdictOf) equivalent(f, dir, name string, src []byte, e entry) bool {
 		}
 	case !hasCitation(proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: its proof cites no path:line or path:line-line", equivalentKey, esc(f), esc(fn))}
-	case v.root != "" && !citationsOK(v.root, v.tips, f, proof):
+	case v.root != "" && !v.citationsOK(f, proof):
 		v.equivNote = []string{fmt.Sprintf("  %s for %s:%s is refused: none of its citations is a file of the pushed tree, or of a module go.mod requires (at its pinned version in GOMODCACHE), with the cited lines inside it (a proof of more than %d citations is refused whole)",
 			equivalentKey, esc(f), esc(fn), maxCitations)}
+		if v.budget.out {
+			v.equivNote = append(v.equivNote, fmt.Sprintf("  the citations of this push cost more than %d git processes: the proof was not read to the end, so it is refused (fewer survivors, citations or pushed refs per push)", maxEquivGit))
+		}
 	default:
 		v.allowed = append(v.allowed, fmt.Sprintf("mutant EQUIVALENT, allowed by %s (the guard stays in the code): %s:%d in %s  if %s  -- %s",
 			equivalentKey, esc(f), e.Line, esc(fn), fields(e.Cond), proof))
 		return true
 	}
 	return false
+}
+
+// citationsOK checks a proof against the budget the whole push shares: survivors x
+// citations x tips is bounded, not each factor alone.
+func (v *verdictOf) citationsOK(declFile, proof string) bool {
+	if v.budget == nil {
+		v.budget = &gitBudget{left: maxEquivGit}
+	}
+	return citationsBudgeted(v.root, v.tips, declFile, proof, v.budget)
 }
 
 // equivalentStale is the refusal lines for declarations that matched no survivor.

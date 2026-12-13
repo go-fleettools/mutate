@@ -66,11 +66,11 @@ func TestPushedTipsKeepsOnlyTheTipsThatCarryHEAD(t *testing.T) {
 	gitIn(t, work, "commit", "--allow-empty", "-m", "ahead")
 	ahead := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	tips := pushedTips(work, "HEAD HEAD~1:refs/heads/behind")
-	if len(tips) != 1 || tips[0] != ahead {
-		t.Errorf("tips = %v, want only HEAD %s: %s is an ancestor of HEAD, it does not hold it", tips, ahead, head)
+	if len(tips) != 2 || tips[0] != ahead || tips[1] != head {
+		t.Errorf("tips = %v, want HEAD %s and %s: a ref below HEAD publishes the commits it holds too", tips, ahead, head)
 	}
-	if tips := pushedTips(work, "HEAD~1"); tips == nil || len(tips) != 0 {
-		t.Errorf("tips = %#v, want empty: a push of HEAD~1 alone does not carry the judged HEAD", tips)
+	if tips := pushedTips(work, "HEAD~1"); len(tips) != 1 || tips[0] != head {
+		t.Errorf("tips = %#v, want [%s]: a push of HEAD~1 alone still publishes what it holds", tips, head)
 	}
 }
 

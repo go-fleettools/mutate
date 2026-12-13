@@ -121,6 +121,11 @@ var bareOptions = map[string]bool{
 	"--thin": true, "--no-thin": true, "--porcelain": true, "--progress": true, "--no-progress": true,
 }
 
+// widensPush are the options after which the refspec words are not the whole of
+// what is sent (--all, --mirror, --tags, --prune send refs no word names) or are not
+// refs that are sent at all (-d/--delete): the refs the push sends are unknown.
+var widensPush = map[string]bool{"--all": true, "--mirror": true, "--tags": true, "--prune": true, "-d": true, "--delete": true}
+
 // plainWord says whether a word of the command is only characters a shell hands to
 // the program unchanged and git reads as itself: no quote, comment, redirection,
 // expansion, glob or escape. The text is not run through a shell here, so a word
@@ -156,6 +161,8 @@ func refspecsOf(args []string) string {
 				return unparsableRefs
 			}
 		case strings.HasPrefix(a, "--") && strings.Contains(a, "="): // --opt=value
+		case widensPush[a]:
+			return unparsableRefs
 		case bareOptions[a]:
 		case strings.HasPrefix(a, "-"): // an option whose arity is unknown
 			return unparsableRefs
@@ -281,13 +288,20 @@ func resolveDir(dir, arg string) string {
 // the environment's: GIT_LITERAL_PATHSPECS turns `:(literal)f` into a file name,
 // and a config injected through GIT_CONFIG_* can swap any behaviour.
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-C", dir}, args...)...)
+	// The repository's own config decides what a trailer is (git-interpret-trailers(1):
+	// core.commentChar strips lines, trailer.separators says what separates a key), and
+	// git-config(1) says an empty value is not the default, so each is PINNED to the
+	// default a remote's reader has. Grafts (gitrepository-layout(5) info/grafts) give a
+	// commit local parents that a push never sends: read from a graft file that is empty.
+	pre := []string{"--no-replace-objects", "-c", "core.commentChar=#", "-c", "core.commentString=#", "-c", "trailer.separators=:", "-C", dir}
+	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if !gitEnvDropped(name) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, "GIT_GRAFT_FILE="+os.DevNull)
 	return cmd
 }
 
@@ -297,7 +311,7 @@ func gitEnvDropped(name string) bool {
 	case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 		"GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_COMMON_DIR",
-		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE":
 		return true
 	}
 	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
@@ -347,6 +361,7 @@ type verdictOf struct {
 	base       string              // the merge base the push is judged against
 	equiv      *equivalents        // the Mutant-Equivalent declarations of the push (equivalent.go)
 	tips       []string            // the commits the push sends (equivalent.go); nil: HEAD
+	budget     *gitBudget          // the git processes the citations of the whole push may start
 	equivRead  bool                // equiv holds the trailers, read on the first survivor
 	equivNote  []string            // what the refusal of the survivor just judged adds (equivalent.go)
 	equivStale []string            // declarations that matched no survivor: refused, whatever the waiver

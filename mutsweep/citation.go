@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -94,6 +95,39 @@ func lineCount(b []byte) int {
 // git processes per pushed tip, and the running time of the hook is not the author's
 // to choose.
 func citationsOK(root string, tips []string, declFile, proof string) bool {
+	return citationsBudgeted(root, tips, declFile, proof, &gitBudget{left: maxProofGit})
+}
+
+// maxProofGit bounds the git processes one proof may cost when it is checked alone;
+// maxEquivGit bounds all the proofs of one hook run (survivors x citations x tips).
+// A budget that runs out REFUSES the proof being read: it is never judged in part.
+const (
+	maxProofGit = 64
+	maxEquivGit = 256
+)
+
+// gitBudget counts the git processes the citations may start.
+type gitBudget struct {
+	left int
+	out  bool // a read was refused for want of budget
+}
+
+// git runs one git command against the budget.
+func (b *gitBudget) git(root string, args ...string) ([]byte, error) {
+	if b.left <= 0 {
+		b.out = true
+		return nil, errGitBudget
+	}
+	b.left--
+	return gitOut(root, args...)
+}
+
+var errGitBudget = errors.New("git budget of the citations exhausted")
+
+// citationsBudgeted is citationsOK drawing its git processes from b. The tips are
+// distinct, and the go.mod nearest the declared file is read once per tip, not once
+// per citation.
+func citationsBudgeted(root string, tips []string, declFile, proof string, b *gitBudget) bool {
 	if tips == nil {
 		tips = []string{"HEAD"}
 	}
@@ -101,15 +135,40 @@ func citationsOK(root string, tips []string, declFile, proof string) bool {
 	if len(cs) > maxCitations {
 		return false
 	}
-	for _, c := range cs {
-		if !cleanCitedPath(c.path) {
+	c := &citer{root: root, tips: distinct(tips), decl: declFile, b: b, mods: map[string]map[string]string{}}
+	for _, ct := range cs {
+		if !cleanCitedPath(ct.path) {
 			continue
 		}
-		if citedInTree(root, tips, c) || citedInModule(root, tips, declFile, c) {
+		if c.inTree(ct) || c.inModule(ct) {
 			return true
+		}
+		if b.out {
+			return false
 		}
 	}
 	return false
+}
+
+// distinct is s without its repeated words, in order.
+func distinct(s []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, w := range s {
+		if !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// citer is the state of one proof's check.
+type citer struct {
+	root, decl string
+	tips       []string
+	b          *gitBudget
+	mods       map[string]map[string]string // tip -> the modules its nearest go.mod requires
 }
 
 // inside says whether the cited range lies in a file of n lines.
@@ -117,13 +176,21 @@ func (c cite) inside(n int) bool { return c.from >= 1 && c.to >= c.from && c.to 
 
 // citedInTree: the file is a blob of a pushed commit and holds the lines.
 func citedInTree(root string, tips []string, c cite) bool {
-	for _, tip := range tips {
-		kind, err := gitOut(root, "cat-file", "-t", tip+":"+c.path)
-		if err != nil || strings.TrimSpace(string(kind)) != "blob" {
+	return (&citer{root: root, tips: tips, b: &gitBudget{left: maxProofGit}}).inTree(c)
+}
+
+// inTree is citedInTree: one `cat-file blob` per tip, which fails for a tree, a
+// gitlink or a missing path.
+func (r *citer) inTree(c cite) bool {
+	for _, tip := range r.tips {
+		blob, err := r.b.git(r.root, "cat-file", "blob", tip+":"+c.path)
+		if err != nil {
+			if r.b.out {
+				return false
+			}
 			continue
 		}
-		blob, err := gitOut(root, "show", tip+":"+c.path)
-		if err == nil && c.inside(lineCount(blob)) {
+		if c.inside(lineCount(blob)) {
 			return true
 		}
 	}
@@ -133,6 +200,10 @@ func citedInTree(root string, tips []string, c cite) bool {
 // nearestGoMod reads, at tip, the go.mod nearest to declFile: its own directory's,
 // then each parent's up to the repository root.
 func nearestGoMod(root, tip, declFile string) ([]byte, error) {
+	return nearestGoModB(&gitBudget{left: maxProofGit}, root, tip, declFile)
+}
+
+func nearestGoModB(b *gitBudget, root, tip, declFile string) ([]byte, error) {
 	// A declared file outside the tree (".." or absolute) names no directory of it:
 	// only the root's go.mod is left to try.
 	dir := path.Dir(path.Clean(filepath.ToSlash(declFile)))
@@ -142,8 +213,12 @@ func nearestGoMod(root, tip, declFile string) ([]byte, error) {
 	}
 	for n := len(parts); n >= 0; n-- {
 		p := strings.Join(append(parts[:n:n], "go.mod"), "/")
-		if b, err := gitOut(root, "show", tip+":"+p); err == nil {
-			return b, nil
+		out, err := b.git(root, "cat-file", "blob", tip+":"+p)
+		if err == nil {
+			return out, nil
+		}
+		if b.out {
+			return nil, err
 		}
 	}
 	return nil, os.ErrNotExist
@@ -212,17 +287,39 @@ func underDir(dir, file string) bool {
 // The go.mod is the one nearest the DECLARED file (declFile, repo-relative): a
 // nested module's own go.mod, else a parent's, up to the root.
 func citedInModule(root string, tips []string, declFile string, c cite) bool {
+	return (&citer{root: root, tips: tips, decl: declFile, b: &gitBudget{left: maxProofGit}, mods: map[string]map[string]string{}}).inModule(c)
+}
+
+// required is the modules the go.mod nearest the declared file requires at tip,
+// read once per tip.
+func (r *citer) required(tip string) (map[string]string, bool) {
+	if m, ok := r.mods[tip]; ok {
+		return m, m != nil
+	}
+	gomod, err := nearestGoModB(r.b, r.root, tip, r.decl)
+	if err != nil {
+		if !r.b.out {
+			r.mods[tip] = nil // no go.mod: nothing to read again
+		}
+		return nil, false
+	}
+	m := requiredModules(gomod)
+	r.mods[tip] = m
+	return m, true
+}
+
+func (r *citer) inModule(c cite) bool {
 	cache := modCacheDir()
 	if cache == "" {
 		return false
 	}
-	for _, tip := range tips {
-		gomod, err := nearestGoMod(root, tip, declFile)
-		if err != nil {
+	for _, tip := range r.tips {
+		req, ok := r.required(tip)
+		if !ok {
 			continue
 		}
 		best, ver := "", ""
-		for mod, v := range requiredModules(gomod) {
+		for mod, v := range req {
 			// A module path or a version the go command would refuse names no cache
 			// directory: "v1/../../x" is a walk out of GOMODCACHE, not a version.
 			if module.Check(mod, v) != nil {

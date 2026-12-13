@@ -912,9 +912,19 @@ Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
   function, and a bound one is preferred. The allowed message prints the line:
   `g.go:10 in Check  if n > 100  -- proof`.
 * Trailers are read only from the commits the push sends (`git log <pushed tips>
-  ^<base>`, the tips taken from the refspecs of the `gitpush`, HEAD when none),
-  never from `base..HEAD` when another ref is pushed. `git replace` refs are
-  ignored (`git --no-replace-objects` on every git call). The same declaration
+  ^<base>`, the tips taken from the refspecs of the `gitpush`), never from
+  `base..HEAD` when another ref is pushed. Every pushed ref that holds a commit
+  of the judged range must carry the declaration, a ref BELOW HEAD included (it
+  publishes the survivor too). With no refspec word the push is read as sending
+  HEAD only when the configuration says so (no `remote.<name>.push`, and
+  `push.default` unset, `simple`, `current` or `upstream`); `--all`, `--mirror`,
+  `--tags`, `--prune` and `-d` widen the push beyond its words, so they, and
+  more than 32 refspec words, read as "nothing nameable": no declaration answers.
+  `git replace` refs, `.git/info/grafts`, `core.commentChar` and `trailer.*`
+  settings are ignored (pinned on every git call). A push whose declarations cost
+  more than 256 git processes in all (64 for one proof) is refused, never judged in
+  part. A hook killed by the host's timeout blocks nothing: the bound exists so the
+  gate finishes first. The same declaration
   repeated in two commits counts once. A `Mutant-Equivalent:` line outside the
   last paragraph answers nothing, and the refusal says so. Control bytes (ESC and
   the like) of a declaration are printed as `\xNN`.

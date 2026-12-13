@@ -202,17 +202,22 @@ func TestPushedTipsAndTheRangeTheTrailersAreReadFrom(t *testing.T) {
 	if got := pushedTips(root, ""); got != nil {
 		t.Errorf("no refspec: tips = %v, want nil (HEAD)", got)
 	}
-	// HEAD~1 (head) does not hold HEAD: it cannot carry the judged code, so only
-	// the tip that does is kept (TestPushedTipsKeepsOnlyTheTipsThatCarryHEAD).
+	root0 := strings.TrimSpace(gitIn(t, root, "rev-list", "--max-parents=0", "HEAD"))
+	gitIn(t, root, "update-ref", "refs/remotes/origin/main", root0)
+	// HEAD~1 (head) is below HEAD: it carries the judged code too, if the base does
+	// not hold it, so it is kept beside HEAD (TestReview69Sec3ASurvivorBranchBelowHEAD...).
 	tip := strings.TrimSpace(gitIn(t, root, "rev-parse", "HEAD"))
+	want := []string{tip}
+	if head != root0 {
+		want = []string{head, tip}
+	}
 	tips := pushedTips(root, "+HEAD~1:refs/heads/f +HEAD:refs/heads/g :gone -bad main* nonesuch")
-	if !reflect.DeepEqual(tips, []string{tip}) {
-		t.Errorf("tips = %v, want [%s]", tips, tip)
+	if !reflect.DeepEqual(tips, want) {
+		t.Errorf("tips = %v, want %v", tips, want)
 	}
 	if got := pushedTips(root, ":gone"); got == nil || len(got) != 0 {
 		t.Errorf("a push that sends nothing nameable: tips = %#v, want empty and non-nil", got)
 	}
-	root0 := strings.TrimSpace(gitIn(t, root, "rev-list", "--max-parents=0", "HEAD"))
 	q, err := loadEquivalents(root, root0, head)
 	if err != nil || len(q.decls) != 0 {
 		t.Errorf("a declaration of a commit the push leaves behind was read: %v %v", q, err)
