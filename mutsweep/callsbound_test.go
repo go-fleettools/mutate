@@ -489,6 +489,112 @@ func panicEnds(x bool) {
 	}
 }
 
+func liveNames(info *types.Info, f *ast.File, fn string) (out []string) {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == fn {
+			liveCalls(info, fd.Body, func(c *ast.CallExpr) {
+				if id, ok := c.Fun.(*ast.Ident); ok {
+					out = append(out, id.Name)
+				}
+			})
+		}
+	}
+	return out
+}
+
+// A default clause is always reached, a case after a fallthrough is reached
+// whatever its value, and a case whose constant differs from a constant tag is not.
+func TestSwitchClausesReachedByDefaultAndByFallthrough(t *testing.T) {
+	src := `package g
+
+func a() {}
+func b() {}
+func c() {}
+
+func def() {
+	switch 1 {
+	case 2:
+		b()
+	default:
+		a()
+	}
+}
+
+func fell() {
+	switch 1 {
+	case 1:
+		fallthrough
+	case 2:
+		a()
+	case 3:
+		b()
+	}
+}
+
+func tagless() {
+	switch {
+	case false:
+		b()
+	default:
+		a()
+	}
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "a.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}}
+	conf.Check("g", fset, []*ast.File{f}, info)
+	for fn, want := range map[string][]string{
+		"def":     {"a"},
+		"fell":    {"a"},
+		"tagless": {"a"},
+	} {
+		if got := liveNames(info, f, fn); !slices.Equal(got, want) {
+			t.Errorf("%s: live calls %q, want %q", fn, got, want)
+		}
+	}
+}
+
+// Without type information a literal false or true still decides a branch.
+func TestLiteralConditionsDecideWithoutTypes(t *testing.T) {
+	src := `package g
+
+func a() {}
+func b() {}
+func c() {}
+
+func f() {
+	if false {
+		a()
+	}
+	b()
+}
+
+func t() {
+	if true {
+		a()
+	} else {
+		c()
+	}
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "a.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := liveNames(nil, f, "f"); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("f: live calls %q, want [b]", got)
+	}
+	if got := liveNames(nil, f, "t"); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("t: live calls %q, want [a]", got)
+	}
+}
+
 // A checker that panics is an error that says so, not a graph.
 func TestACheckerThatPanicsIsAnErrorNotAGraph(t *testing.T) {
 	fset := token.NewFileSet()
