@@ -23,6 +23,19 @@ func TestAFunctionThatGainsAResultKeepsItsGuardsInTheHook(t *testing.T) {
 	}
 }
 
+// A deleted function's guard is answered by a NEW function only with the same
+// body, exactly: an unrelated function with the same condition and one more
+// leading zero result is not that guard.
+func TestAnUnrelatedNewFunctionWithAnExtraZeroDoesNotAnswerADeletedGuard(t *testing.T) {
+	base := arityFn("(int, error)", "return 0, ErrA", "return 0, ErrA")
+	head := strings.Replace(arityFn("(int, int, error)", "return 0, 0, ErrA", "return 0, 0, ErrA"), "func F(", "func G(", 1)
+	v := judged(t, removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head}))
+	want := []string{"g.go:F  if a < 0", "g.go:F  if b < 0"}
+	if got := removedOf(v); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("removed = %q, want %q", got, want)
+	}
+}
+
 func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 	sig2, sig3 := "(int, error)", "(int, int, error)"
 	for _, tc := range []struct {
@@ -55,6 +68,19 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		{"a zero code is lost",
 			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"), arityFn("error", "return ErrA", "return ErrA"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+		// The shape of the block decides, not only its results: the same results behind
+		// other code are a changed refusal, at a gained arity or an unchanged one.
+		{"the same results behind other code, one result gained",
+			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "x := 1; _ = x; return nil, nil, err", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"the same results behind other code, arity unchanged",
+			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig2, "x := 1; _ = x; return nil, err", "return nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		// The value added in front of every kept result must be a zero: a non-zero
+		// one changes what the function returns on the refusal.
+		{"a non-zero value added in front of every kept result",
+			arityFn(sig2, "return ts, err", "return ts, err"), arityFn(sig3, "return sk, ts, err", "return sk, ts, err"),
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		// A function literal in a return is compared exactly: the added nil would be
 		// held for any other result, so this is the row that the `!plain` guard of

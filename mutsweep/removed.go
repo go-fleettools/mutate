@@ -571,9 +571,11 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		now := head[file][key]
 		if now == nil {
 			// The function is gone, renamed, or moved to another file: its
-			// refusals are answered only by the same refusal in a NEW function.
+			// refusals are answered only by the same refusal in a NEW function,
+			// token for token (not sameBody: a function that gained results keeps its
+			// key, so an unrelated new one with an extra zero is not the same guard).
 			for _, b := range was.refs {
-				if !take(&pool, func(r ref) bool { return r.cond == b.cond && sameBody(b, r) }) {
+				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
 					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
