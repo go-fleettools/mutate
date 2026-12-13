@@ -143,9 +143,8 @@ func citationsBudgeted(root string, tips []string, declFile, proof string, b *gi
 		if c.inTree(ct) || c.inModule(ct) {
 			return true
 		}
-		if b.out {
-			return false
-		}
+		// No early exit once the budget is out: every later git read is refused too,
+		// so the rest of the loop can only fail.
 	}
 	return false
 }
@@ -185,9 +184,6 @@ func (r *citer) inTree(c cite) bool {
 	for _, tip := range r.tips {
 		blob, err := r.b.git(r.root, "cat-file", "blob", tip+":"+c.path)
 		if err != nil {
-			if r.b.out {
-				return false
-			}
 			continue
 		}
 		if c.inside(lineCount(blob)) {
@@ -216,9 +212,6 @@ func nearestGoModB(b *gitBudget, root, tip, declFile string) ([]byte, error) {
 		out, err := b.git(root, "cat-file", "blob", tip+":"+p)
 		if err == nil {
 			return out, nil
-		}
-		if b.out {
-			return nil, err
 		}
 	}
 	return nil, os.ErrNotExist
@@ -292,20 +285,15 @@ func citedInModule(root string, tips []string, declFile string, c cite) bool {
 
 // required is the modules the go.mod nearest the declared file requires at tip,
 // read once per tip.
-func (r *citer) required(tip string) (map[string]string, bool) {
+func (r *citer) required(tip string) map[string]string {
 	if m, ok := r.mods[tip]; ok {
-		return m, m != nil
+		return m
 	}
-	gomod, err := nearestGoModB(r.b, r.root, tip, r.decl)
-	if err != nil {
-		if !r.b.out {
-			r.mods[tip] = nil // no go.mod: nothing to read again
-		}
-		return nil, false
-	}
+	// No go.mod, or one the budget refused to read, requires nothing.
+	gomod, _ := nearestGoModB(r.b, r.root, tip, r.decl)
 	m := requiredModules(gomod)
 	r.mods[tip] = m
-	return m, true
+	return m
 }
 
 func (r *citer) inModule(c cite) bool {
@@ -314,12 +302,8 @@ func (r *citer) inModule(c cite) bool {
 		return false
 	}
 	for _, tip := range r.tips {
-		req, ok := r.required(tip)
-		if !ok {
-			continue
-		}
 		best, ver := "", ""
-		for mod, v := range req {
+		for mod, v := range r.required(tip) {
 			// A module path or a version the go command would refuse names no cache
 			// directory: "v1/../../x" is a walk out of GOMODCACHE, not a version.
 			if module.Check(mod, v) != nil {

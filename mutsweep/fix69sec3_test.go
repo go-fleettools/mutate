@@ -55,6 +55,38 @@ func TestSendsHEADFollowsTheConfiguration(t *testing.T) {
 	}
 }
 
+// A configuration git fails to read (not "unset", which is exit 1) is not a reading
+// that HEAD is sent.
+func TestSendsHEADUnreadableConfigurationIsNo(t *testing.T) {
+	old := gitOut
+	defer func() { gitOut = old }()
+	for _, tc := range []struct {
+		name  string
+		first error
+		then  error
+	}{
+		{"regexp read fails", errors.New("git config: exit status 128: bad"), nil},
+		{"push.default read fails", errors.New("git config: exit status 1: "), errors.New("git config: exit status 128: bad")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := 0
+			gitOut = func(dir string, args ...string) ([]byte, error) {
+				n++
+				if n == 1 {
+					return nil, tc.first
+				}
+				if tc.then == nil {
+					return []byte("simple\n"), nil // what a guard-less reading would go on to accept
+				}
+				return nil, tc.then
+			}
+			if sendsHEAD(t.TempDir()) {
+				t.Error("sendsHEAD = true on a configuration that could not be read")
+			}
+		})
+	}
+}
+
 func TestSharesPushedCommitsUnrelatedTipIsDropped(t *testing.T) {
 	work := newPushRepo(t)
 	_, base, err := baseOf(work)
@@ -94,6 +126,17 @@ func TestTrailerSeparatorsConfigDoesNotChangeTheParse(t *testing.T) {
 	}
 	if strings.TrimSpace(string(got)) != "a:b: c: d" {
 		t.Errorf("trailer value = %q with trailer.separators set, want the colon reading", got)
+	}
+}
+
+// A push whose base cannot be found has no range to compare the tips against: it
+// resolves nothing (empty, non-nil), it does not keep every tip.
+func TestPushedTipsWithoutABaseKeepsNone(t *testing.T) {
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-b", "main")
+	gitIn(t, dir, "commit", "--allow-empty", "-m", "one")
+	if tips := pushedTips(dir, "HEAD"); tips == nil || len(tips) != 0 {
+		t.Errorf("tips = %#v, want an empty non-nil list: no base, no comparison", tips)
 	}
 }
 

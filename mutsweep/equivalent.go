@@ -100,11 +100,10 @@ func fields(s string) string { return esc(strings.Join(strings.Fields(s), " ")) 
 // parseDecl reads "<file>:<Func>[@<line>]:<mutation>: <proof>" (what follows the
 // key). Nil for a value that is not of that form.
 func parseDecl(value string) *equivalent {
-	parts := strings.SplitN(value, ":", 3)
-	if len(parts) != 3 {
-		return nil
-	}
-	file, fn, rest := esc(strings.TrimSpace(parts[0])), esc(strings.TrimSpace(parts[1])), fields(parts[2])
+	// A value with fewer than two colons leaves a part empty, which is refused below.
+	file, afterFile, _ := strings.Cut(value, ":")
+	fn, afterFn, _ := strings.Cut(afterFile, ":")
+	file, fn, rest := esc(strings.TrimSpace(file)), esc(strings.TrimSpace(fn)), fields(afterFn)
 	if file == "" || fn == "" || rest == "" {
 		return nil
 	}
