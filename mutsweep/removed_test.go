@@ -620,7 +620,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		// judgeFile shows HEAD:g.go first; the second is the package's.
 		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, "HEAD") },
 			"NOT JUDGED g.go: "},
-		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
+		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 1 },
 			"NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
 			"NOT JUDGED refusals removed: "},
