@@ -32,8 +32,20 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 	}{
 		{"nil, err gains a nil",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "return nil, nil, err", "return nil, nil, nil"), nil},
-		{"a local added to the leading results",
-			arityFn(sig2, "return ts, nil", "return ts, nil"), arityFn(sig3, "return ts, sk, nil", "return ts, sk, nil"), nil},
+		{"a zero added in front of a kept value",
+			arityFn(sig2, "return ts, err", "return ts, err"), arityFn(sig3, "return nil, ts, err", "return false, ts, err"), nil},
+		{"a zero string and a zero number added",
+			arityFn(sig2, "return ts, err", "return ts, err"), arityFn(sig3, "return \"\", 0, ts, err", "return 0.0, \"\", ts, err"), nil},
+		// A leading value that changed is a changed return, whatever the arity.
+		{"false made true",
+			arityFn(sig2, "return false, nil", "return false, nil"), arityFn(sig2, "return true, nil", "return false, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"one identifier swapped for another",
+			arityFn(sig2, "return x, err", "return x, err"), arityFn(sig2, "return y, err", "return x, err"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"a local added beside a kept value is a changed return",
+			arityFn(sig2, "return ts, nil", "return ts, nil"), arityFn(sig3, "return ts, sk, nil", "return ts, sk, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		{"err alone becomes nil, err",
 			arityFn("error", "return err", "return err"), arityFn(sig2, "return nil, err", "return nil, err"), nil},
 		// Controls.

@@ -276,22 +276,26 @@ func alwaysTrue(e ast.Expr) bool {
 //
 // The arity of a return is not part of it (#80): a function that gains a result
 // makes `return nil, err` into `return nil, nil, err`, and both still refuse with
-// err. A return of two or more results is read as its LAST result alone when
-// every other result is a zero value (nil, false, 0, "") or an identifier; any
-// other leading result (a call, a non-zero literal) keeps the return as written.
+// err. Only the zero values (nil, false, 0, "") at the LEFT of a return of two
+// or more results are dropped, never the last result: `return nil, nil, err` and
+// `return err` read alike, `return x, err` and `return nil, x, err` read alike
+// (compared from the right, the added results are zeros), but `return x, err`
+// and `return y, err`, or `return false, nil` and `return true, nil`, differ.
 func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
 	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
 	var text []byte
 	from := start
 	ast.Inspect(b, func(n ast.Node) bool {
 		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) > 1 {
-			last := r.Results[len(r.Results)-1]
-			if slices.ContainsFunc(r.Results[:len(r.Results)-1], func(e ast.Expr) bool { return !leadingResult(e) }) {
-				return true
+			k := 0 // leading zero values; the last result is never one of them
+			for k < len(r.Results)-1 && zeroResult(r.Results[k]) {
+				k++
 			}
-			cutFrom, cutTo := fset.Position(r.Results[0].Pos()).Offset, fset.Position(last.Pos()).Offset
-			text = append(append(text, src[from:cutFrom]...), ' ')
-			from = cutTo
+			if k > 0 {
+				cutFrom, cutTo := fset.Position(r.Results[0].Pos()).Offset, fset.Position(r.Results[k].Pos()).Offset
+				text = append(append(text, src[from:cutFrom]...), ' ')
+				from = cutTo
+			}
 		}
 		return true
 	})
@@ -314,13 +318,13 @@ func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
 	}
 }
 
-// leadingResult says whether e may stand before the last result of a return
-// without being part of what the refusal says: an identifier (nil, false, a
-// local) or the zero literal of a number or a string.
-func leadingResult(e ast.Expr) bool {
+// zeroResult says whether e is a zero value a signature may add before the
+// last result of a return: nil, false, or the zero literal of a number or a
+// string.
+func zeroResult(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.Ident:
-		return true
+		return x.Name == "nil" || x.Name == "false"
 	case *ast.BasicLit:
 		return x.Value == "0" || x.Value == `""` || x.Value == "``" || x.Value == "0.0"
 	}
