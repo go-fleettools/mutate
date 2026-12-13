@@ -56,6 +56,18 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 		{"a zero code is lost",
 			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"), arityFn("error", "return ErrA", "return ErrA"),
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+		// A function literal in a return is compared exactly: the added nil would be
+		// held for any other result, so this is the row that the `!plain` guard of
+		// bodyShape decides.
+		{"a function literal in a return is compared exactly",
+			arityFn(sig2, "return nil, func() error { return ErrA }()", "return nil, nil"),
+			arityFn(sig3, "return nil, nil, func() error { return ErrA }()", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		// An unchanged guard is the same refusal even when its return holds a
+		// function literal (which has no shape): equal bodies are decided first.
+		{"an unchanged guard with a function literal stays",
+			arityFn(sig2, "return nil, func() error { return ErrA }()", "return nil, nil"),
+			arityFn(sig3, "return nil, func() error { return ErrA }()", "return nil, nil"), nil},
 		// Controls.
 		{"the return replaced by an assignment",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "x := 1; _ = x", "return nil, nil, nil"),
