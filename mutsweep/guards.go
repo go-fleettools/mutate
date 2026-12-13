@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -306,6 +307,18 @@ func partitionByBuild(dir string, paths []string) (in, excluded []string, err er
 		}
 	}
 	return in, excluded, nil
+}
+
+// matchBlob says whether the go tool would compile the file name holding src for
+// the platform this process is pointed at, deciding on src ALONE: the file name
+// and the build constraints it states, never what the working tree holds under
+// that name (an uncommitted edit must not decide whether a commit is judged).
+func matchBlob(name string, src []byte) (bool, error) {
+	ctx := build.Default
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(src)), nil
+	}
+	return ctx.MatchFile(".", name)
 }
 
 // excludedError says what an excluded file means, because the number it would

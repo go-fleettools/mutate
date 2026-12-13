@@ -641,11 +641,17 @@ func touchedFiles(root, base string, worktree bool) ([]string, error) {
 func judgedFilesZ(list string) []string {
 	var out []string
 	for _, n := range strings.Split(list, "\x00") {
-		if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n) {
+		if judgedName(n) {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// judgedName says whether the gate judges a file of this name: a Go file that is
+// not a test and not under testdata/ or vendor/.
+func judgedName(n string) bool {
+	return strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n)
 }
 
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push

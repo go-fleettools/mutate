@@ -143,13 +143,27 @@ func TestWhereTheGateCannotReadItSaysNotJudged(t *testing.T) {
 			t.Errorf("waived: exit %d, %q, %q", code, msg, why)
 		}
 	})
-	t.Run("committed but missing from the working tree", func(t *testing.T) { // :235
+	t.Run("committed but missing from the working tree is judged from the commit", func(t *testing.T) {
 		work := newPushRepo(t)
 		if err := os.Remove(filepath.Join(work, "g.go")); err != nil {
 			t.Fatal(err)
 		}
+		code, _, why := hookOn(t, work, "gitpush")
+		if code != 2 || !strings.Contains(why, "g.go") || strings.Contains(why, "NOT JUDGED") {
+			t.Errorf("exit %d, %q", code, why)
+		}
+	})
+	t.Run("committed source whose header does not read", func(t *testing.T) {
+		work := newPushRepo(t)
+		gitIn(t, work, "checkout", "main")
+		gitIn(t, work, "checkout", "-b", "noheader")
+		if err := os.WriteFile(filepath.Join(work, "nohdr.go"), []byte("not go at all\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, work, "add", "nohdr.go")
+		gitIn(t, work, "commit", "-m", "no package clause")
 		code, msg, _ := hookOn(t, work, "gitpush")
-		if code != 0 || !strings.Contains(msg, "NOT JUDGED g.go") {
+		if code != 0 || !strings.Contains(msg, "NOT JUDGED nohdr.go") {
 			t.Errorf("exit %d, %q", code, msg)
 		}
 	})

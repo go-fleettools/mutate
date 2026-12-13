@@ -305,11 +305,14 @@ func pushedFiles(list []byte) ([]pushedFile, error) {
 			return nil, fmt.Errorf("git diff --raw -z: %q has no name", toks[i])
 		}
 		f := pushedFile{path: toks[i+names], mode: meta[1]}
-		if names == 2 {
+		// ⛔ A rename's old name counts only when the gate judges it: a file
+		// renamed from x_test.go or testdata/x.go was never swept, so it is
+		// wholly new, and diffing the rename would show it as unchanged.
+		if names == 2 && judgedName(toks[i+1]) {
 			f.old = toks[i+1]
 		}
 		i += names
-		if strings.HasSuffix(f.path, ".go") && !strings.HasSuffix(f.path, "_test.go") && !underSkippedDir(f.path) {
+		if judgedName(f.path) {
 			out = append(out, f)
 		}
 	}
@@ -482,12 +485,15 @@ func judgeFile(v *verdictOf, base string, pf pushedFile) {
 		return
 	}
 	d, name := filepath.Join(v.root, filepath.Dir(f)), filepath.Base(f)
-	in, _, err := partitionByBuild(d, []string{name})
+	// d only names the file for the parser: nothing is read from it.
+	// ⛔ The constraint is read from the committed blob, as the refusals are: an
+	// uncommitted edit, or a file absent from the working tree, decides nothing.
+	in, err := matchBlob(name, src)
 	if err != nil {
 		v.unjudged = append(v.unjudged, f+": "+err.Error())
 		return
 	}
-	if len(in) == 0 {
+	if !in {
 		return // the native build leaves it out, so no native sweep could judge it
 	}
 	gs, err := guardsIn(d, name, src, false)
