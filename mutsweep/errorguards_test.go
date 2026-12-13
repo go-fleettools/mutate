@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Survivors of the narrowed sweep (ledger.go:707, 727, 895 and removed.go:629),
@@ -62,6 +65,57 @@ func TestACallGraphOfAPackageThatDoesNotCheckIsAnErrorNamingIt(t *testing.T) {
 	g, err := tr.callsOf(state{"p/a.go\x00f": nil}, true)
 	if err == nil || g != nil || !strings.HasPrefix(err.Error(), "p: ") {
 		t.Errorf("graph %+v, error %v; want none and an error that starts with %q", g, err, "p: ")
+	}
+}
+
+// hook.go:515. The climb to the module root ends at the repository root, and at
+// the top of the filesystem where the root is not above it. Without the stop the
+// loop never ends, which a sweep reads as a crash of the whole run: the answer is
+// asked under a clock so that a missing stop is an assertion, not a hang.
+func TestTheClimbToTheModuleRootStopsAtTheRootAndAtTheTop(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asked := func(dir, top string) (string, bool) {
+		got := make(chan string, 1)
+		go func() { got <- moduleRoot(dir, top) }()
+		select {
+		case g := <-got:
+			return g, true
+		case <-time.After(5 * time.Second):
+			return "", false
+		}
+	}
+	if g, ok := asked(deep, root); !ok || g != root {
+		t.Errorf("no go.mod below the repository root: got %q (answered %v), want %q", g, ok, root)
+	}
+	const elsewhere = "/not-above-the-directory"
+	if g, ok := asked(deep, elsewhere); !ok || g != elsewhere {
+		t.Errorf("a root that is not above the directory: got %q (answered %v), want %q", g, ok, elsewhere)
+	}
+}
+
+// removed.go:774. Where only the read of the trailers fails (the messages are
+// readable), the removal is NOT JUDGED and the judgment stops there: the removed
+// guard is not listed as an ordinary removal that nobody answered for, and no
+// stray-trailer read goes on from a failed one.
+func TestAFailedTrailerReadStopsTheJudgmentOfRemovalsAndIsSaid(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
+	withGit(t, func(args []string) ([]byte, error, bool) {
+		if args[0] == "log" && slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "--format=%(trailers:") }) {
+			return nil, errors.New("git said no"), true
+		}
+		return nil, nil, false
+	})
+	v := judged(t, work)
+	said := false
+	for _, f := range v.failed {
+		said = said || strings.HasPrefix(f, "refusals removed: ") && strings.Contains(f, "git said no")
+	}
+	if !said || len(v.removed) != 0 || len(v.allowed) != 0 {
+		t.Errorf("failed %q removed %q allowed %q; want the failure said and nothing judged", v.failed, removedOf(v), v.allowed)
 	}
 }
 
