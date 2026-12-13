@@ -600,13 +600,22 @@ type trees struct {
 	owns    map[string]state    // dropped commit -> its tree (pushedGone reads each once)
 }
 
-// remoteTip is a remote-tracking tip of the branch under push: the commits it holds
-// that the remote's default branch does not, and its tree over the push's files.
+// remoteTip is a commit a remote-tracking ref of the branch under push pointed at
+// (now or earlier, per its reflog): which dropped commits it holds (asked one at a
+// time, never listed), and, once read, its tree over the push's files.
 type remoteTip struct {
-	holds  map[string]bool
-	st     state
-	unlike map[string]bool // the files that differ between the tip and the default branch
+	sha      string
+	holds    map[string]bool // dropped commit -> the tip holds it (the answers so far)
+	loaded   bool            // st, unlike and noExcuse were read
+	st       state
+	unlike   map[string]bool // the files that differ between the tip and the default branch
+	noExcuse bool            // the tip changed a file the push does not name
 }
+
+// maxTips bounds the commits one remote-tracking ref is read at: its newest
+// maxTips distinct entries the reflog says git wrote. An older one is not read, and
+// excuses nothing (fail-closed).
+var maxTips = 16
 
 // gitFed is gitOut for a git that reads what it is asked on its standard input:
 // one process for any number of questions. A variable, as gitOut is.
@@ -814,62 +823,139 @@ func (t *trees) pushed(rev string, moves [][2]string, base, fn, id string) (int,
 //     branch changed since is refused too: nothing here tells that from a removal
 //     not merged, and the author's trailer lifts it.
 //
+// The tips are the entries of the REFLOG of each own remote-tracking ref (newest
+// maxTips distinct commits), not only the ref's current value: a force-push after a
+// squash-reset moves the ref off the draft, whose entry stays. A ref belongs to this
+// branch only when it is exactly <configured remote>/<branch>: a remote named `o/p`
+// is never the tip of `p/feature`. Known limit, fail-closed: `git fetch --prune` or
+// a deleted remote branch deletes the ref and its reflog, so a pruned branch excuses
+// nothing (the author's Refusal-Removed trailer lifts it), and an entry older than
+// maxTips is not read.
+//
 // A tip that fails any of them gives no excuse. Another branch's tip never counts.
 func (t *trees) remoteTips() ([]*remoteTip, error) {
 	if t.tipsOK {
 		return t.tips, nil
 	}
-	out, err := t.git("rev-parse", "--abbrev-ref", "HEAD")
+	// ⛔ The FULL name: `--abbrev-ref` prints `heads/<b>` when a tag has the name of
+	// the branch, and no tip was found. Only a branch has tips (HEAD is detached).
+	out, err := t.git("rev-parse", "--symbolic-full-name", "HEAD")
 	if err != nil {
 		return nil, err
 	}
-	branch := strings.TrimSpace(string(out))
-	refs := []byte(nil)
-	if branch != "HEAD" {
-		if refs, err = t.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes"); err != nil {
-			return nil, err
-		}
-	}
+	branch, onBranch := strings.CutPrefix(strings.TrimSpace(string(out)), "refs/heads/")
 	var tips []*remoteTip
-	for line := range strings.SplitSeq(string(refs), "\n") {
-		sha, ref, ok := strings.Cut(line, " ")
-		rest, under := strings.CutPrefix(ref, "refs/remotes/")
-		_, name, remote := strings.Cut(rest, "/")
-		if !ok || !under || !remote || name != branch {
-			continue
-		}
-		tip, err := t.remoteTip(sha, ref)
+	if onBranch {
+		rs, err := t.git("remote")
 		if err != nil {
 			return nil, err
 		}
-		if tip != nil {
-			tips = append(tips, tip)
+		remotes := strings.Split(strings.TrimSpace(string(rs)), "\n")
+		refs, err := t.git("for-each-ref", "--format=%(refname)", "refs/remotes")
+		if err != nil {
+			return nil, err
+		}
+		for ref := range strings.SplitSeq(string(refs), "\n") {
+			if !ownTip(ref, branch, remotes) {
+				continue
+			}
+			got, err := t.tipsOf(ref)
+			if err != nil {
+				return nil, err
+			}
+			tips = append(tips, got...)
 		}
 	}
 	t.tips, t.tipsOK = tips, true
 	return tips, nil
 }
 
-// remoteTip reads the tip sha, named ref, or nil when it gives no excuse.
-func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
-	why, err := t.git("log", "-g", "-n", "1", "--format=%gs", ref, "--")
+// ownTip says whether ref is the remote-tracking ref of branch under exactly one of
+// the configured remotes. A remote name may hold a "/" (`a/b` has `refs/remotes/a/b/x`
+// for its branch `x`), so the ref is never split at its first one: it is the ref of
+// the remote whose name is its prefix, and when two remotes' names are (`a` and
+// `a/b`), git itself cannot tell which this is, and it is nobody's.
+func ownTip(ref, branch string, remotes []string) bool {
+	rest, under := strings.CutPrefix(ref, "refs/remotes/")
+	if !under {
+		return false
+	}
+	var of []string
+	for _, r := range remotes {
+		if r != "" && strings.HasPrefix(rest, r+"/") {
+			of = append(of, r)
+		}
+	}
+	return len(of) == 1 && rest == of[0]+"/"+branch
+}
+
+// gitWroteRef says whether the subject of a reflog entry is one git itself writes
+// when it moves a remote-tracking ref: a fetch (`fetch origin: ...`, or `pull: ...`
+// when pull ran it), a push, or the clone that created it. A plain `update-ref`
+// leaves no such subject.
+func gitWroteRef(subject string) bool {
+	for _, p := range []string{"fetch", "pull", "update by push", "clone: from"} {
+		if strings.HasPrefix(subject, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// tipsOf are the commits the remote-tracking ref pointed at, newest first, that git
+// wrote there (see gitWroteRef): its reflog, git-reflog(1). A squash-merged branch
+// is rewritten and pushed again, which leaves the ref at a commit that no longer
+// holds the drafts it once held; the entry before still does. A ref git deleted (a
+// fetch --prune) takes its reflog with it, and nothing is read.
+func (t *trees) tipsOf(ref string) ([]*remoteTip, error) {
+	log, err := t.git("log", "-g", "-n", fmt.Sprint(maxReflog), "--format=%H%x09%gs", ref, "--")
 	if err != nil {
 		return nil, err
 	}
-	if s := string(why); !strings.HasPrefix(s, "fetch") && !strings.HasPrefix(s, "update by push") {
-		return nil, nil
+	var tips []*remoteTip
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(string(log), "\n") {
+		sha, why, _ := strings.Cut(line, "\t")
+		if sha == "" || seen[sha] || !gitWroteRef(why) {
+			continue
+		}
+		seen[sha] = true
+		if len(tips) == maxTips {
+			break
+		}
+		tips = append(tips, &remoteTip{sha: sha, holds: map[string]bool{}})
 	}
-	set, err := t.git("rev-list", sha, "--not", t.tip)
+	return tips, nil
+}
+
+// has says whether the tip holds the commit rev. Only that is asked of git, never
+// the list of every commit the tip holds.
+func (tip *remoteTip) has(t *trees, rev string) (bool, error) {
+	if held, known := tip.holds[rev]; known {
+		return held, nil
+	}
+	out, err := t.git("rev-list", "-n", "1", "--end-of-options", tip.sha+".."+rev, "--")
 	if err != nil {
-		return nil, err
+		return false, err
 	}
+	tip.holds[rev] = strings.TrimSpace(string(out)) == ""
+	return tip.holds[rev], nil
+}
+
+// load reads the tree of the tip over the push's files, once: what it holds that the
+// default branch does not (unlike), or that it gives no excuse (noExcuse).
+func (tip *remoteTip) load(t *trees) error {
+	if tip.loaded {
+		return nil
+	}
+	sha := tip.sha
 	names, err := t.git("log", "-z", "--format=", "--name-only", "--no-renames", "--no-ext-diff", "--full-history", "-m", sha, "--not", t.tip, "--", "*.go")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	differ, err := t.git("diff", "--name-only", "--no-renames", "-z", sha, t.tip, "--", "*.go")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	unlike := map[string]bool{}
 	for _, f := range judgedFilesZ(string(differ)) {
@@ -878,7 +964,8 @@ func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
 	changed := judgedFilesZ(string(names))
 	for _, f := range changed {
 		if _, named := slices.BinarySearch(t.files, f); !named {
-			return nil, nil
+			tip.loaded, tip.noExcuse = true, true
+			return nil
 		}
 	}
 	// ⛔ `diff --name-only` never lists a file that neither tree holds, so a file
@@ -889,16 +976,16 @@ func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
 	// file the default branch deleted too).
 	absent, err := t.absent(sha, changed, unlike)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(absent) > 0 {
 		mb, err := t.git("merge-base", "--", sha, t.tip)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		kept, err := t.listed(strings.TrimSpace(string(mb)), absent)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, f := range absent {
 			if !kept[f] {
@@ -908,13 +995,10 @@ func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
 	}
 	st, err := t.at(sha)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	holds := map[string]bool{}
-	for _, c := range strings.Fields(string(set)) {
-		holds[c] = true
-	}
-	return &remoteTip{holds: holds, st: st, unlike: unlike}, nil
+	tip.st, tip.unlike, tip.loaded = st, unlike, true
+	return nil
 }
 
 // listed is the files of the list that the tree of rev holds.
@@ -988,7 +1072,17 @@ func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, e
 		// The file of fn holds at the tip what the default branch holds: the tip's
 		// removal reached it (a squash-merge), and was not folded away unmerged.
 		file, _, _ := strings.Cut(fn, "\x00")
-		if !tip.holds[rev] || tip.unlike[file] {
+		held, err := tip.has(t, rev)
+		if err != nil {
+			return 0, err
+		}
+		if !held {
+			continue
+		}
+		if err := tip.load(t); err != nil {
+			return 0, err
+		}
+		if tip.noExcuse || tip.unlike[file] {
 			continue
 		}
 		own, read := t.owns[rev]

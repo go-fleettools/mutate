@@ -34,7 +34,12 @@ func ltRefuse(t *testing.T, pick func(args []string) bool) {
 
 // The branch the clone is on.
 func TestTheBranchOfTheCloneGitCannotNameIsUnread(t *testing.T) {
-	ltRefuse(t, func(a []string) bool { return a[0] == "rev-parse" && slices.Contains(a, "--abbrev-ref") })
+	ltRefuse(t, func(a []string) bool { return a[0] == "rev-parse" && slices.Contains(a, "--symbolic-full-name") })
+}
+
+// The remotes the clone has.
+func TestTheRemotesGitCannotListAreUnread(t *testing.T) {
+	ltRefuse(t, func(a []string) bool { return a[0] == "remote" })
 }
 
 // The reflog of a tip.
@@ -44,7 +49,7 @@ func TestTheReflogOfATipGitCannotReadIsUnread(t *testing.T) {
 
 // The commits a tip holds beyond the default branch.
 func TestTheCommitsATipHoldsGitCannotListIsUnread(t *testing.T) {
-	ltRefuse(t, func(a []string) bool { return a[0] == "rev-list" && slices.Contains(a, "--not") })
+	ltRefuse(t, func(a []string) bool { return a[0] == "rev-list" && slices.Contains(a, "-n") })
 }
 
 // The files those commits touched.

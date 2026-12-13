@@ -866,6 +866,12 @@ different branch is judged by the wrong commit, and a branch merged by number
 squash-merged is excused only when the default branch holds what the branch held
 in that file; a file the branch created and then deleted is held by neither, so
 that fold is refused and the author's trailer lifts it.
+The push is looked for in the reflog of the remote-tracking ref (`fetch`, `pull`,
+`update by push`, `clone` entries, the newest 16 distinct commits), so a
+force-push that replaced the draft after a squash-reset still excuses it. Known
+limit: `git fetch --prune`, or deleting the remote branch, deletes that reflog
+with the ref, and the removal is then refused (the trailer lifts it); several
+merge bases are not told apart, and one is taken. Both fail closed.
 A branch made
 by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in

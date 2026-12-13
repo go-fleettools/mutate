@@ -15,7 +15,7 @@ func pushedFixture(from string, ahead map[string]bool) *trees {
 		ahead:  ahead,
 		owns:   map[string]state{"rev": {"F": {"id": {guard}}}},
 		tipsOK: true,
-		tips:   []*remoteTip{{holds: map[string]bool{"rev": true}, st: state{}, unlike: map[string]bool{}}},
+		tips:   []*remoteTip{{holds: map[string]bool{"rev": true}, loaded: true, st: state{}, unlike: map[string]bool{}}},
 	}
 }
 
