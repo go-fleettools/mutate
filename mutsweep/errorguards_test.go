@@ -129,3 +129,20 @@ func TestTrailersOfARangeGitCannotReadAreAnErrorNotNone(t *testing.T) {
 		t.Errorf("trailers %q, error %v; want none and an error", why, err)
 	}
 }
+
+// ledger.go:1266. A rename whose tie cannot be judged (the head's calls cannot be
+// read: the package does not type-check) is NOT taken as a rename: the judgment
+// stops and says the calls could not be read, and no removal is waved through.
+func TestATieWhoseCallGraphCannotBeReadIsUnreadAndNotARename(t *testing.T) {
+	bomb := "\nfunc bombG[T comparable](x T) map[T]T { return nil }\n\nfunc bomb1() { bombG(1) }\n\nfunc bomb2() { bombG(2) }\n"
+	head := rngRenamed + bomb
+	work := rngRepo(t, head)
+	rngOnly(t, head, []int{14})
+	v := judged(t, work)
+	if len(v.failed)+len(v.unread) == 0 {
+		t.Errorf("a tie whose calls cannot be read was judged anyway: failed %q unread %q removed %q", v.failed, v.unread, removedOf(v))
+	}
+	if got := removedOf(v); len(got) != 0 {
+		t.Errorf("an unread tie also answered removals: %q", got)
+	}
+}
