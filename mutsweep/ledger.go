@@ -1098,7 +1098,7 @@ func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, e
 			mine.rekey(m[0], m[1])
 			st.rekey(m[0], m[1])
 		}
-		follow([]state{{}, mine, st})
+		follow([]state{{}, mine, st}, nil)
 		gone := max(0, min(len(mine[fn][id])-len(st[fn][id]), every))
 		if !found || gone < least {
 			least, found = gone, true
