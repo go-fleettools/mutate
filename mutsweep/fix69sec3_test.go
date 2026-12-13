@@ -76,8 +76,14 @@ func TestSendsHEADUnreadableConfigurationIsNo(t *testing.T) {
 				if n == 1 {
 					return nil, tc.first
 				}
+				// Each later key answers as an unset one does, except push.default, so a
+				// guard-less reading goes on to accept "simple" and only the guard under
+				// test (not the reads after it) can make the answer "no".
+				if args[len(args)-1] != "push.default" {
+					return nil, errors.New("git config: exit status 1: ")
+				}
 				if tc.then == nil {
-					return []byte("simple\n"), nil // what a guard-less reading would go on to accept
+					return []byte("simple\n"), nil
 				}
 				return nil, tc.then
 			}

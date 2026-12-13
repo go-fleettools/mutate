@@ -337,6 +337,28 @@ func sendsHEAD(root string) bool {
 	if err != nil && !exitedOne(err) {
 		return false
 	}
+	// git-config(1): push.followTags makes every push behave as --follow-tags, which
+	// also sends annotated tags (git-push(1)); remote.<name>.mirror makes a push to
+	// that remote behave as --mirror, which sends every ref. Neither sends HEAD alone.
+	// A value git cannot read as a boolean is exit 128, which is "no".
+	out, err = gitOut(root, "config", "--type=bool", "--get", "push.followTags")
+	if err == nil && strings.TrimSpace(string(out)) != "false" {
+		return false
+	}
+	if err != nil && !exitedOne(err) {
+		return false
+	}
+	out, err = gitOut(root, "config", "--type=bool", "--get-regexp", `^remote\..*\.mirror$`)
+	if err == nil {
+		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if f := strings.Fields(l); len(f) != 2 || f[1] != "false" {
+				return false
+			}
+		}
+	}
+	if err != nil && !exitedOne(err) {
+		return false
+	}
 	out, err = gitOut(root, "config", "--get", "push.default")
 	if err != nil {
 		return exitedOne(err) // unset: simple

@@ -143,8 +143,11 @@ func citationsBudgeted(root string, tips []string, declFile, proof string, b *gi
 		if c.inTree(ct) || c.inModule(ct) {
 			return true
 		}
-		// No early exit once the budget is out: every later git read is refused too,
-		// so the rest of the loop can only fail.
+		// A proof whose read the budget cut short is refused whole: a later citation
+		// must not be judged from the go.mod memo, nor spawn `go env GOMODCACHE`.
+		if b.out {
+			return false
+		}
 	}
 	return false
 }

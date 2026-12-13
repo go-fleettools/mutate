@@ -122,9 +122,11 @@ var bareOptions = map[string]bool{
 }
 
 // widensPush are the options after which the refspec words are not the whole of
-// what is sent (--all, --mirror, --tags, --prune send refs no word names) or are not
+// what is sent (--all, --mirror, --tags, --prune send refs no word names;
+// --follow-tags also sends the annotated tags that point at what is pushed, git-push(1))
+// or are not
 // refs that are sent at all (-d/--delete): the refs the push sends are unknown.
-var widensPush = map[string]bool{"--all": true, "--mirror": true, "--tags": true, "--prune": true, "-d": true, "--delete": true}
+var widensPush = map[string]bool{"--all": true, "--mirror": true, "--tags": true, "--follow-tags": true, "--prune": true, "-d": true, "--delete": true}
 
 // plainWord says whether a word of the command is only characters a shell hands to
 // the program unchanged and git reads as itself: no quote, comment, redirection,
