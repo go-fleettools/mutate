@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,67 @@ func TestR4AFoldedRemovalUnmergedIsRefused(t *testing.T) {
 // is false although the default branch never took in anything.
 func TestR4AFoldedRemovalOfAFileTheBranchCreatedIsRefused(t *testing.T) {
 	ciWant(t, judged(t, r4Fold(t, true)), "n.go:One")
+}
+
+// r4Sweep counts the git calls pick selects in one judging of the push, then
+// judges it again once per call with that call alone refused: each must make the
+// push UNREAD, never a verdict from a half-read one. `want` is how many such
+// calls the push is known to make at least.
+func r4Sweep(t *testing.T, work string, from func(a []string) bool, pick func(a []string) bool, want int, removed ...string) {
+	t.Helper()
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := rootOf(t, work)
+	// Only the calls from the first one `from` selects on, and the first `want` of
+	// them: the reads before are of other refusals, which may be tolerated.
+	n, started := 0, false
+	selected := func(a []string) bool {
+		started = started || from(a)
+		return started && pick(a)
+	}
+	cuRefuse(t, func(a []string) bool {
+		if selected(a) && n < want {
+			n++
+		}
+		return false
+	})
+	ciWant(t, rfJudge(root, base), removed...)
+	if n < want {
+		t.Fatalf("%d calls selected, want %d", n, want)
+	}
+	for i := 1; i <= n; i++ {
+		t.Run(fmt.Sprint("call ", i), func(t *testing.T) {
+			seen, started := 0, false
+			cuRefuse(t, func(a []string) bool {
+				started = started || from(a)
+				if !started || !pick(a) {
+					return false
+				}
+				seen++
+				return seen == i
+			})
+			dbWantUnread(t, rfJudge(root, base), "git said no")
+		})
+	}
+}
+
+// ⛔ The fold of a file the branch created and deleted reads the default branch's
+// tip, the fork point and the tree at the fork point: each answer missing makes
+// the push UNREAD.
+func TestR4AFoldOfADeletedFileWithAnAnswerMissingIsUnread(t *testing.T) {
+	work := r4Fold(t, true)
+	mb := func(a []string) bool { return a[0] == "merge-base" && len(a) > 1 && a[1] == "--" }
+	r4Sweep(t, work, mb, mb, 1, "n.go:One")
+	r4Sweep(t, work, mb, func(a []string) bool { return a[0] == "ls-tree" }, 1, "n.go:One")
+}
+
+// ⛔ The tree of a dropped commit is read once, and when git cannot read it the
+// push is UNREAD.
+func TestR4ADroppedCommitTreeWithAnAnswerMissingIsUnread(t *testing.T) {
+	counted := func(a []string) bool { return a[0] == "rev-list" && slices.Contains(a, "--count") }
+	r4Sweep(t, lbSquashed(t, true), counted, func(a []string) bool { return a[0] == "ls-tree" }, 3)
 }
 
 // Cost: the squash case of the PR with a function holding several swept guards.
