@@ -90,6 +90,7 @@ func TestOwnTipReadsTheRemoteNamesNotTheFirstSlash(t *testing.T) {
 		{"refs/remotes/stranger/feature", "feature", []string{"origin"}, false},
 		{"refs/heads/origin/feature", "feature", []string{"origin"}, false},
 		{"refs/remotes/origin/feature", "feature", []string{""}, false},
+		{"origin/feature", "feature", []string{"origin"}, false}, // not under refs/remotes at all
 	} {
 		if got := ownTip(c.ref, c.branch, c.remotes); got != c.want {
 			t.Errorf("ownTip(%q, %q, %q) = %t, want %t", c.ref, c.branch, c.remotes, got, c.want)
