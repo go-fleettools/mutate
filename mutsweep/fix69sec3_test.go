@@ -237,3 +237,31 @@ func TestTheGitBudgetOfOnePushIsSaidInTheRefusal(t *testing.T) {
 		t.Errorf("the refusal does not name the git budget:\n%s\n%s", msg, why)
 	}
 }
+
+// The go.mod a tip requires is read once per tip, however many citations ask:
+// the second citation costs no git process.
+func TestRequiredModulesAreReadOncePerTip(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte("module example.com/g\n\ngo 1.27\n\nrequire example.com/m v1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "commit", "-qam", "a required module")
+	old := modCacheDir
+	t.Cleanup(func() { modCacheDir = old })
+	modCacheDir = func() string { return filepath.Join(t.TempDir(), "cache") }
+	b := &gitBudget{left: maxProofGit}
+	r := &citer{root: work, tips: []string{"HEAD"}, decl: "g.go", b: b, mods: map[string]map[string]string{}}
+	r.inModule(cite{path: "example.com/m/a.go", from: 1, to: 1})
+	after := b.left
+	if after == maxProofGit {
+		t.Fatal("the first citation read no go.mod")
+	}
+	r.inModule(cite{path: "example.com/m/b.go", from: 1, to: 1})
+	if b.left != after {
+		t.Errorf("a second citation at the same tip spent %d more git process(es)", after-b.left)
+	}
+	if got := r.required("HEAD")["example.com/m"]; got != "v1.0.0" {
+		t.Errorf("required = %q, want v1.0.0", got)
+	}
+}
