@@ -16,7 +16,7 @@ func arityFn(sig, a, b string) string {
 // and still return the same error or terminal value; the hook lets the push by.
 func TestAFunctionThatGainsAResultKeepsItsGuardsInTheHook(t *testing.T) {
 	base := arityFn("(int, error)", "return 0, ErrA", "return 0, nil")
-	head := arityFn("(int, string, error)", "return 0, \"\", ErrA", "return 0, \"\", nil")
+	head := arityFn("(int, string, error)", "return \"\", 0, ErrA", "return \"\", 0, nil")
 	work := removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head})
 	if code, msg, why := hookOn(t, work, "gitpush origin hook-return-arity"); code != 0 || strings.Contains(msg+why, "removed") {
 		t.Fatalf("a gained result was read as a removed refusal: exit %d, %q, %q", code, msg, why)
@@ -48,6 +48,14 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		{"err alone becomes nil, err",
 			arityFn("error", "return err", "return err"), arityFn(sig2, "return nil, err", "return nil, err"), nil},
+		// A function that LOSES a result changes what its guards say: `false, nil`
+		// denied, `nil` allows; the code `0` of `0, ErrA` is gone.
+		{"a bool deny loses its result and becomes a nil allow",
+			arityFn("(bool, error)", "return false, nil", "return false, nil"), arityFn("error", "return nil", "return nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+		{"a zero code is lost",
+			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"), arityFn("error", "return ErrA", "return ErrA"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		// Controls.
 		{"the return replaced by an assignment",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "x := 1; _ = x", "return nil, nil, nil"),
