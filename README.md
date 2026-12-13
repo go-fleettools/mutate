@@ -860,6 +860,12 @@ outside the push, or when reflogs were switched off while it was made; this
 guards against a mistake and a shortcut, not against someone who arranges the
 refs of a clone. A HEAD with no reflog is unread. What the remote's default
 branch reaches is upstream's: a rebase onto it that is undone removed nothing.
+The hook judges what HEAD is: `gitpush origin other-branch` from a checkout of a
+different branch is judged by the wrong commit, and a branch merged by number
+(`ghmerge`) was judged when it was pushed. A removal that was pushed and
+squash-merged is excused only when the default branch holds what the branch held
+in that file; a file the branch created and then deleted is held by neither, so
+that fold is refused and the author's trailer lifts it.
 A branch made
 by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in

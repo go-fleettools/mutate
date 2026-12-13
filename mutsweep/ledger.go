@@ -597,6 +597,7 @@ type trees struct {
 	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
 	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
 	tipsOK  bool                // tips was read
+	owns    map[string]state    // dropped commit -> its tree (pushedGone reads each once)
 }
 
 // remoteTip is a remote-tracking tip of the branch under push: the commits it holds
@@ -874,9 +875,35 @@ func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
 	for _, f := range judgedFilesZ(string(differ)) {
 		unlike[f] = true
 	}
-	for _, f := range judgedFilesZ(string(names)) {
+	changed := judgedFilesZ(string(names))
+	for _, f := range changed {
 		if _, named := slices.BinarySearch(t.files, f); !named {
 			return nil, nil
+		}
+	}
+	// ⛔ `diff --name-only` never lists a file that neither tree holds, so a file
+	// the branch created and a later commit of it deleted looks "taken in" by the
+	// default branch, which never held it. A file the branch changed counts as
+	// alike only if the tip holds it (and the diff did not list it, so the default
+	// branch holds the same blob), or the fork point held it (the branch deleted a
+	// file the default branch deleted too).
+	absent, err := t.absent(sha, changed, unlike)
+	if err != nil {
+		return nil, err
+	}
+	if len(absent) > 0 {
+		mb, err := t.git("merge-base", "--", sha, t.tip)
+		if err != nil {
+			return nil, err
+		}
+		kept, err := t.listed(strings.TrimSpace(string(mb)), absent)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range absent {
+			if !kept[f] {
+				unlike[f] = true
+			}
 		}
 	}
 	st, err := t.at(sha)
@@ -888,6 +915,47 @@ func (t *trees) remoteTip(sha, ref string) (*remoteTip, error) {
 		holds[c] = true
 	}
 	return &remoteTip{holds: holds, st: st, unlike: unlike}, nil
+}
+
+// listed is the files of the list that the tree of rev holds.
+func (t *trees) listed(rev string, files []string) (map[string]bool, error) {
+	held := map[string]bool{}
+	for chunk := range slices.Chunk(files, lsChunk) {
+		args := []string{"ls-tree", "-z", "--name-only", rev, "--"}
+		for _, f := range chunk {
+			args = append(args, literal(f))
+		}
+		out, err := t.git(args...)
+		if err != nil {
+			return nil, err
+		}
+		for name := range strings.SplitSeq(string(out), "\x00") {
+			held[name] = true
+		}
+	}
+	return held, nil
+}
+
+// absent is the files of the list, not already unlike, that the tree of rev does
+// not hold.
+func (t *trees) absent(rev string, files []string, unlike map[string]bool) ([]string, error) {
+	var maybe []string
+	for _, f := range files {
+		if !unlike[f] {
+			maybe = append(maybe, f)
+		}
+	}
+	held, err := t.listed(rev, maybe)
+	if err != nil {
+		return nil, err
+	}
+	var gone []string
+	for _, f := range maybe {
+		if !held[f] {
+			gone = append(gone, f)
+		}
+	}
+	return gone, nil
 }
 
 // pushedGone is how many copies of the content id in fn a remote-tracking tip of
@@ -915,7 +983,6 @@ func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, e
 	if err != nil {
 		return 0, err
 	}
-	var own state
 	least, found := 0, false
 	for _, tip := range tips {
 		// The file of fn holds at the tip what the default branch holds: the tip's
@@ -924,10 +991,12 @@ func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, e
 		if !tip.holds[rev] || tip.unlike[file] {
 			continue
 		}
-		if own == nil {
+		own, read := t.owns[rev]
+		if !read {
 			if own, err = t.at(rev); err != nil {
 				return 0, err
 			}
+			t.owns[rev] = own
 		}
 		mine, st := own.clone(), tip.st.clone()
 		every := mine.total(id) - st.total(id)
@@ -1423,7 +1492,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}}
+	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}, owns: map[string]state{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}

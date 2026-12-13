@@ -12,7 +12,11 @@ func TestTheFreeSpaceCheckAsksEachDirectoryOnceAndNeverAnEmptyOne(t *testing.T) 
 	cfg, _ := fixture(t, "")
 	cfg.minFreeMB = 1
 	t.Setenv("GOCACHE", "")
-	t.Setenv("TMPDIR", cfg.runDir())
+	// os.TempDir reads TMPDIR on Unix and TMP, then TEMP, on Windows (which has no
+	// TMPDIR): all three, or the runner's own temporary directory is asked as well.
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, cfg.runDir())
+	}
 
 	asked := map[string]int{}
 	freeBytes = func(dir string) (uint64, error) { asked[dir]++; return 1 << 40, nil }
