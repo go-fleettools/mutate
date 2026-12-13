@@ -816,6 +816,16 @@ are no part of it.
   extended, a condition tightened, and swept again), or, when the push edited a
   guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
+* A guard **moved into a helper** is such a gained guard: it answers once the
+  helper's file is swept as committed, and not before. Until then the refusal
+  names it and the sweep it lacks, instead of calling it a changed return value:
+
+      refusal removed  arm64/rng.go:rndrWord  if ok  (a guard of this condition is at arm64/rng.go:retryRNDR, line 30, which no sweep of arm64/rng.go as committed holds)
+        mutsweep -dir arm64 -only rng.go:30 -- <a command that exercises it>
+
+  Naming it credits nothing: a sweep of other bytes, of another line, or one the
+  guard survived leaves the push refused. A reworded message (a `panic` text, an
+  error string) is not a changed outcome; a different returned value is.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 
@@ -827,6 +837,20 @@ hundred of them and one for all their files. A read is bounded at 1000 git
 processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
 commits; over a bound the push is **unread**, never judged in part and never
 left to the hook's timeout. The ledger is not pruned.
+
+The host kills a hook at thirty seconds, and a killed hook ALLOWS the push. So the
+hook judges under a budget of 25 seconds and, past it, **refuses** (exit 2, "stopped,
+not finished"; the judgment is unread, not clean). The type checker that resolves
+which function a call reaches runs under its own 5 second budget, and a package
+whose generic functions spell a type parameter twice in a result and are called from
+two places (the shape that doubles the checker's work per nesting) is not checked at
+all: both are an UNREAD refusal. A helper counts as answering for a guard moved into
+it only where the function that lost the guard calls it on a path that can run: a
+call after a `return`, in a `go` statement, under a constant-false branch or
+short-circuit, whose result is discarded, or made with constants alone, answers
+nothing. A guard whose function was renamed and edited in the same commit, in a file
+that holds an uncalled function with no refusal of its own, is answered by a helper
+only if that function calls it; where the heir cannot be told, the push is refused.
 Known limits: a commit amended away is read only while git still has it and one
 of three reflogs names it: HEAD's, back to its last checkout from another
 commit; the checked-out branch's; and that of each local branch standing on a

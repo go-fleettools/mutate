@@ -420,6 +420,36 @@ type place struct {
 	key      string
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
+	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+}
+
+// freshOf is the copies of a guard a function holds in head that it did not hold
+// in was: per way of sitting in the function (place.in), the copies beyond those
+// was had, the later ones; where the nesting changed too, the last of what is left.
+// There are exactly as many as head holds beyond was, or none.
+func freshOf(head, was []place) []place {
+	gained := len(head) - len(was)
+	if gained <= 0 {
+		return nil
+	}
+	left := map[string]int{}
+	for _, p := range was {
+		left[p.in]++
+	}
+	old := make([]bool, len(head))
+	for i, p := range head { // the first copies of each nesting are the old ones
+		if left[p.in] > 0 {
+			left[p.in]--
+			old[i] = true
+		}
+	}
+	var out []place
+	for i, p := range head {
+		if !old[i] {
+			out = append(out, p)
+		}
+	}
+	return out[max(0, len(out)-gained):]
 }
 
 // state is the guards the files of a push hold in one tree: the function (its
@@ -537,7 +567,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -787,11 +817,163 @@ func (t *trees) worktree() (state, error) {
 // sweepHolds says whether a sweep of the very bytes p is in asked about p's line
 // and nothing survived there (invariant 4). A record that cannot be read holds
 // nothing.
-func sweepHolds(p place) bool {
-	rec, ok, err := lookupRecord(p.key)
-	return err == nil && ok && rec.covers(p.line, p.total) && !slices.ContainsFunc(rec.Needed, func(e entry) bool {
-		return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
-	})
+func sweepHolds(p place) bool { return holder()(p) }
+
+// holder is sweepHolds that reads the record of each file once: a judgment asks it
+// of every copy a head holds for every guard that is gone, and a read per question
+// is a read per pair (the hook is killed, and so allows, at thirty seconds).
+func holder() func(place) bool {
+	type found struct {
+		rec record
+		ok  bool
+		err error
+	}
+	cache := map[string]found{}
+	return func(p place) bool {
+		f, seen := cache[p.key]
+		if !seen {
+			f.rec, f.ok, f.err = lookupRecord(p.key)
+			cache[p.key] = f
+		}
+		return f.err == nil && f.ok && f.rec.covers(p.line, p.total) && !slices.ContainsFunc(f.rec.Needed, func(e entry) bool {
+			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+		})
+	}
+}
+
+// maxCallSteps bounds the calls one judgment follows, over every function it asks
+// about: past it no function reaches another, and a moved guard counts as removed.
+var maxCallSteps = 4_000_000
+
+// callGraph is what the functions of the head call: the function (its file, NUL,
+// its receiver and name), and the functions the type checker resolved its calls to
+// (each spelled once, however many calls name it: see callEdges).
+type callGraph struct {
+	fns   map[string]*fnRefusals
+	edges map[string][]string
+	on    map[string][]bool // file -> the platforms that build it
+	reach map[string]map[string]bool
+	steps int
+}
+
+// callsOf reads the calls of the functions the head state holds, from the working
+// tree or from HEAD. A guard moved into a helper answers for the function that
+// lost it only where that function calls the helper (transitively, within the
+// package): the ledger counts copies, and a copy nothing calls refuses nothing.
+func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
+	ref := "HEAD"
+	if worktree {
+		ref = ""
+	}
+	out := &callGraph{fns: map[string]*fnRefusals{}, edges: map[string][]string{}, on: map[string][]bool{}, reach: map[string]map[string]bool{}}
+	srcs := map[string]map[string][]byte{} // per directory, the files read
+	files := map[string]bool{}
+	for fn := range head {
+		f, _, _ := strings.Cut(fn, "\x00")
+		files[f] = true
+	}
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		if t.work++; t.work > maxWork {
+			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+		}
+		src, err := source{t.root, ref}.read(f)
+		if err != nil {
+			return nil, err
+		}
+		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
+		for name, fr := range fns {
+			out.fns[f+"\x00"+name] = fr
+		}
+		out.on[f] = builtOn(f, src)
+		if srcs[path.Dir(f)] == nil {
+			srcs[path.Dir(f)] = map[string][]byte{}
+		}
+		srcs[path.Dir(f)][f] = src
+	}
+	for _, dir := range slices.Sorted(maps.Keys(srcs)) {
+		edges, err := callEdges(srcs[dir])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		maps.Copy(out.edges, edges)
+	}
+	return out, nil
+}
+
+// calls says whether the function from calls the function to, transitively among
+// the functions of one package (a directory) -- and on every platform that builds
+// from: a function that only another platform builds is no call of from's there
+// (on the others the name is a function that checks nothing, or none).
+func (g *callGraph) calls(from, to string) bool {
+	if g.fns[from] == nil || g.fns[to] == nil {
+		return false
+	}
+	seen, done := g.reach[from]
+	if !done {
+		seen = map[string]bool{}
+		need := g.on[fileOf(from)]
+		for queue := []string{from}; len(queue) > 0 && need != nil && g.steps <= maxCallSteps; queue = queue[1:] {
+			for _, next := range g.edges[queue[0]] {
+				g.steps++
+				if on := g.on[fileOf(next)]; !seen[next] && on != nil && covers(on, need) {
+					seen[next] = true
+					queue = append(queue, next)
+				}
+			}
+		}
+		if g.steps > maxCallSteps {
+			seen = map[string]bool{} // work past the bound is no proof of a call
+		}
+		g.reach[from] = seen
+	}
+	return seen[to]
+}
+
+// calledSet is the functions something of the package calls.
+func (g *callGraph) calledSet() map[string]bool {
+	called := map[string]bool{}
+	for _, to := range g.edges {
+		for _, t := range to {
+			called[t] = true
+		}
+	}
+	return called
+}
+
+// suspectTie says follow must NOT tie name to old: name holds the guards old held,
+// but nothing calls it and old's file holds an heir (see heirs) that is the likelier
+// place old went. The guards are then left to the answer loop, which asks whether
+// the function that lost them calls the one that holds them.
+func (g *callGraph) suspectTie(name, old string) bool {
+	fr := g.fns[name]
+	return fr != nil && !g.calledSet()[name] && len(g.heirs(fileOf(old))) > 0
+}
+
+// heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
+// not tie it.
+func (g *callGraph) heirs(file string) (out []string) {
+	called := g.calledSet()
+	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
+		if fr := g.fns[key]; fileOf(key) == file && fr.bare != packageLevel && len(fr.refs) == 0 && !called[key] {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// headNames is the names the head holds a function under, for the name the ledger
+// keys it by (its first name): the name itself and each name follow gave it up for,
+// kept where the head's files hold that function. None when the head lost it.
+func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	if g.fns[first] != nil {
+		out = append(out, first)
+	}
+	for _, m := range moves {
+		if m[1] == first && g.fns[m[0]] != nil {
+			out = append(out, m[0])
+		}
+	}
+	return out
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
@@ -814,7 +996,7 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
-func follow(chrono []state) (moves [][2]string) {
+func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -828,6 +1010,9 @@ func follow(chrono []state) (moves [][2]string) {
 				}
 				for _, name := range slices.Sorted(maps.Keys(next)) {
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
+						continue
+					}
+					if suspect != nil && suspect(name, old) {
 						continue
 					}
 					for _, st := range chrono {
@@ -1067,7 +1252,20 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 		chrono = append(chrono, st)
 	}
-	moves := follow(chrono)
+	// A tie is judged against the head's calls, read once and only when follow finds a
+	// candidate: a guard moved into a helper nothing calls, while the function that
+	// held it is renamed and edited, is no rename of that function.
+	var tieGraph *callGraph
+	var tieErr error
+	moves := follow(chrono, func(name, old string) bool {
+		if tieErr == nil && tieGraph == nil {
+			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
+		}
+		return tieErr == nil && tieGraph.suspectTie(name, old)
+	})
+	if tieErr != nil {
+		return unread(tieErr)
+	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
 	dropped, err := t.drops(loose)
@@ -1166,26 +1364,88 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// push, and the base's own guards are no business of this ledger.
 	type slots struct{ first, n, back int }
 	answer, rights := map[string]slots{}, 0
+	holds := holder()
+	var graph *callGraph
+	if len(gone) > 0 {
+		if graph, err = t.callsOf(head, worktree); err != nil {
+			return unread(err)
+		}
+	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
+	went, same := make([]spot, len(gone)), make([]bool, len(gone))
+	// What the head holds, in order, read once: a guard that is gone asks it all, and
+	// sorting and splitting it per guard squares the work of a wide push.
+	type headID struct{ id, cond, body string }
+	headFns := slices.Sorted(maps.Keys(head))
+	headIDs := map[string][]headID{}
+	for _, fn := range headFns {
+		for _, id := range slices.Sorted(maps.Keys(head[fn])) {
+			cond, body, _ := strings.Cut(id, "\x00")
+			headIDs[fn] = append(headIDs[fn], headID{id, cond, body})
+		}
+	}
 	for i, g := range gone {
-		for _, fn := range slices.Sorted(maps.Keys(head)) {
-			for _, id := range slices.Sorted(maps.Keys(head[fn])) {
-				cond, body, _ := strings.Cut(id, "\x00")
+		for _, fn := range headFns {
+			for _, h := range headIDs[fn] {
+				id, cond, body := h.id, h.cond, h.body
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				if gained <= 0 || (cond != g.cond && body != g.body) {
+				// Another function answers only for the condition that is gone: the
+				// same body under another condition is another question.
+				if gained <= 0 || (cond != g.cond && (body != g.body || fn != g.fn)) {
 					continue
 				}
+				// A guard in a function the one that lost its own never calls refuses
+				// nothing for it: it neither answers nor is said to be where it went.
+				// The ledger keys a function by its FIRST name; the graph reads the head's own.
+				// A function the head no longer has (split, or renamed and edited in one
+				// commit, which follow cannot tie) has no calls to judge: it is a split, and
+				// a split waits for the sweep of its parts (TestASplitOfAFunctionOfTheBranch...).
+				if fn != g.fn {
+					from, to := headNames(graph, moves, g.fn), headNames(graph, moves, fn)
+					if len(from) == 0 {
+						// Fail closed: the head has no function by its name or by a name
+						// follow tied to it, so it may be renamed AND edited, its guard moved
+						// into a helper. Where its file holds a function nothing calls and
+						// that holds no refusal (the likely heir), the helper answers only if
+						// that function calls it; a file with none is a split, which waits
+						// for the sweep of its parts.
+						from = graph.heirs(fileOf(g.fn))
+					}
+					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
+						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
+					}) {
+						continue
+					}
+				}
 				edited[i] = edited[i] || cond == g.cond
+				// The copies this function GAINED: an older copy of the same guard is
+				// not where the one that lost its own went.
+				fresh := freshOf(head[fn][id], g.most[fn][id])
+				// Where it went, for the refusal to say: a copy ANOTHER function
+				// gained that no sweep holds, the one that answers the same thing
+				// before any other. Naming it gives it no slot below.
+				if cond == g.cond && fn != g.fn && (went[i] == spot{} || body == g.body && !same[i]) {
+					if at := slices.IndexFunc(fresh, func(p place) bool { return !holds(p) }); at >= 0 {
+						p := fresh[at]
+						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
+					}
+				}
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
 					s.first = rights
+					swept := 0
 					for _, p := range head[fn][id] {
-						if sweepHolds(p) {
+						if holds(p) {
+							swept++
+						}
+					}
+					for _, p := range fresh {
+						if holds(p) {
 							s.n++
 						}
 					}
-					s.back = min(len(head[fn][id])-s.n, len(was[fn][id]))
+					s.back = min(len(head[fn][id])-swept, len(was[fn][id]))
 					rights += s.n + s.back
 					answer[fn+"\x00"+id] = s
 				}
@@ -1201,8 +1461,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	var out []removal
 	for _, i := range alone(edges, rights) {
-		// Its condition is still asked, by a body no sweep holds: said as a change.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i]})
+		// Its condition is still asked, by a body no sweep holds: said as a change,
+		// or, where another function asks it now, as the guard that lacks its sweep.
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i], went[i]})
 	}
 	return out, nil
 }

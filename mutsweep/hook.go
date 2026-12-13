@@ -69,10 +69,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // skipEnv is the waiver's variable, as a command prefix.
@@ -520,6 +522,21 @@ func moduleRoot(dir, root string) string {
 // no path a POSIX test can build makes it fail here.
 var relPath = filepath.Rel
 
+// shq is s as one word of a POSIX shell: as it is where it holds only characters a
+// shell leaves alone, in single quotes otherwise. The command a refusal prints is
+// built from paths of the pushed tree, which are the pusher's to name.
+func shq(s string) string {
+	// A word that starts with - is an option of cd, and one that starts with = is
+	// zsh's command-path expansion: both are quoted.
+	safe := s != "" && s[0] != '-' && s[0] != '=' && !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r))
+	})
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // remedy is the command that clears a refusal, per package directory.
 func remedy(v verdictOf) []string {
 	byDir := map[string][]string{}
@@ -556,11 +573,11 @@ func remedy(v verdictOf) []string {
 		}
 		if len(targets) > 0 {
 			out = append(out, fmt.Sprintf("cd %s && mutsweep -dir %s -run-in . -only %s -- go test ./...",
-				mod, rel, strings.Join(targets, ",")))
+				shq(mod), shq(rel), shq(strings.Join(targets, ","))))
 			continue
 		}
 		out = append(out, fmt.Sprintf("cd %s && mutsweep -dir %s -run-in . -files %s -- go test ./...",
-			mod, rel, strings.Join(names, ",")))
+			shq(mod), shq(rel), shq(strings.Join(names, ","))))
 	}
 	return out
 }
@@ -600,15 +617,29 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base, or a sweep of this branch, has.")
 	fmt.Fprintln(stderr)
 	asked := map[string]bool{}
-	var keys []string
+	var keys, moved []string
 	for _, r := range removals {
 		fmt.Fprintln(stderr, "  refusal removed  "+r.String())
 		if k := r.trailerKeyOf(); !asked[k] {
 			asked[k] = true
 			keys = append(keys, k)
 		}
+		at := fmt.Sprintf("-dir %s -only %s", shq(path.Dir(r.unswept.file)), shq(fmt.Sprintf("%s:%d", path.Base(r.unswept.file), r.unswept.line)))
+		if r.unswept != (spot{}) && !asked[at] {
+			asked[at] = true
+			moved = append(moved, at)
+		}
 	}
 	fmt.Fprintln(stderr)
+	if len(moved) > 0 {
+		fmt.Fprintln(stderr, "A refusal that MOVED is answered by a sweep, not by a trailer: the guard named above")
+		fmt.Fprintln(stderr, "answers for the one that is gone once a sweep of its file AS COMMITTED asked about its")
+		fmt.Fprintln(stderr, "line and nothing survived there. Sweep from the repository root, then push again:")
+		for _, at := range moved {
+			fmt.Fprintln(stderr, "  mutsweep "+at+" -- <a command that exercises it>")
+		}
+		fmt.Fprintln(stderr)
+	}
 	fmt.Fprintln(stderr, "Removing a guard to quiet mutsweep is refused practice (the standing rule: we do not")
 	fmt.Fprintln(stderr, "go around a problem, we solve it; ten recurrences). Instead: write the test that asserts")
 	fmt.Fprintln(stderr, "BOTH sides of it, add a seam so a test can force the path, or restructure so the check")
@@ -668,9 +699,44 @@ func refuseUnreadState(stderr io.Writer, unread []string) {
 	fmt.Fprintln(stderr, "mutsweep/records/branches) and sweep the branch again. There is no variable that skips this.")
 }
 
-// hookMain answers one PreToolUse payload. 0 allows; 2 refuses, with the reason
-// on stderr, which Claude Code shows to the model.
+// hookBudget is how long the hook may judge before it REFUSES. The host kills a
+// hook at thirty seconds and a killed hook allows the push: a judgment that runs
+// that long must have answered before then, and the only answer it can give late
+// is no.
+var hookBudget = 25 * time.Second
+
+// hookMain answers one PreToolUse payload, within hookBudget: a judgment that has
+// not finished by then is refused (2), never left to the host's kill, which allows.
+// What the judgment prints is kept apart until it is done, so a late one writes
+// nothing after the refusal.
 func hookMain(in io.Reader, stdout, stderr io.Writer) int {
+	type answer struct {
+		code        int
+		out, errOut bytes.Buffer
+	}
+	done := make(chan *answer, 1)
+	go func() {
+		a := &answer{}
+		a.code = hookRun(in, &a.out, &a.errOut)
+		done <- a
+	}()
+	timer := time.NewTimer(hookBudget)
+	defer timer.Stop()
+	select {
+	case a := <-done:
+		_, _ = io.Copy(stdout, &a.out)
+		_, _ = io.Copy(stderr, &a.errOut)
+		return a.code
+	case <-timer.C:
+		fmt.Fprintf(stderr, "⛔ mutsweep gate: this push is refused — the judgment of it took over %v and was stopped, not finished.\n", hookBudget)
+		fmt.Fprintln(stderr, "A hook the host kills ALLOWS the push, so this one answers no instead: what could not be read in")
+		fmt.Fprintln(stderr, "time is UNREAD, and UNREAD is not a pass. Push fewer commits or files at once, or sweep and push in parts.")
+		return 2
+	}
+}
+
+// hookRun is hookMain without the budget.
+func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	var p hookPayload
 	if err := json.NewDecoder(in).Decode(&p); err != nil {
 		return systemMessage(stdout, "mutsweep gate: NOT JUDGED, the hook payload could not be read ("+
