@@ -83,7 +83,7 @@ func TestAFailedFileListIsNotJudgedSilently(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	withGit(t, func(args []string) ([]byte, error, bool) {
-		if len(args) > 1 && args[0] == "diff" && args[1] == "--name-only" {
+		if len(args) > 1 && args[0] == "diff" && args[1] == "--raw" {
 			return nil, errors.New("the diff failed"), true
 		}
 		return nil, nil, false

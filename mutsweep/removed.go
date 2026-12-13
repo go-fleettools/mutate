@@ -641,20 +641,26 @@ func touchedFiles(root, base string, worktree bool) ([]string, error) {
 func judgedFilesZ(list string) []string {
 	var out []string
 	for _, n := range strings.Split(list, "\x00") {
-		if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n) {
+		if judgedName(n) {
 			out = append(out, n)
 		}
 	}
 	return out
 }
 
+// judgedName says whether the gate judges a file of this name: a Go file that is
+// not a test and not under testdata/ or vendor/.
+func judgedName(n string) bool {
+	return strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") && !underSkippedDir(n)
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {

@@ -99,7 +99,7 @@ func TestADiffThatCannotBeTakenIsNotJudgedSilently(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	v := verdictOf{root: work, refused: map[string][]string{}, only: map[string][]string{}}
-	judgeFile(&v, "0000000000000000000000000000000000000bad", "g.go")
+	judgeFile(&v, "0000000000000000000000000000000000000bad", pushedFile{path: "g.go", mode: "100644"})
 	if len(v.failed) != 1 || !strings.Contains(v.failed[0], "the diff of g.go: ") || !strings.Contains(v.failed[0], "git diff") || len(v.unjudged) != 0 {
 		t.Fatalf("a failed diff was not a failure for g.go: failed %q, unjudged %q, refused %v", v.failed, v.unjudged, v.refused)
 	}
@@ -112,7 +112,7 @@ func TestAFileTheHeadCannotGiveIsNotJudgedSilently(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	v := verdictOf{root: work, refused: map[string][]string{}, only: map[string][]string{}}
-	judgeFile(&v, "main", "absent.go")
+	judgeFile(&v, "main", pushedFile{path: "absent.go", mode: "100644"})
 	if len(v.unjudged) != 1 || !strings.HasPrefix(v.unjudged[0], "absent.go: ") || !strings.Contains(v.unjudged[0], "git show") {
 		t.Fatalf("a file HEAD does not hold was not reported as unjudged by its read: unjudged %q, refused %v", v.unjudged, v.refused)
 	}

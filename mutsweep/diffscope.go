@@ -89,6 +89,19 @@ func resolveDiff(dir, ref string) (*diffScope, error) {
 			return nil, fmt.Errorf("-diff %q does not resolve to a commit id: %q", ref, id)
 		}
 	}
+	// ⛔ The change is what HEAD added since it left <ref>, not the difference
+	// between the two tips: once <ref> has moved on, a diff against it lists the
+	// lines of other people's commits as removed and hides the branch's own. Judge
+	// against the merge base, and refuse when it cannot be read.
+	mb, err := gitOut(s.root, "merge-base", s.base, s.head)
+	if err != nil {
+		return nil, fmt.Errorf("-diff %q: no merge base with HEAD: %v", ref, err)
+	}
+	if id := strings.TrimSpace(string(mb)); isCommitID(id) {
+		s.base = id
+	} else {
+		return nil, fmt.Errorf("-diff %q: the merge base is not a commit id: %q", ref, id)
+	}
 	return s, nil
 }
 
@@ -133,10 +146,22 @@ func hunksOf(root, base, f string) ([]hunk, error) {
 
 // hunksBetween is hunksOf against a named commit.
 func hunksBetween(root, base, head, f string) ([]hunk, error) {
+	return hunksRenamed(root, base, head, f, "")
+}
+
+// hunksRenamed is hunksBetween for a file the push renamed from old: both names
+// are in the pathspec and renames are asked for on the command line (never left
+// to the user's diff.renames), so the diff is the edit and not the whole file.
+// old == "" is the plain case, with renames off.
+func hunksRenamed(root, base, head, f, old string) ([]hunk, error) {
 	// ⛔ Literal: a file named `:n.go` is pathspec magic otherwise, and has no diff.
 	// ⛔ --text --no-textconv: a `-diff`, `binary` or textconv attribute turns the
 	// diff into "Binary files … differ", which holds no hunk and so no change.
-	out, err := gitOut(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", base, head, "--", literal(f))
+	args := []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", "--no-renames", base, head, "--", literal(f)}
+	if old != "" {
+		args = []string{"diff", "-U0", "--no-color", "--no-ext-diff", "--text", "--no-textconv", "-M", base, head, "--", literal(old), literal(f)}
+	}
+	out, err := gitOut(root, args...)
 	if err != nil {
 		return nil, err
 	}

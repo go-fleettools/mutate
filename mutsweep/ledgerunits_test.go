@@ -49,7 +49,7 @@ func TestAPushTheLedgerCannotBeReadAgainstIsUnread(t *testing.T) {
 		"a tree of the push":      {false, func(a []string) bool { return a[0] == "ls-tree" }},
 		"a blob of the push":      {false, func(a []string) bool { return a[0] == "cat-file" }},
 		"what the working tree changes": {true, func(a []string) bool {
-			return a[0] == "diff" && slices.Contains(a, "-z") && !slices.Contains(a, "--diff-filter=MD")
+			return a[0] == "diff" && slices.Contains(a, "-z") && !slices.Contains(a, "--diff-filter=MDT")
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {

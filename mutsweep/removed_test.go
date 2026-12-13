@@ -594,7 +594,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		fail func(args []string) bool // which git call fails
 		want string
 	}{
-		{"the file list", removing, func(a []string) bool { return a[0] == "diff" && slices.Contains(a, "--diff-filter=MD") },
+		{"the file list", removing, func(a []string) bool { return a[0] == "diff" && slices.Contains(a, "--diff-filter=MDT") },
 			"NOT JUDGED refusals removed: "},
 		{"the list of what the push touches", func(t *testing.T) string {
 			work := removing(t)
