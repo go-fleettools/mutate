@@ -760,11 +760,19 @@ correct code. A gate that must always be waived teaches waiving.
   a guard does not invalidate the record — keying on every `_test.go` would
   invalidate every record on every test edit, and a gate re-sweeping for a typo
   in an unrelated test gets waived by habit;
-* it reads the command's text, not a shell: a push assembled by a variable or an
-  `eval` is not seen. It does see through `VAR=x`, `env`, `time`, `command`,
-  `nohup`, `exec`, `nice`, `timeout`, `brief … --`, `( )`, `{ }`, `if`/`then`/`do`
-  and `sh|bash|zsh -c '…'`; before 2026-12-13 it did not, so `brief -n 20 --
-  gitpush …` went through unjudged.
+* it reads the command's text with a small quote-aware tokenizer, not a shell,
+  and **fails closed**: a command it cannot follow that names `gitpush` (a
+  program named by a variable, an unknown wrapper such as `find -exec` or `ssh`,
+  an unterminated quote, a nesting deeper than 12) is **refused** like a push it
+  could not judge, and only `MUTSWEEP_SKIP=1` passes it, said. It sees through
+  `VAR=x`, redirections, `env`, `time`, `command`, `nohup`, `exec`, `nice`,
+  `ionice`, `setsid`, `sudo`, `doas`, `xargs`, `stdbuf`, `timeout`, `brief … --`,
+  `( )`, `{ }`, `if`/`then`/`do`/`while`, `;` `&` `&&` `||` `|` and newlines,
+  quoted or escaped program names, any path to `gitpush`, `$( )`, backticks,
+  `<( )`, `>( )`, `eval` and `sh|bash|zsh -c '…'`. A quoted `;` or the word in
+  an `echo`, `grep` or `git commit -m` message is not a push. Before 2026-12-13
+  only a command's first word was read, so `brief -n 20 -- gitpush …` went through
+  unjudged. A push assembled by `$VAR` inside a script file is still not seen.
 
 **When it cannot read** — a payload it cannot parse, a repository with no
 `origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
