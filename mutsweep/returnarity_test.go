@@ -1,0 +1,60 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// #80: a function that gains a result keeps every guard it had. The hook read
+// `return nil, err` made `return nil, nil, err` as a removed refusal.
+
+func arityFn(sig, a, b string) string {
+	return "package g\n\nfunc F(a, b int) " + sig + " {\n\tif a < 0 {\n\t\t" + a + "\n\t}\n\tif b < 0 {\n\t\t" + b + "\n\t}\n\treturn 1, nil\n}\n"
+}
+
+// The witness: the function gains a result, the guards keep their conditions
+// and still return the same error or terminal value; the hook lets the push by.
+func TestAFunctionThatGainsAResultKeepsItsGuardsInTheHook(t *testing.T) {
+	base := arityFn("(int, error)", "return 0, ErrA", "return 0, nil")
+	head := arityFn("(int, string, error)", "return 0, \"\", ErrA", "return 0, \"\", nil")
+	work := removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head})
+	if code, msg, why := hookOn(t, work, "gitpush origin hook-return-arity"); code != 0 || strings.Contains(msg+why, "removed") {
+		t.Fatalf("a gained result was read as a removed refusal: exit %d, %q, %q", code, msg, why)
+	}
+}
+
+func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
+	sig2, sig3 := "(int, error)", "(int, int, error)"
+	for _, tc := range []struct {
+		name       string
+		base, head string
+		removed    []string
+	}{
+		{"nil, err gains a nil",
+			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "return nil, nil, err", "return nil, nil, nil"), nil},
+		{"a local added to the leading results",
+			arityFn(sig2, "return ts, nil", "return ts, nil"), arityFn(sig3, "return ts, sk, nil", "return ts, sk, nil"), nil},
+		{"err alone becomes nil, err",
+			arityFn("error", "return err", "return err"), arityFn(sig2, "return nil, err", "return nil, err"), nil},
+		// Controls.
+		{"the return replaced by an assignment",
+			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "x := 1; _ = x", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0"}},
+		{"nil, err made a nil error",
+			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "return nil, nil, nil", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"a different returned error",
+			arityFn(sig2, "return nil, ErrA", "return nil, nil"), arityFn(sig3, "return nil, nil, ErrB", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+		{"a call before the last result is a changed return",
+			arityFn(sig2, "return f(), err", "return nil, nil"), arityFn(sig3, "return g(), nil, err", "return nil, nil, nil"),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := judged(t, removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head}))
+			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
+				t.Errorf("removed = %q, want %q", got, tc.removed)
+			}
+		})
+	}
+}

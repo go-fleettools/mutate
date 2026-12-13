@@ -273,8 +273,29 @@ func alwaysTrue(e ast.Expr) bool {
 // bodyTokens is what a refusal's block does, as tokens: whitespace and comments
 // are gone, and a string or character literal is blanked, so a reworded message
 // is the same refusal and `errors.New("x")` made `nil` is not.
+//
+// The arity of a return is not part of it (#80): a function that gains a result
+// makes `return nil, err` into `return nil, nil, err`, and both still refuse with
+// err. A return of two or more results is read as its LAST result alone when
+// every other result is a zero value (nil, false, 0, "") or an identifier; any
+// other leading result (a call, a non-zero literal) keeps the return as written.
 func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
-	text := src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset]
+	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
+	var text []byte
+	from := start
+	ast.Inspect(b, func(n ast.Node) bool {
+		if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) > 1 {
+			last := r.Results[len(r.Results)-1]
+			if slices.ContainsFunc(r.Results[:len(r.Results)-1], func(e ast.Expr) bool { return !leadingResult(e) }) {
+				return true
+			}
+			cutFrom, cutTo := fset.Position(r.Results[0].Pos()).Offset, fset.Position(last.Pos()).Offset
+			text = append(append(text, src[from:cutFrom]...), ' ')
+			from = cutTo
+		}
+		return true
+	})
+	text = append(text, src[from:end]...)
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
 	var out []string
@@ -291,6 +312,19 @@ func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
 			out = append(out, tok.String())
 		}
 	}
+}
+
+// leadingResult says whether e may stand before the last result of a return
+// without being part of what the refusal says: an identifier (nil, false, a
+// local) or the zero literal of a number or a string.
+func leadingResult(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.BasicLit:
+		return x.Value == "0" || x.Value == `""` || x.Value == "``" || x.Value == "0.0"
+	}
+	return false
 }
 
 // funcsOf groups the refusals of one file by their function.
