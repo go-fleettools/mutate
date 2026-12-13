@@ -138,14 +138,7 @@ func pushesIn(command, cwd string) []push {
 	moved := ""
 	var out []push
 	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
-		skip := false
-		for len(f) > 0 && isAssignment(f[0]) {
-			if f[0] == skipEnv+"=1" {
-				skip = true
-			}
-			f = f[1:]
-		}
+		f, skip := unwrap(strings.Fields(seg))
 		if len(f) == 0 {
 			continue
 		}
@@ -161,6 +154,109 @@ func pushesIn(command, cwd string) []push {
 		}
 	}
 	return out
+}
+
+// unwrap strips what stands in front of a segment's real command: VAR=value
+// words (MUTSWEEP_SKIP=1 among them is the waiver), the shell's grouping and
+// control words (`(`, `{`, `then`, `do`, `!` …), the programs that only run
+// another one (`env`, `time`, `command`, `nohup`, `exec`, `nice`, `timeout`,
+// `brief … --`) and the `sh -c '` that opens a quoted command line. Without it
+// `brief -n 20 -- gitpush …`, a form guard-bash itself recommends, was read as a
+// command named brief: no push seen, none judged, none refused (2026-12-13).
+//
+// ⚠ Still a reading of the text, not a shell: a wrapper this list does not know,
+// or a push assembled by a variable, is not seen.
+func unwrap(f []string) (rest []string, skip bool) {
+	for len(f) > 0 {
+		w := f[0]
+		switch {
+		case isAssignment(w):
+			if w == skipEnv+"=1" {
+				skip = true
+			}
+			f = f[1:]
+		case shellOpener(w):
+			// `(gitpush` and `{ gitpush` and `then gitpush`: the word is not the command.
+			if t := strings.TrimLeft(w, "({"); t != w && t != "" {
+				f = append([]string{t}, f[1:]...)
+			} else {
+				f = f[1:]
+			}
+		case w == "env":
+			f = f[1:]
+			for len(f) > 0 && strings.HasPrefix(f[0], "-") {
+				f = f[1:] // env's own flags; an assignment after them is read next turn
+			}
+		case w == "time" || w == "command" || w == "nohup" || w == "exec":
+			f = f[1:]
+		case w == "nice":
+			f = skipFlagged(f[1:], map[string]bool{"-n": true, "--adjustment": true})
+		case w == "timeout":
+			f = skipFlagged(f[1:], map[string]bool{"-k": true, "-s": true, "--kill-after": true, "--signal": true})
+			if len(f) > 0 {
+				f = f[1:] // the duration
+			}
+		case w == "brief":
+			// brief's own words end at `--`; with none there is nothing it runs.
+			i := 1
+			for i < len(f) && f[i] != "--" {
+				i++
+			}
+			if i >= len(f) {
+				return nil, skip
+			}
+			f = f[i+1:]
+		case isShellC(f):
+			// `bash -c 'a && b'` was cut at && already; this segment opens the string.
+			f = f[2:]
+			f[0] = strings.TrimLeft(f[0], `'"`)
+			if f[0] == "" {
+				f = f[1:]
+			}
+		default:
+			// `(gitpush)` and `bash -c 'gitpush'`: a closer glued to a lone command.
+			if t := strings.TrimRight(f[0], ")}'\""); t != "" && t != f[0] {
+				f = append([]string{t}, f[1:]...)
+			}
+			return f, skip
+		}
+	}
+	return f, skip
+}
+
+// shellOpener says a word only groups or sequences commands: it is never the
+// command, and the word after it is.
+func shellOpener(w string) bool {
+	switch w {
+	case "(", "{", "!", "then", "do", "else", "elif", "if", "while", "until", "}", ")", "fi", "done":
+		return true
+	}
+	return strings.HasPrefix(w, "(") || strings.HasPrefix(w, "{") && w != "{}"
+}
+
+// skipFlagged drops leading flags from f; a flag named in withValue takes the
+// next word as its value.
+func skipFlagged(f []string, withValue map[string]bool) []string {
+	for len(f) > 0 && strings.HasPrefix(f[0], "-") {
+		if withValue[f[0]] && len(f) > 1 {
+			f = f[1:]
+		}
+		f = f[1:]
+	}
+	return f
+}
+
+// isShellC reports `sh|bash|zsh|dash -c <string>`, the quoted string being one
+// word or more.
+func isShellC(f []string) bool {
+	if len(f) < 3 || f[1] != "-c" {
+		return false
+	}
+	switch filepath.Base(f[0]) {
+	case "sh", "bash", "zsh", "dash":
+		return true
+	}
+	return false
 }
 
 // splitSegments cuts a command at its control operators. The two-character
