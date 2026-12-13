@@ -19,6 +19,14 @@ package main
 //     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
 //     reach a commit, are never asked. Anything else (a draft never committed,
 //     another branch's guard) removes nothing.
+//     3b. A copy that ONLY a dropped (never pushed) commit held counts only when the
+//     last sweep of that guard, at that body, found it not caught (survived, hung,
+//     caught only by a PANIC, unread). A guard no sweep judged, or one a sweep found
+//     caught, and then amended away, was a draft that proved nothing: it removes
+//     nothing. A verdict that is missing or not known is not caught (fail closed),
+//     and a guard the merge base holds is judged by the base, never by 3b. If the
+//     draft deleted the guard AND the test that caught it, the verdict still reads
+//     caught, and nothing is refused: neither base nor head holds the guard.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -72,6 +80,11 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
+//   - 3b trusts the last sweep's verdict per (file, function, condition, body); an
+//     entry filed before verdicts were kept has none and stays refused. A verdict
+//     of the same content in another function stands when none of this function's
+//     exists. Deleting a guard together with the test that caught it is not seen
+//     here (the sweep said caught); that is for the deleted-test gates.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
 //     commit; the checked-out branch's; and that of each local branch standing on
@@ -177,6 +190,25 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
+	// Verdicts is what the LAST sweep that asked about a guard found, by the guard's
+	// file, function, condition and body (verdictKey). It is the link between an
+	// entry and its sweep: a draft guard only a dropped commit held is refused when
+	// that verdict is not "caught" (invariant 3b). An entry with no verdict here was
+	// filed before verdicts were, or by hand: it is not caught.
+	Verdicts map[string]string `json:"verdicts,omitempty"`
+}
+
+// verdictKey names one ledger entry's guard for ledger.Verdicts.
+func verdictKey(file, fn, cond, body string) string {
+	return file + "\x00" + fn + "\x00" + cond + "\x00" + body
+}
+
+// heldBySweep says whether a sweep's verdict is one that shows a guard live: the
+// suite went red by an assertion, or the mutant was no mutant at all. Survived,
+// hung, caught only by a panic and unread are not, and neither is a verdict that is
+// missing or not one this version knows.
+func heldBySweep(v string) bool {
+	return v == string(caught) || v == string(noBuild)
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -325,6 +357,12 @@ func underADirectory(dir string) bool {
 // addToLedger files the refusals a sweep asked about, under the name of the branch
 // it ran on.
 func addToLedger(root, branch string, add []ledgerEntry) error {
+	return addJudged(root, branch, add, nil)
+}
+
+// addJudged is addToLedger that also files what the sweep found for each entry
+// (verdictKey); a later sweep of the same guard replaces the verdict.
+func addJudged(root, branch string, add []ledgerEntry, verdicts map[string]string) error {
 	common, err := commonDir(root)
 	if err != nil {
 		return err
@@ -345,6 +383,10 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 			l.Branches[branch] = append(l.Branches[branch], e)
 		}
 	}
+	if len(verdicts) > 0 && l.Verdicts == nil {
+		l.Verdicts = map[string]string{}
+	}
+	maps.Copy(l.Verdicts, verdicts)
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
 		return err
@@ -372,19 +414,29 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	// What each line's sweep found; of several results for one line the one that is
+	// not held by a sweep stands, so a doubt is never hidden by a later caught.
+	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = true
+		if was, seen := asked[r.line]; !seen || heldBySweep(string(was)) {
+			asked[r.line] = r.verdict
+		}
 	}
 	var add []ledgerEntry
+	found := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
+			if v, ok := asked[r.line]; ok {
 				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+				// Two copies of one guard in a function are one key: a doubt about either stands.
+				k := verdictKey(file, key, r.cond, r.body)
+				if was, seen := found[k]; !seen || heldBySweep(was) {
+					found[k] = string(v)
+				}
 			}
 		}
 	}
-	return addToLedger(root, branchOf(root), add)
+	return addJudged(root, branchOf(root), add, found)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -1192,10 +1244,28 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		return nil, err
 	}
 	asked := map[string]bool{}
+	// The guards a draft held, by the function that held them and by content alone:
+	// the keys of l.Verdicts that a sweep of them filed (invariant 3b).
+	byFn, byID := map[string]bool{}, map[string][]string{}
 	for _, entries := range l.Branches {
 		for _, e := range entries {
-			asked[e.Cond+"\x00"+e.Body] = true
+			id := e.Cond + "\x00" + e.Body
+			asked[id] = true
+			k := verdictKey(e.File, e.Fn, e.Cond, e.Body)
+			byFn[k] = true
+			byID[id] = append(byID[id], k)
 		}
+	}
+	// notHeld says whether a sweep of the guard id in fn found it not caught, or left
+	// no verdict that says so: the answer for a guard only a dropped commit held. The
+	// sweeps of that function decide; where none asked about it there, those of the
+	// same content elsewhere do, and a single doubt among them stands.
+	notHeld := func(fn, id string) bool {
+		keys := byID[id]
+		if k := fn + "\x00" + id; byFn[k] {
+			keys = []string{k}
+		}
+		return slices.ContainsFunc(keys, func(k string) bool { return !heldBySweep(l.Verdicts[k]) })
 	}
 	if len(asked) == 0 {
 		return nil, nil
@@ -1319,6 +1389,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
+					// ⛔ A copy only a commit the push dropped held, and that no sweep
+					// found live (invariant 3b), is a draft nothing showed to be dead.
+					if !notHeld(fn, id) {
+						n = 0
+					}
 				}
 				if n > lacks {
 					most, lacks, when = st, n, i
