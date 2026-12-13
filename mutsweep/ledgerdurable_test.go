@@ -98,13 +98,12 @@ func TestOwnTipReadsTheRemoteNamesNotTheFirstSlash(t *testing.T) {
 	}
 }
 
-func TestGitWroteRefKnowsTheSubjectsOfFetchPullPushAndClone(t *testing.T) {
+func TestGitWroteRefKnowsTheSubjectsOfFetchPullAndPush(t *testing.T) {
 	for subject, want := range map[string]bool{
 		"fetch origin: fast-forward":          true,
 		"fetch: storing head":                 true,
 		"pull: fast-forward":                  true,
 		"update by push":                      true,
-		"clone: from /srv/origin.git":         true,
 		"":                                    false,
 		"reset: moving to origin/main":        false,
 		"branch: Created from HEAD":           false,
@@ -134,9 +133,12 @@ func TestATipHoldingManyCommitsIsNotListed(t *testing.T) {
 	ciWant(t, judged(t, work))
 }
 
-// A tip a collaborator's `pull` wrote is a tip git wrote.
+// A tip a collaborator's `pull` wrote is a tip git wrote. The reflog is expired first,
+// so the pull entry is the ONLY one holding the draft (the push entry would excuse it
+// alone otherwise).
 func TestATipWrittenByAPullExcusesTheDraftsGuard(t *testing.T) {
 	work := lbSquashed(t, true)
+	gitIn(t, work, "reflog", "expire", "--expire=now", "refs/remotes/origin/feature")
 	other := s3Other(t, work)
 	gitIn(t, other, "checkout", "-q", "feature")
 	gitIn(t, other, "commit", "-q", "--allow-empty", "-m", "collab")

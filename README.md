@@ -867,7 +867,7 @@ squash-merged is excused only when the default branch holds what the branch held
 in that file; a file the branch created and then deleted is held by neither, so
 that fold is refused and the author's trailer lifts it.
 The push is looked for in the reflog of the remote-tracking ref (`fetch`, `pull`,
-`update by push`, `clone` entries, the newest 16 distinct commits), so a
+`update by push` entries, the newest 16 distinct commits), so a
 force-push that replaced the draft after a squash-reset still excuses it. Known
 limit: `git fetch --prune`, or deleting the remote branch, deletes that reflog
 with the ref, and the removal is then refused (the trailer lifts it); several

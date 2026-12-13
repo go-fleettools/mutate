@@ -891,10 +891,10 @@ func ownTip(ref, branch string, remotes []string) bool {
 
 // gitWroteRef says whether the subject of a reflog entry is one git itself writes
 // when it moves a remote-tracking ref: a fetch (`fetch origin: ...`, or `pull: ...`
-// when pull ran it), a push, or the clone that created it. A plain `update-ref`
-// leaves no such subject.
+// when pull ran it) or a push. A plain `update-ref` leaves no such subject. (A clone
+// writes no reflog entry for a branch's remote-tracking ref, measured with git 2.54.)
 func gitWroteRef(subject string) bool {
-	for _, p := range []string{"fetch", "pull", "update by push", "clone: from"} {
+	for _, p := range []string{"fetch", "pull", "update by push"} {
 		if strings.HasPrefix(subject, p) {
 			return true
 		}
