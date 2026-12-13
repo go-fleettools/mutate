@@ -426,6 +426,69 @@ func forInnerTypeSwitch(v any) {
 	}
 }
 
+// Nothing to walk is nothing live, and no panic.
+func TestLiveCallsOfNothingVisitsNothing(t *testing.T) {
+	n := 0
+	liveCalls(nil, nil, func(*ast.CallExpr) { n++ })
+	if n != 0 {
+		t.Errorf("%d calls visited in nothing", n)
+	}
+}
+
+// A statement list that ends in a receive (an expression that is not a call) does
+// not end the flow: the call after the if/else stays live.
+func TestAReceiveStatementDoesNotTerminate(t *testing.T) {
+	src := `package g
+
+func a() {}
+func b() {}
+
+func recvEnds(c chan int, x bool) {
+	if x {
+		return
+	} else {
+		<-c
+	}
+	b()
+}
+
+func panicEnds(x bool) {
+	if x {
+		return
+	} else {
+		panic("p")
+	}
+	b()
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "a.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}}
+	conf.Check("g", fset, []*ast.File{f}, info)
+	live := func(fn string) (out []string) {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == fn {
+				liveCalls(info, fd.Body, func(c *ast.CallExpr) {
+					if id, ok := c.Fun.(*ast.Ident); ok {
+						out = append(out, id.Name)
+					}
+				})
+			}
+		}
+		return out
+	}
+	if got := live("recvEnds"); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("recvEnds: live calls %q, want [b]", got)
+	}
+	if got := live("panicEnds"); !slices.Equal(got, []string{"panic"}) {
+		t.Errorf("panicEnds: live calls %q, want only the panic", got)
+	}
+}
+
 // A checker that panics is an error that says so, not a graph.
 func TestACheckerThatPanicsIsAnErrorNotAGraph(t *testing.T) {
 	fset := token.NewFileSet()
