@@ -20,10 +20,12 @@ package main
 //     reach a commit, are never asked. Anything else (a draft never committed,
 //     another branch's guard) removes nothing.
 //     3b. A copy that ONLY a dropped (never pushed) commit held counts only when the
-//     last sweep of that guard, at that body, found it not caught (survived, hung,
-//     caught only by a PANIC, unread). A guard no sweep judged, or one a sweep found
-//     caught, and then amended away, was a draft that proved nothing: it removes
-//     nothing. A verdict that is missing or not known is not caught (fail closed),
+//     last DELETION sweep of that guard, at that body, on THIS branch, found it not
+//     caught (survived, hung, caught only by a PANIC, "not a mutant", unread). A
+//     guard no sweep judged, or one a sweep found caught, and then amended away, was
+//     a draft that proved nothing: it removes nothing. A sweep of another branch or
+//     worktree, a boundary sweep and a sweep on a detached HEAD speak for nothing here.
+//     A verdict that is missing or not known is not caught (fail closed),
 //     and a guard the merge base holds is judged by the base, never by 3b. If the
 //     draft deleted the guard AND the test that caught it, the verdict still reads
 //     caught, and nothing is refused: neither base nor head holds the guard.
@@ -80,10 +82,14 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
-//   - 3b trusts the last sweep's verdict per (file, function, condition, body); an
-//     entry filed before verdicts were kept has none and stays refused. A verdict
-//     of the same content in another function stands when none of this function's
-//     exists. Deleting a guard together with the test that caught it is not seen
+//   - 3b trusts the last deletion sweep's verdict per (branch, file, function,
+//     condition, body); an entry filed before verdicts were kept has none and stays
+//     refused, as does one swept under another branch name (branch -m) or on a
+//     detached HEAD: a fresh sweep settles it. The ledger is read, changed and
+//     written without a lock, so two sweeps at once can lose one's verdicts (a lost
+//     verdict is refused, never lifted, unless an older caught is brought back). A
+//     verdict of the same content in another function stands when none of this
+//     function's exists, and a doubt among them stands. Deleting a guard together with the test that caught it is not seen
 //     here (the sweep said caught); that is for the deleted-test gates.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
@@ -190,25 +196,27 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
-	// Verdicts is what the LAST sweep that asked about a guard found, by the guard's
-	// file, function, condition and body (verdictKey). It is the link between an
-	// entry and its sweep: a draft guard only a dropped commit held is refused when
-	// that verdict is not "caught" (invariant 3b). An entry with no verdict here was
-	// filed before verdicts were, or by hand: it is not caught.
+	// Verdicts is what the LAST DELETION sweep of a branch found for a guard, by the
+	// branch, the guard's file, function, condition and body (verdictKey). It is the
+	// link between an entry and its sweep: a draft guard only a dropped commit held
+	// is refused when that verdict is not "caught" (invariant 3b). An entry with no
+	// verdict here was filed before verdicts were, by hand, by a boundary sweep, on a
+	// detached HEAD, or under another branch name: it is not caught.
 	Verdicts map[string]string `json:"verdicts,omitempty"`
 }
 
-// verdictKey names one ledger entry's guard for ledger.Verdicts.
-func verdictKey(file, fn, cond, body string) string {
-	return file + "\x00" + fn + "\x00" + cond + "\x00" + body
+// verdictKey names one ledger entry's guard for ledger.Verdicts, as swept on branch.
+// A branch's sweep never speaks for another's: the tree it ran on is its own.
+func verdictKey(branch, file, fn, cond, body string) string {
+	return branch + "\x00" + file + "\x00" + fn + "\x00" + cond + "\x00" + body
 }
 
 // heldBySweep says whether a sweep's verdict is one that shows a guard live: the
-// suite went red by an assertion, or the mutant was no mutant at all. Survived,
-// hung, caught only by a panic and unread are not, and neither is a verdict that is
+// suite went red by an assertion. Survived, hung, caught only by a panic, unread and
+// "not a mutant" (no test ran against it) are not, and neither is a verdict that is
 // missing or not one this version knows.
 func heldBySweep(v string) bool {
-	return v == string(caught) || v == string(noBuild)
+	return v == string(caught)
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -399,6 +407,14 @@ func addJudged(root, branch string, add []ledgerEntry, verdicts map[string]strin
 // origin to take a base from, the gate judges no push either, so there is nothing
 // to file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
+	return noteBranchAs(p, src, swept, true)
+}
+
+// noteBranchAs is noteBranch for a sweep that did (deletion) or did not delete each
+// refusal. Only a deletion's verdict says whether the guard's removal is caught; a
+// boundary sweep files the entries and no verdict, so it can neither lift a doubt
+// nor stand in for the answer.
+func noteBranchAs(p string, src []byte, swept []result, deletion bool) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
 	if err != nil {
@@ -424,19 +440,25 @@ func noteBranch(p string, src []byte, swept []result) error {
 	}
 	var add []ledgerEntry
 	found := map[string]string{}
+	// ⛔ A detached HEAD names no branch to speak for: its verdicts are filed nowhere.
+	branch := branchOf(root)
+	deletion = deletion && branch != ""
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
 			if v, ok := asked[r.line]; ok {
 				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
 				// Two copies of one guard in a function are one key: a doubt about either stands.
-				k := verdictKey(file, key, r.cond, r.body)
+				if !deletion {
+					continue
+				}
+				k := verdictKey(branch, file, key, r.cond, r.body)
 				if was, seen := found[k]; !seen || heldBySweep(was) {
 					found[k] = string(v)
 				}
 			}
 		}
 	}
-	return addJudged(root, branchOf(root), add, found)
+	return addJudged(root, branch, add, found)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -1247,11 +1269,14 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// The guards a draft held, by the function that held them and by content alone:
 	// the keys of l.Verdicts that a sweep of them filed (invariant 3b).
 	byFn, byID := map[string]bool{}, map[string][]string{}
+	// Only a sweep of THIS branch speaks for its drafts: another branch's, or a
+	// worktree's, ran on a tree this push never held. A detached HEAD has none.
+	cur := branchOf(root)
 	for _, entries := range l.Branches {
 		for _, e := range entries {
 			id := e.Cond + "\x00" + e.Body
 			asked[id] = true
-			k := verdictKey(e.File, e.Fn, e.Cond, e.Body)
+			k := verdictKey(cur, e.File, e.Fn, e.Cond, e.Body)
 			byFn[k] = true
 			byID[id] = append(byID[id], k)
 		}

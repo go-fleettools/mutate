@@ -298,7 +298,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 			if err := storeRecord(rec); err != nil {
 				return err
 			}
-			if err := noteBranch(p, src, rs); err != nil {
+			if err := noteBranchAs(p, src, rs, cfg.mode == modeDelete); err != nil {
 				return err
 			}
 			continue
@@ -361,7 +361,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		if err := storeRecord(rec); err != nil {
 			return err
 		}
-		if err := noteBranch(p, src, rs); err != nil {
+		if err := noteBranchAs(p, src, rs, cfg.mode == modeDelete); err != nil {
 			return err
 		}
 	}

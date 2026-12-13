@@ -159,7 +159,7 @@ func TestADraftWhoseVerdictIsMissingOrUnknownIsRemoved(t *testing.T) {
 			}
 			for key, fn := range fns {
 				for _, r := range fn.refs {
-					if err := addJudged(root, "feature", nil, map[string]string{verdictKey("n.go", key, r.cond, r.body): "held, apparently"}); err != nil {
+					if err := addJudged(root, "feature", nil, map[string]string{verdictKey("feature", "n.go", key, r.cond, r.body): "held, apparently"}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -221,5 +221,127 @@ func TestAGuardOfTheBaseDeletedIsStillRemoved(t *testing.T) {
 	v := dvRemoved(rootOf(t, work), base)
 	if got := removedOf(v); len(got) != 1 || !strings.HasPrefix(got[0], "o.go:") {
 		t.Fatalf("removed %q unread %q failed %q", got, v.unread, v.failed)
+	}
+}
+
+// dvSweepModeAs is dvSweepAs for a sweep in a given mutation mode.
+func dvSweepModeAs(t *testing.T, work, file, src string, v verdict, deletion bool) {
+	t.Helper()
+	fns, err := funcsOf(".", path.Base(file), []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rs []result
+	for _, fn := range fns {
+		for _, r := range fn.refs {
+			rs = append(rs, result{guard: guard{file: path.Base(file), line: r.line, cond: r.cond}, verdict: v})
+		}
+	}
+	if err := noteBranchAs(filepath.Join(work, filepath.FromSlash(file)), []byte(src), rs, deletion); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dvAmendedAway commits the guarded n.go and amends it out, as dvDrafted does after
+// its sweeps.
+func dvAmendedAway(t *testing.T, work string) (root, base string) {
+	t.Helper()
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciPut(t, work, "n.go", ciNone)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--amend", "-m", "edit n.go")
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rootOf(t, work), base
+}
+
+// The verdict is the branch's own: a caught sweep on another branch of the clone
+// does not lift what this branch's sweep found not caught (review of #83).
+func TestAnotherBranchsCaughtSweepDoesNotLiftThisBranchsSurvived(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	dvSweepAs(t, work, "n.go", ciGuarded, survived)
+	gitIn(t, work, "checkout", "-q", "-b", "other")
+	dvSweepAs(t, work, "n.go", ciGuarded, caught)
+	gitIn(t, work, "checkout", "-q", "feature")
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("survived on feature, caught on other: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
+	}
+}
+
+// Same from a linked worktree, which shares the ledger.
+func TestAWorktreesCaughtSweepDoesNotLiftThisBranchsSurvived(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	dvSweepAs(t, work, "n.go", ciGuarded, survived)
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitIn(t, work, "worktree", "add", "-q", "-b", "wt", wt)
+	ciPut(t, wt, "n.go", ciGuarded)
+	dvSweepAs(t, wt, "n.go", ciGuarded, caught)
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("survived here, caught in worktree: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
+	}
+}
+
+// The other side of the same rule: a caught sweep of THIS branch still settles it.
+func TestThisBranchsCaughtSweepStillSettlesItsDraft(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	gitIn(t, work, "checkout", "-q", "-b", "other")
+	dvSweepAs(t, work, "n.go", ciGuarded, survived)
+	gitIn(t, work, "checkout", "-q", "feature")
+	dvSweepAs(t, work, "n.go", ciGuarded, caught)
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 0 {
+		t.Fatalf("caught here, survived on other: removed %q", removedOf(got))
+	}
+}
+
+// "Not a mutant" ran no test against the guard: it lifts nothing.
+func TestALaterNotAMutantDoesNotLiftASurvived(t *testing.T) {
+	root, base := dvDrafted(t, survived, noBuild)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("survived then not-a-mutant: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
+	}
+}
+
+// Only a deletion's verdict says whether a guard's removal is caught: a boundary
+// sweep that caught its mutant does not replace a deletion that survived.
+func TestABoundarySweepCaughtDoesNotLiftADeletionSurvived(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	dvSweepModeAs(t, work, "n.go", ciGuarded, survived, true)
+	dvSweepModeAs(t, work, "n.go", ciGuarded, caught, false)
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("deletion survived, boundary caught: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
+	}
+}
+
+// A boundary sweep alone says nothing about the deletion: the draft stays refused.
+func TestABoundarySweepAloneDoesNotSettleADraft(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	dvSweepModeAs(t, work, "n.go", ciGuarded, caught, false)
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("boundary caught alone: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
+	}
+}
+
+// A detached HEAD names no branch: its sweeps settle nothing.
+func TestADetachedSweepSettlesNothing(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", ciGuarded)
+	gitIn(t, work, "checkout", "-q", "--detach")
+	dvSweepAs(t, work, "n.go", ciGuarded, caught)
+	gitIn(t, work, "checkout", "-q", "feature")
+	root, base := dvAmendedAway(t, work)
+	if got := dvRemoved(root, base); len(got.removed) != 1 {
+		t.Fatalf("caught on a detached HEAD: removed %q unread %q failed %q", removedOf(got), got.unread, got.failed)
 	}
 }
