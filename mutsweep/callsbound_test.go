@@ -98,8 +98,8 @@ func TestAGenericMethodThatDoublesIsABomb(t *testing.T) {
 // its parameters is counted, and does not panic.
 func TestAResultFuncTypeWithoutResultsStillCounts(t *testing.T) {
 	src := "package g\n\nfunc f[T any](x T) func(a, b T) { return nil }\n\nfunc A() { f(1) }\nfunc B() { f(2) }\n"
-	if _, err := callEdges(map[string][]byte{"g/a.go": []byte(src)}); err == nil {
-		t.Error("func(a, b T) spells T twice and was not counted")
+	if _, err := callEdges(map[string][]byte{"g/a.go": []byte(src)}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("func(a, b T) spells T twice and was not counted: err %v", err)
 	}
 }
 
@@ -273,6 +273,165 @@ func fall(x int) {
 		if got := live(fn); !slices.Equal(got, want) {
 			t.Errorf("%s: live calls %q, want %q", fn, got, want)
 		}
+	}
+}
+
+// The edge of a terminating statement: a break that leaves the statement, a clause
+// that does not end it, and a break that belongs to a nested statement. "a" is live
+// after the statement and "b" is not.
+func TestLiveCallsAtTheEdgesOfATerminatingStatement(t *testing.T) {
+	const src = `package g
+
+func a() {}
+func b() {}
+
+func selBreak(c chan int, y bool) {
+	select {
+	case <-c:
+		if y {
+			break
+		}
+		return
+	}
+	a()
+}
+
+func selOpen(c, d chan int) {
+	select {
+	case <-c:
+		return
+	case <-d:
+	}
+	a()
+}
+
+func swBreak(x int, y bool) {
+	switch x {
+	case 1:
+		if y {
+			break
+		}
+		return
+	default:
+		return
+	}
+	a()
+}
+
+func swOpen(x int) {
+	switch x {
+	case 1:
+		a()
+	default:
+		return
+	}
+	a()
+}
+
+func forLater(y bool, zs []int) {
+	for {
+		if y {
+			break
+		}
+		for range zs {
+		}
+	}
+	a()
+}
+
+func forInner() {
+	for {
+		for {
+			break
+		}
+	}
+	b()
+}
+
+func forInnerSwitch(x int) {
+	for {
+		switch x {
+		default:
+			break
+		}
+	}
+	b()
+}
+
+func forInnerSelect(c chan int) {
+	for {
+		select {
+		case <-c:
+			break
+		}
+	}
+	b()
+}
+
+func forInnerRange(zs []int) {
+	for {
+		for range zs {
+			break
+		}
+	}
+	b()
+}
+
+func forInnerTypeSwitch(v any) {
+	for {
+		switch v.(type) {
+		default:
+			break
+		}
+	}
+	b()
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "a.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}}
+	conf.Check("g", fset, []*ast.File{f}, info)
+	live := func(fn string) (out []string) {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == fn {
+				liveCalls(info, fd.Body, func(c *ast.CallExpr) {
+					if id, ok := c.Fun.(*ast.Ident); ok {
+						out = append(out, id.Name)
+					}
+				})
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for fn, want := range map[string][]string{
+		"selBreak":           {"a"},
+		"selOpen":            {"a"},
+		"swBreak":            {"a"},
+		"swOpen":             {"a", "a"},
+		"forLater":           {"a"},
+		"forInner":           nil,
+		"forInnerSwitch":     nil,
+		"forInnerSelect":     nil,
+		"forInnerRange":      nil,
+		"forInnerTypeSwitch": nil,
+	} {
+		if got := live(fn); !slices.Equal(got, want) {
+			t.Errorf("%s: live calls %q, want %q", fn, got, want)
+		}
+	}
+}
+
+// A checker that panics is an error that says so, not a graph.
+func TestACheckerThatPanicsIsAnErrorNotAGraph(t *testing.T) {
+	fset := token.NewFileSet()
+	err := checked("g", fset, []*ast.File{{}}, &types.Info{})
+	if err == nil || !strings.Contains(err.Error(), "type checker failed") {
+		t.Fatalf("a file the checker cannot read: err %v, want it to say the checker failed", err)
 	}
 }
 
