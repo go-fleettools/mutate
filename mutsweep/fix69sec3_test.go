@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -179,5 +180,60 @@ func TestGitBudgetRefusesWhenExhausted(t *testing.T) {
 	}
 	if !b.out || b.left != 0 {
 		t.Errorf("out=%v left=%d, want out and 0 left", b.out, b.left)
+	}
+}
+
+// citedInModule is handed a path that cleanCitedPath would have refused: the
+// containment check holds on its own, without that filter before it.
+func TestCitedInModuleNeverLeavesTheModuleCache(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	if err := os.MkdirAll(filepath.Join(cache, "example.com", "m@v1.0.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("a\nb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := modCacheDir
+	defer func() { modCacheDir = old }()
+	modCacheDir = func() string { return cache }
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte("module example.com/g\n\ngo 1.27\n\nrequire example.com/m v1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "commit", "-qam", "a required module")
+	if citedInModule(work, []string{"HEAD"}, "g.go", cite{path: "example.com/m/../../../secret.txt", from: 1, to: 2}) {
+		t.Error("a file outside the module cache was read as a module's file")
+	}
+}
+
+// A proof whose citations, read against every pushed ref, cost more git processes
+// than one push may spend is refused, and the refusal says why.
+func TestTheGitBudgetOfOnePushIsSaidInTheRefusal(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	panicRecord(t, work, review69Survivor)
+	old := modCacheDir
+	t.Cleanup(func() { modCacheDir = old })
+	modCacheDir = func() string { return "" }
+	proof := strings.Repeat("(no.such:1)", maxCitations)
+	gitIn(t, work, "commit", "--allow-empty", "-m", "declare", "-m", "Mutant-Equivalent: g.go:Check: n > 100: "+proof)
+	words := ""
+	for i := 0; i < maxPushedTips; i++ {
+		name := fmt.Sprintf("t%02d", i)
+		// Each ref is its own commit on top of the declaration: the tips are distinct,
+		// and every one of them carries it.
+		gitIn(t, work, "switch", "-q", "-c", name)
+		gitIn(t, work, "commit", "--allow-empty", "-m", name)
+		gitIn(t, work, "switch", "-q", "-")
+		words += " " + name
+	}
+	code, msg, why := hookOn(t, work, "gitpush origin"+words)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2:\n%s\n%s", code, msg, why)
+	}
+	if !strings.Contains(msg+why, fmt.Sprintf("more than %d git processes", maxEquivGit)) {
+		t.Errorf("the refusal does not name the git budget:\n%s\n%s", msg, why)
 	}
 }

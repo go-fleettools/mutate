@@ -173,13 +173,8 @@ type citer struct {
 // inside says whether the cited range lies in a file of n lines.
 func (c cite) inside(n int) bool { return c.from >= 1 && c.to >= c.from && c.to <= n }
 
-// citedInTree: the file is a blob of a pushed commit and holds the lines.
-func citedInTree(root string, tips []string, c cite) bool {
-	return (&citer{root: root, tips: tips, b: &gitBudget{left: maxProofGit}}).inTree(c)
-}
-
-// inTree is citedInTree: one `cat-file blob` per tip, which fails for a tree, a
-// gitlink or a missing path.
+// inTree: the file is a blob of a pushed commit and holds the lines. One
+// `cat-file blob` per tip, which fails for a tree, a gitlink or a missing path.
 func (r *citer) inTree(c cite) bool {
 	for _, tip := range r.tips {
 		blob, err := r.b.git(r.root, "cat-file", "blob", tip+":"+c.path)
@@ -193,12 +188,8 @@ func (r *citer) inTree(c cite) bool {
 	return false
 }
 
-// nearestGoMod reads, at tip, the go.mod nearest to declFile: its own directory's,
+// nearestGoModB reads, at tip, the go.mod nearest to declFile: its own directory's,
 // then each parent's up to the repository root.
-func nearestGoMod(root, tip, declFile string) ([]byte, error) {
-	return nearestGoModB(&gitBudget{left: maxProofGit}, root, tip, declFile)
-}
-
 func nearestGoModB(b *gitBudget, root, tip, declFile string) ([]byte, error) {
 	// A declared file outside the tree (".." or absolute) names no directory of it:
 	// only the root's go.mod is left to try.
