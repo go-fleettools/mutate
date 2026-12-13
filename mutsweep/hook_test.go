@@ -158,10 +158,15 @@ func TestAnUnreadablePayloadIsAllowedButSaidToBeUnjudged(t *testing.T) {
 
 // gitIn runs git with hooks and signing turned off: the machine's own global
 // hooks (gitsafe's pre-push and post-checkout guards) are about real clones, and
-// a test repository must not depend on them either way.
+// a test repository must not depend on them either way. Background maintenance
+// is off too: a `gc --auto` racing a test's own reads made git say "unable to read
+// tree" once, which the product turns into UNREAD (a refusal, never a verdict:
+// every git failure of the ledger read is returned as an error), so the test saw
+// a refusal it had no way to expect from an honest branch.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false",
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "user.email=test@example.invalid", "-c", "user.name=test", "-C", dir}, args...)
 	out, err := exec.Command("git", full...).CombinedOutput()
 	if err != nil {
