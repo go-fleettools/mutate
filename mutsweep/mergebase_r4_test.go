@@ -32,19 +32,25 @@ func TestDiffJudgesAgainstTheMergeBaseWhenTheRefMovedOn(t *testing.T) {
 // A merge base the gate cannot read is a refusal, not a diff against the tip.
 func TestDiffRefusesWhenTheMergeBaseCannotBeRead(t *testing.T) {
 	work := diffRepo(t)
-	for name, reply := range map[string]func() ([]byte, error, bool){
-		"git fails":  func() ([]byte, error, bool) { return nil, errors.New("no merge base"), true },
-		"not an id":  func() ([]byte, error, bool) { return []byte("^abc\n"), nil, true },
-		"empty line": func() ([]byte, error, bool) { return []byte("\n"), nil, true },
+	// The message is part of the check: a git failure that carried on would still
+	// be refused later, by the id test, and say another thing.
+	for name, c := range map[string]struct {
+		reply func() ([]byte, error, bool)
+		want  string
+	}{
+		"git fails":  {func() ([]byte, error, bool) { return nil, errors.New("boom"), true }, "no merge base with HEAD: boom"},
+		"not an id":  {func() ([]byte, error, bool) { return []byte("^abc\n"), nil, true }, "the merge base is not a commit id"},
+		"empty line": {func() ([]byte, error, bool) { return []byte("\n"), nil, true }, "the merge base is not a commit id"},
 	} {
 		withGit(t, func(args []string) ([]byte, error, bool) {
 			if args[0] == "merge-base" {
-				return reply()
+				return c.reply()
 			}
 			return nil, nil, false
 		})
-		if s, err := resolveDiff(work, "HEAD~1"); err == nil || s != nil {
-			t.Errorf("%s: scope %v, error %v: an unreadable merge base was allowed", name, s, err)
+		s, err := resolveDiff(work, "HEAD~1")
+		if err == nil || s != nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: scope %v, error %v, want a refusal saying %q", name, s, err, c.want)
 		}
 	}
 }
