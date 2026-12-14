@@ -778,6 +778,13 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
 	for _, ps := range pushes {
+		// ⛔ What this push may send is filed BEFORE it runs, waiver or not: a draft
+		// guard is lifted only for a commit that was never sent (invariant 3b), and
+		// that is a fact recorded here, not the silence of refs git deletes. A record
+		// that cannot be written refuses the push, whatever the waiver.
+		if err := recordPushed(ps.dir); err != nil {
+			absorb(verdictOf{unread: []string{"in " + ps.dir + ": the commits this push sends could not be recorded: " + err.Error()}}, ps.skip)
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir); err != nil {
 				unjudgeable(ps, err)
