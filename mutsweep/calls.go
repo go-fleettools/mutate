@@ -742,9 +742,14 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 					// A func literal of a package-level var is the function the
 					// refusals under its litKeys key sit in (funcsOf): one key
 					// per literal, so a sibling's calls are not its own.
-					for lit, key := range litKeys(d) {
-						edgesOf(key, lit.Body)
-					}
+					keys := litKeys(d)
+					ast.Inspect(d, func(n ast.Node) bool {
+						if lit, ok := n.(*ast.FuncLit); ok {
+							edgesOf(keys[lit], lit.Body)
+							return false
+						}
+						return true
+					})
 				}
 			}
 		}

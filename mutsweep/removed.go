@@ -530,11 +530,16 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		// A func literal of a package-level var is a function of its own (litKeys):
 		// what IT calls answers for the guards IT had, not what a sibling calls.
 		if gd, ok := d.(*ast.GenDecl); ok {
-			for lit, key := range litKeys(gd) {
-				fr := get(key, packageLevel)
-				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
-				lits = append(lits, litSpan{lit, key})
-			}
+			keys := litKeys(gd)
+			ast.Inspect(gd, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					fr := get(keys[lit], packageLevel)
+					fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
+					lits = append(lits, litSpan{lit, keys[lit]})
+					return false
+				}
+				return true
+			})
 		}
 	}
 	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
