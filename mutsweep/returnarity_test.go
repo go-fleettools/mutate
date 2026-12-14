@@ -82,6 +82,19 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 		{"a non-zero value added in front of every kept result",
 			arityFn(sig2, "return ts, err", "return ts, err"), arityFn(sig3, "return sk, ts, err", "return sk, ts, err"),
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+		// The two ways a guard is matched inside a function that still exists, with
+		// a result gained: its condition edited in place (answered, not removed),
+		// and two guards merged into one `||`.
+		{"a condition edited in place and a zero result gained",
+			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"),
+			strings.Replace(arityFn(sig3, "return 0, 0, ErrA", "return 0, 0, ErrA"), "if a < 0", "if a <= 0", 1), nil},
+		{"two guards merged into one || and a zero result gained",
+			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"),
+			"package g\n\nfunc F(a, b int) (int, int, error) {\n\tif a < 0 || b < 0 {\n\t\treturn 0, 0, ErrA\n\t}\n\treturn 1, 1, nil\n}\n", nil},
+		// The refusal signal moving into a new leading result is not seen: a
+		// right-aligned error is the same error. Documents the current behaviour.
+		{"the error moves into a new leading result",
+			arityFn("error", "return ErrA", "return ErrA"), arityFn("(error, error)", "return nil, ErrA", "return nil, ErrA"), nil},
 		// A function literal in a return is compared exactly: the added nil would be
 		// held for any other result, so this is the row that the `!plain` guard of
 		// bodyShape decides.
