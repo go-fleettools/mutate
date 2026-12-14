@@ -107,6 +107,10 @@ type ref struct {
 	// in is the statements the `if` sits in, outermost first: what tells two copies
 	// of one guard of a function apart when no line number can (not part of id).
 	in string
+	// skel and rets are the body without the results of its returns, and those
+	// results (bodyShape): what sameBody compares when a function gained results.
+	skel string
+	rets []retRes
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -270,11 +274,10 @@ func alwaysTrue(e ast.Expr) bool {
 	return false
 }
 
-// bodyTokens is what a refusal's block does, as tokens: whitespace and comments
-// are gone, and a string or character literal is blanked, so a reworded message
-// is the same refusal and `errors.New("x")` made `nil` is not.
-func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
-	text := src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset]
+// tokensOf is src as tokens: whitespace and comments are gone, and a string or
+// character literal is blanked, so a reworded message is the same refusal and
+// `errors.New("x")` made `nil` is not.
+func tokensOf(text []byte) string {
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
 	var out []string
@@ -291,6 +294,97 @@ func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
 			out = append(out, tok.String())
 		}
 	}
+}
+
+// bodyTokens is what a refusal's block does, as tokens (see tokensOf).
+func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
+	return tokensOf(src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset])
+}
+
+// retRes is the results of one return of a refusal's block: each one's tokens,
+// and whether it is a zero value (nil, false, or the zero literal of a number or a
+// string).
+type retRes struct {
+	toks  []string
+	zeros []bool
+}
+
+// bodyShape is a refusal's block with the results of its returns taken out: the
+// block as tokens with each return's results replaced by a mark (skel), and the
+// results of each return, in walk order. A block whose returns hold a function
+// literal has no shape (skel is empty): it is compared exactly.
+func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []retRes) {
+	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
+	var text []byte
+	var rets []retRes
+	from := start
+	plain := true
+	ast.Inspect(b, func(n ast.Node) bool {
+		r, ok := n.(*ast.ReturnStmt)
+		if !ok {
+			return true
+		}
+		var rr retRes
+		for _, e := range r.Results {
+			ast.Inspect(e, func(m ast.Node) bool {
+				if _, lit := m.(*ast.FuncLit); lit {
+					plain = false
+				}
+				return plain
+			})
+			rr.toks = append(rr.toks, tokensOf(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]))
+			rr.zeros = append(rr.zeros, zeroResult(e))
+		}
+		rets = append(rets, rr)
+		if len(r.Results) > 0 {
+			text = append(append(text, src[from:fset.Position(r.Results[0].Pos()).Offset]...), " R "...)
+			from = fset.Position(r.Results[len(r.Results)-1].End()).Offset
+		}
+		return false
+	})
+	if !plain {
+		return "", nil
+	}
+	return tokensOf(append(text, src[from:end]...)), rets
+}
+
+// zeroResult says whether e is a zero value a signature may add before the
+// results a return already had: nil, false, or the zero literal of a number or a
+// string.
+func zeroResult(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name == "nil" || x.Name == "false"
+	case *ast.BasicLit:
+		return x.Value == "0" || x.Value == `""` || x.Value == "``" || x.Value == "0.0"
+	}
+	return false
+}
+
+// sameBody says whether a head refusal does what a base one did (#80). Exactly the
+// same tokens do. Otherwise only a function that GAINED results does: every return
+// of the head has at least as many results as the base's, the base's are the head's
+// last ones token for token, and each one added at the left is a zero value, so
+// `return nil, err` made `return nil, nil, err` still refuses with err. A result
+// that is lost, or changed, or a value added that is not a zero, is another refusal.
+func sameBody(base, head ref) bool {
+	if base.body == head.body {
+		return true
+	}
+	if base.skel == "" || base.skel != head.skel || len(base.rets) != len(head.rets) {
+		return false
+	}
+	for i, b := range base.rets {
+		h := head.rets[i]
+		if len(b.toks) == 0 || len(h.toks) < len(b.toks) {
+			return false
+		}
+		extra := len(h.toks) - len(b.toks)
+		if !slices.Equal(b.toks, h.toks[extra:]) || slices.Contains(h.zeros[:extra], false) {
+			return false
+		}
+	}
+	return true
 }
 
 // funcsOf groups the refusals of one file by their function.
@@ -352,7 +446,8 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 				in = nest[fd][ifs]
 			}
 		}
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in})
+		skel, rets := bodyShape(fset, src, ifs.Body)
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
 	}
 	return out, nil
 }
@@ -425,7 +520,7 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 		for _, op := range spare[si].ors {
 			j := -1
 			for i, u := range unmatched {
-				if !done[i] && !slices.Contains(used, i) && u.cond == op && u.body == spare[si].body {
+				if !done[i] && !slices.Contains(used, i) && u.cond == op && sameBody(u, spare[si]) {
 					j = i
 					break
 				}
@@ -449,7 +544,7 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 		case done[i]:
 		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
-		case take(&spare, func(r ref) bool { return r.body == u.body }):
+		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
 			// The condition was edited in place: the sweep judges the edited line.
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
@@ -476,9 +571,11 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		now := head[file][key]
 		if now == nil {
 			// The function is gone, renamed, or moved to another file: its
-			// refusals are answered only by the same refusal in a NEW function.
+			// refusals are answered only by the same refusal in a NEW function,
+			// token for token (not sameBody: a function that gained results keeps its
+			// key, so an unrelated new one with an extra zero is not the same guard).
 			for _, b := range was.refs {
-				if !take(&pool, func(r ref) bool { return r.id() == b.id() }) {
+				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
 					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
@@ -489,7 +586,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		var unmatched []ref
 		for _, b := range was.refs {
 			switch {
-			case take(&spare, func(r ref) bool { return r.id() == b.id() }):
+			case take(&spare, func(r ref) bool { return r.cond == b.cond && sameBody(b, r) }):
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:
