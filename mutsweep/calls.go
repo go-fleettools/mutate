@@ -701,14 +701,16 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 			}
 		}
 		for _, f := range files {
-			for _, d := range f.Decls {
-				fd, ok := d.(*ast.FuncDecl)
-				if !ok || fd.Body == nil {
-					continue
-				}
+			// edgesOf records what one body (a function's, or a package-level func
+			// literal's) calls, under key.
+			edgesOf := func(key string, body *ast.BlockStmt) {
+				full := fset.Position(f.Pos()).Filename + "\x00" + key
 				seen := map[string]bool{}
-				drop := droppedResults(info, used, fd.Body)
-				liveCalls(info, fd.Body, func(c *ast.CallExpr) {
+				for _, k := range out[full] { // an earlier literal of the same key
+					seen[k] = true
+				}
+				drop := droppedResults(info, used, body)
+				liveCalls(info, body, func(c *ast.CallExpr) {
 					fn := calleeOf(info, c)
 					if fn == nil {
 						return
@@ -724,7 +726,25 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 					}
 				})
 				if len(seen) > 0 {
-					out[fset.Position(f.Pos()).Filename+"\x00"+funcKey(fd)] = slices.Sorted(maps.Keys(seen))
+					out[full] = slices.Sorted(maps.Keys(seen))
+				}
+			}
+			for _, d := range f.Decls {
+				switch d := d.(type) {
+				case *ast.FuncDecl:
+					if d.Body != nil {
+						edgesOf(funcKey(d), d.Body)
+					}
+				case *ast.GenDecl:
+					// A func literal of a package-level var is the function the
+					// refusals of packageLevel sit in (funcsOf).
+					ast.Inspect(d, func(n ast.Node) bool {
+						if lit, ok := n.(*ast.FuncLit); ok {
+							edgesOf(packageLevel, lit.Body)
+							return false
+						}
+						return true
+					})
 				}
 			}
 		}

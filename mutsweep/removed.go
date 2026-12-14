@@ -148,6 +148,9 @@ type fnRefusals struct {
 	bare  string // the name a call spells
 	refs  []ref
 	calls []string // the names it calls
+	// method is a function with a receiver: the only kind a selector call (".m")
+	// can name on the package's own types.
+	method bool
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -387,6 +390,20 @@ func sameBody(base, head ref) bool {
 	return true
 }
 
+// bodyCalls is the names fd's body calls that can run, a local closure or parameter
+// excepted.
+func bodyCalls(fd *ast.FuncDecl) []string {
+	var out []string
+	locals := localNames(fd)
+	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+			return // a local closure or parameter, not the package's function
+		}
+		out = append(out, calleeName(c.Fun))
+	})
+	return out
+}
+
 // funcsOf groups the refusals of one file by their function.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
@@ -416,15 +433,21 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
-			if fd.Body == nil {
-				continue
+			fr.method = fd.Recv != nil
+			if fd.Body != nil {
+				fr.calls = append(fr.calls, bodyCalls(fd)...)
 			}
-			locals := localNames(fd)
-			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
-				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
-					return // a local closure or parameter, not the package's function
+		}
+		// A func literal of a package-level var is a function of its own: what it
+		// calls answers for the guards it had.
+		if gd, ok := d.(*ast.GenDecl); ok {
+			ast.Inspect(gd, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					pl := out[packageLevel]
+					pl.calls = append(pl.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body})...)
+					return false
 				}
-				fr.calls = append(fr.calls, calleeName(c.Fun))
+				return true
 			})
 		}
 	}
@@ -488,8 +511,11 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			for _, c := range byName[name] {
-				if seen[c] {
+			// A selector call (".m") names a method of the package's own types, never
+			// one of its plain functions (os.Getenv is not func Getenv).
+			bare, selector := strings.CutPrefix(name, ".")
+			for _, c := range byName[bare] {
+				if seen[c] || (selector && !c.method) {
 					continue
 				}
 				seen[c] = true
