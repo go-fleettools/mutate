@@ -154,21 +154,28 @@ func TestTheCallGraphHoldsWhatAPackageLevelLiteralCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := edges["g.go\x00"+packageLevel]; len(got) != 1 || got[0] != "g.go\x00lim" {
+	if got := edges["g.go\x00"+packageLevel+" f"]; len(got) != 1 || got[0] != "g.go\x00lim" {
 		t.Errorf("a literal that calls lim has edges %v", got)
 	}
 	edges, err = callEdges(src("return nil"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := edges["g.go\x00"+packageLevel]; len(got) != 0 {
+	if got := edges["g.go\x00"+packageLevel+" f"]; len(got) != 0 {
 		t.Errorf("a literal that calls nothing has edges %v", got)
 	}
 	two := map[string][]byte{"g.go": []byte("package g\n\nfunc a(n int) error { return nil }\nfunc b(n int) error { return nil }\n\nvar f = func(n int) error { return a(n) }\nvar h = func(n int) error { return b(n) }\n")}
 	if edges, err = callEdges(two); err != nil {
 		t.Fatal(err)
 	}
-	if got := edges["g.go\x00"+packageLevel]; len(got) != 2 {
-		t.Errorf("two literals have edges %v, want both callees", got)
+	// Each literal is a function of its own: f reaches a only, h reaches b only.
+	if got := edges["g.go\x00"+packageLevel+" f"]; len(got) != 1 || got[0] != "g.go\x00a" {
+		t.Errorf("literal f has edges %v, want a alone", got)
+	}
+	if got := edges["g.go\x00"+packageLevel+" h"]; len(got) != 1 || got[0] != "g.go\x00b" {
+		t.Errorf("literal h has edges %v, want b alone", got)
+	}
+	if got := edges["g.go\x00"+packageLevel]; len(got) != 0 {
+		t.Errorf("the bare package level has edges %v", got)
 	}
 }

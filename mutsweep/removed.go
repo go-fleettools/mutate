@@ -55,8 +55,12 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions, so two types
-//     with a method of one name are one candidate: this errs toward allowing.
+//   - a callee is found by its NAME among the package's functions, so `a.Close()`
+//     on one type is a call of the `Close` of another type: this errs toward
+//     allowing, and it has effect since selector calls are followed. A selector on
+//     an imported package name (a renamed import too) is never a local callee, but
+//     an unrenamed import whose package name differs from the last element of its
+//     path (`gopkg.in/yaml.v3` is read as `yaml`, `/v2` is skipped) is not seen.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -392,15 +396,94 @@ func sameBody(base, head ref) bool {
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
 // excepted.
-func bodyCalls(fd *ast.FuncDecl) []string {
+func bodyCalls(fd *ast.FuncDecl, pkgs map[string]bool) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
 		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
 			return // a local closure or parameter, not the package's function
 		}
+		fun := c.Fun
+		for {
+			if ix, ok := fun.(*ast.IndexExpr); ok {
+				fun = ix.X
+			} else if il, ok := fun.(*ast.IndexListExpr); ok {
+				fun = il.X
+			} else {
+				break
+			}
+		}
+		if sel, ok := fun.(*ast.SelectorExpr); ok {
+			// pkg.F is a function of another package, whatever this one names its methods.
+			// Obj is nil for a name no declaration of this file binds (an import, or a
+			// package-level name of a sibling file): a local variable or parameter
+			// of the same name is not the import.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && pkgs[id.Name] {
+				return
+			}
+		}
 		out = append(out, calleeName(c.Fun))
 	})
+	return out
+}
+
+// importNames is the names by which a file's imports are spelled: the rename when
+// there is one, else the last element of the path (a trailing /vN is skipped, and
+// gopkg.in's `.vN`, a `go-` prefix and a `-go` suffix are trimmed). `_` imports
+// name nothing; a dot import adds plain names, which a declaration of the package
+// cannot share.
+func importNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, im := range f.Imports {
+		if im.Name != nil {
+			out[im.Name.Name] = true
+			continue
+		}
+		p := strings.Trim(im.Path.Value, "\"`")
+		parts := strings.Split(p, "/")
+		last := parts[len(parts)-1]
+		if len(parts) > 1 && len(last) > 1 && last[0] == 'v' && strings.Trim(last[1:], "0123456789") == "" {
+			last = parts[len(parts)-2]
+		}
+		if i := strings.Index(last, ".v"); i > 0 {
+			last = last[:i]
+		}
+		out[last] = true
+		out[strings.TrimSuffix(strings.TrimPrefix(last, "go-"), "-go")] = true
+	}
+	return out
+}
+
+// litKeys names every func literal of a package-level declaration by the var it
+// initialises (`(package level) git`, a second literal of one var `…git#1`), so
+// that what a literal calls answers for the guards of that literal only. funcsOf
+// and callEdges both key on it.
+func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
+	out := map[*ast.FuncLit]string{}
+	used := map[string]int{}
+	for _, s := range gd.Specs {
+		vs, ok := s.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for i, v := range vs.Values {
+			name := vs.Names[0].Name
+			if i < len(vs.Names) {
+				name = vs.Names[i].Name
+			}
+			ast.Inspect(v, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					key := packageLevel + " " + name
+					if used[key]++; used[key] > 1 {
+						key += "#" + fmt.Sprint(used[key]-1)
+					}
+					out[lit] = key
+					return false
+				}
+				return true
+			})
+		}
+	}
 	return out
 }
 
@@ -422,6 +505,12 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
+	type litSpan struct {
+		lit *ast.FuncLit
+		key string
+	}
+	var lits []litSpan
+	pkgs := importNames(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -435,20 +524,17 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			fr := get(funcKey(fd), fd.Name.Name)
 			fr.method = fd.Recv != nil
 			if fd.Body != nil {
-				fr.calls = append(fr.calls, bodyCalls(fd)...)
+				fr.calls = append(fr.calls, bodyCalls(fd, pkgs)...)
 			}
 		}
-		// A func literal of a package-level var is a function of its own: what it
-		// calls answers for the guards it had.
+		// A func literal of a package-level var is a function of its own (litKeys):
+		// what IT calls answers for the guards IT had, not what a sibling calls.
 		if gd, ok := d.(*ast.GenDecl); ok {
-			ast.Inspect(gd, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.FuncLit); ok {
-					pl := out[packageLevel]
-					pl.calls = append(pl.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body})...)
-					return false
-				}
-				return true
-			})
+			for lit, key := range litKeys(gd) {
+				fr := get(key, packageLevel)
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
+				lits = append(lits, litSpan{lit, key})
+			}
 		}
 	}
 	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
@@ -460,6 +546,11 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			continue // a guard that cannot fire refuses nothing
 		}
 		fr, in := out[packageLevel], ""
+		for _, l := range lits {
+			if g.line >= fset.PositionFor(l.lit.Pos(), false).Line && g.line <= fset.PositionFor(l.lit.End(), false).Line {
+				fr = out[l.key]
+			}
+		}
 		for _, fd := range decls {
 			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
 				fr = get(funcKey(fd), fd.Name.Name)

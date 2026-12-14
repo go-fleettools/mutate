@@ -706,7 +706,10 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 			edgesOf := func(key string, body *ast.BlockStmt) {
 				full := fset.Position(f.Pos()).Filename + "\x00" + key
 				seen := map[string]bool{}
-				for _, k := range out[full] { // an earlier literal of the same key
+				// An earlier body of the same key: several `func init` of one file are
+				// ONE function here, exactly as funcsOf keys their refusals, so the
+				// merge is the same on both sides (a literal has a key of its own).
+				for _, k := range out[full] {
 					seen[k] = true
 				}
 				drop := droppedResults(info, used, body)
@@ -737,14 +740,11 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 					}
 				case *ast.GenDecl:
 					// A func literal of a package-level var is the function the
-					// refusals of packageLevel sit in (funcsOf).
-					ast.Inspect(d, func(n ast.Node) bool {
-						if lit, ok := n.(*ast.FuncLit); ok {
-							edgesOf(packageLevel, lit.Body)
-							return false
-						}
-						return true
-					})
+					// refusals under its litKeys key sit in (funcsOf): one key
+					// per literal, so a sibling's calls are not its own.
+					for lit, key := range litKeys(d) {
+						edgesOf(key, lit.Body)
+					}
 				}
 			}
 		}
