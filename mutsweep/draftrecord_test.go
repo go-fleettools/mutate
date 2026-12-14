@@ -138,8 +138,11 @@ func TestThePushRecordWithoutAnUpstreamAndItsErrors(t *testing.T) {
 	if err != nil || len(l.Pushed) != 1 {
 		t.Fatalf("Pushed = %q, %v", l.Pushed, err)
 	}
-	if err := recordPushed(t.TempDir()); err == nil {
-		t.Error("a directory that is no repository was recorded")
+	// The refusal is the top-level lookup's own: without it the empty root would
+	// send the next git call to the process's working directory, which may be
+	// another repository.
+	if err := recordPushed(t.TempDir()); err == nil || !strings.Contains(err.Error(), "rev-parse --show-toplevel") {
+		t.Errorf("a directory that is no repository: %v", err)
 	}
 	was := maxSent
 	t.Cleanup(func() { maxSent = was })
