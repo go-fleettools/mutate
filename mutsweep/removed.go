@@ -461,6 +461,13 @@ func importNames(f *ast.File) map[string]bool {
 func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 	out := map[*ast.FuncLit]string{}
 	used := map[string]int{}
+	next := func(name string) string {
+		key := packageLevel + " " + name
+		if used[key]++; used[key] > 1 {
+			key += "#" + fmt.Sprint(used[key]-1)
+		}
+		return key
+	}
 	for _, s := range gd.Specs {
 		vs, ok := s.(*ast.ValueSpec)
 		if !ok {
@@ -473,11 +480,7 @@ func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 			}
 			ast.Inspect(v, func(n ast.Node) bool {
 				if lit, ok := n.(*ast.FuncLit); ok {
-					key := packageLevel + " " + name
-					if used[key]++; used[key] > 1 {
-						key += "#" + fmt.Sprint(used[key]-1)
-					}
-					out[lit] = key
+					out[lit] = next(name)
 					return false
 				}
 				return true
@@ -531,11 +534,14 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		// what IT calls answers for the guards IT had, not what a sibling calls.
 		if gd, ok := d.(*ast.GenDecl); ok {
 			keys := litKeys(gd)
+			addLit := func(lit *ast.FuncLit) {
+				fr := get(keys[lit], packageLevel)
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
+				lits = append(lits, litSpan{lit, keys[lit]})
+			}
 			ast.Inspect(gd, func(n ast.Node) bool {
 				if lit, ok := n.(*ast.FuncLit); ok {
-					fr := get(keys[lit], packageLevel)
-					fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
-					lits = append(lits, litSpan{lit, keys[lit]})
+					addLit(lit)
 					return false
 				}
 				return true
