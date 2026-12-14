@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,7 +121,7 @@ func TestTwoCaughtGuardsOfOneDraftReadTheirMergeBaseOnce(t *testing.T) {
 	}
 	root := rootOf(t, work)
 	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
-	maxWork = 14 // the reads of this judgement, the second guard's merge-base answered from the cache
+	maxWork = 17 // the reads of this judgement, the second guard's merge-base answered from the cache
 	if v := dvRemoved(root, base); len(v.removed) != 0 || len(v.unread) != 0 || len(v.failed) != 0 {
 		t.Fatalf("within its work bound: removed %q unread %q failed %q", removedOf(v), v.unread, v.failed)
 	}
@@ -152,6 +153,52 @@ func TestAnUnreadableRemoteRefLeavesTheJudgementUnread(t *testing.T) {
 	v := dvRemoved(rootOf(t, work), base)
 	if len(v.removed) != 0 || len(v.unread) != 1 || !strings.Contains(v.unread[0], "branch ledger not read against the push") {
 		t.Fatalf("unreadable remote refs: removed %q unread %q failed %q, want one unread branch ledger", removedOf(v), v.unread, v.failed)
+	}
+}
+
+// ⛔ A draft guard swept as caught, whose commit the remote-tracking ref of the
+// branch held once (its reflog says git put it there) and no longer holds, was
+// PUSHED: the refs of today do not reach it, the reflog does, and the push that
+// rewrote the branch is no draft. The verdict lifts nothing.
+func TestAGuardOfACommitThatTheReflogOfTheBranchHeldIsNotADraft(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	dvSweepAs(t, work, "n.go", ciGuarded, caught)
+	gitIn(t, work, "push", "-q", "origin", "feature")
+	ciPut(t, work, "n.go", ciNone)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--amend", "-m", "edit n.go")
+	gitIn(t, work, "push", "-q", "--force", "origin", "feature")
+	ciCommit(t, work, "q.go", "package g\n\nfunc Q() int { return 1 }\n")
+	ciWant(t, judged(t, work), "n.go:One")
+}
+
+// Every git read of the reflog judgement can fail, and each failure leaves it
+// unread, never excused: with the budget of git reads raised one at a time, the
+// judgement is unread until it fits, and then it lifts nothing.
+func TestTheReflogJudgementOfADraftIsUnreadWhenAGitReadFails(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	dvSweepAs(t, work, "n.go", ciGuarded, caught)
+	gitIn(t, work, "push", "-q", "origin", "feature")
+	ciPut(t, work, "n.go", ciNone)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-q", "--amend", "-m", "edit n.go")
+	gitIn(t, work, "push", "-q", "--force", "origin", "feature")
+	ciCommit(t, work, "q.go", "package g\n\nfunc Q() int { return 1 }\n")
+	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
+	for maxWork = 1; ; maxWork++ {
+		v := judged(t, work)
+		if len(v.unread) == 0 {
+			ciWant(t, v, "n.go:One")
+			return
+		}
+		if len(v.removed) != 0 || !strings.Contains(v.unread[0], fmt.Sprintf("take over %d git reads", maxWork)) {
+			t.Fatalf("budget %d: removed %q unread %q, want unread by the budget and nothing removed", maxWork, removedOf(v), v.unread)
+		}
+		if maxWork > 100 {
+			t.Fatal("never read within 100 git reads")
+		}
 	}
 }
 
