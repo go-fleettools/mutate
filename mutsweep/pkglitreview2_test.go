@@ -190,8 +190,10 @@ func (T) Itoa(n int) string {
 		// A local the file declares is a value of a local type, not the import.
 		{"shadowed by :=", `import "example.com/x/conv"`, "n int", "func() string { conv := T{}; return conv.Itoa(n) }()", 0},
 		{"shadowed by a parameter", `import "example.com/x/conv"`, "n int, conv T", "conv.Itoa(n)", 0},
-		// The predeclared types are no import.
-		{"a predeclared type", `import "example.com/x/conv"`, "n int", "error.Itoa(n)", 0},
+		// error.Itoa does not compile as the predeclared type's (only error.Error
+		// exists), so it is an import named error: see
+		// TestAnUnrenamedImportOfPackageErrorIsStillAnImport.
+		{"an import named error", `import "example.com/x/conv"`, "n int", "error.Itoa(n)", 1},
 	}
 	for _, c := range cases {
 		a := func(m string) string {

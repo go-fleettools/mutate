@@ -901,8 +901,9 @@ reason without rewriting history.
 * a callee is found by name among the package's functions, so `a.Close()` on one
   type is a call of `(*B).Close` of another type: this errs toward allowing. A
   selector on an imported package name (`strconv.Itoa`, a renamed import too) is
-  never a local callee, but an unrenamed import whose package name differs from
-  the last element of its path is not recognised as one;
+  never a local callee, whatever the package calls itself (the path is not
+  read); the one exception is `error.Error`, read as the predeclared type's
+  method. A bare call (`Check(n)`, a dot-import too) never names a method;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);

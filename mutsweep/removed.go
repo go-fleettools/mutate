@@ -54,14 +54,16 @@ package main
 //     allowance costs the guard.
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
-//     refusal, so it is swept and must be held, but the deletion is not seen.//   - a callee is found by its NAME among the package's functions, so `a.Close()`
+//     refusal, so it is swept and must be held, but the deletion is not seen.
+//   - a callee is found by its NAME among the package's functions, so `a.Close()`
 //     on one type is a call of the `Close` of another type: this errs toward
 //     allowing, and it has effect since selector calls are followed. A selector
 //     whose qualifier no declaration binds, and that no file the build selects declares
 //     at package level, is an import (the spec forbids one name in both blocks): it is
 //     never a local callee, whatever the package calls itself; the one exception is
-//     `error`, the only predeclared name with a method set (`error.Error`), read as
-//     the type unless an import renames to it. A file the build leaves out is judged
+//     `error.Error`, the only predeclared name with a method set and its only
+//     method, read as the type's (`error.Run` is an import whose package is named
+//     error); an import renamed to error is always an import. A file the build leaves out is judged
 //     by its own names alone (erring toward refusing). A push that adds a package-level
 //     declaration named like an import (code that does not compile) hides a deletion
 //     the same way: the name reads as local.
@@ -428,7 +430,7 @@ func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
 			// (copy, max, print...) there is an unrenamed import's package name.
 			// An import the file renames explicitly (aliases) is always the import:
 			// `error "x"` shadows the predeclared error in that file.
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && id.Name != "error") {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (id.Name != "error" || sel.Sel.Name != "Error")) {
 				return
 			}
 		}
@@ -675,10 +677,11 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
 			// A selector call (".m") names a method of the package's own types, never
-			// one of its plain functions (os.Getenv is not func Getenv).
+			// one of its plain functions (os.Getenv is not func Getenv); a bare call
+			// names a plain function, never a method.
 			bare, selector := strings.CutPrefix(name, ".")
 			for _, c := range byName[bare] {
-				if seen[c] || (selector && !c.method) {
+				if seen[c] || selector != c.method {
 					continue
 				}
 				seen[c] = true

@@ -99,6 +99,42 @@ func TestAPredeclaredPackageNameThePathDoesNotSpellIsStillAnImport(t *testing.T)
 	}
 }
 
+// An unrenamed import whose package clause is `package error` is the import for
+// error.Run: only error.Error is the predeclared type's method (fifth review, C).
+func TestAnUnrenamedImportOfPackageErrorIsStillAnImport(t *testing.T) {
+	imp := `import "example.com/x/errs"`
+	got := removedInPackage(t, "a.go",
+		map[string]string{"a.go": probeA(imp, "error.Run(n)", true, "func (T) Run(n int) error { return nil }\n")},
+		map[string]string{"a.go": probeA(imp, "error.Run(n)", false, "func (T) Run(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}\n")})
+	if len(got) != 1 {
+		t.Errorf("package error: %d removed, want 1: %v", len(got), got)
+	}
+}
+
+// A bare call, a dot-import's too, names a plain function, never a method.
+func TestABareCallNeverCreditsAMethod(t *testing.T) {
+	fn := "func Check(n int) error { return nil }\n"
+	for name, imp := range map[string]string{
+		"plain function": `import "example.com/x/conv"`,
+		"dot import":     `import . "example.com/x/conv"`,
+	} {
+		method := probeMethodPlain
+		if name == "plain function" {
+			method = fn + probeMethodPlain
+		}
+		guardM := probeMethodGuard
+		if name == "plain function" {
+			guardM = fn + probeMethodGuard
+		}
+		got := removedInPackage(t, "a.go",
+			map[string]string{"a.go": probeA(imp, "Check(n)", true, method)},
+			map[string]string{"a.go": probeA(imp, "Check(n)", false, guardM)})
+		if len(got) != 1 {
+			t.Errorf("%s: %d removed, want 1: %v", name, len(got), got)
+		}
+	}
+}
+
 const probeLitHead = "package g\n\nimport \"errors\"\n\nvar errBad = errors.New(\"bad\")\n\ntype R struct{ A, B func(int) error }\n\nfunc wrap(f func(int) error) func(int) error { return f }\n\n"
 
 const probeG = "func(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}"
