@@ -1179,20 +1179,18 @@ func (t *trees) missingAt(ref, f string) bool {
 		// POSIX answers ENOTDIR: so the nearest ancestor that exists must be a
 		// directory, or the path cannot be read and is not an absence.
 		p := filepath.Join(t.root, filepath.FromSlash(f))
-		for {
+		self := p
+		for range strings.Count(f, "/") + 2 { // the file, each directory above it, the root
 			info, err := os.Lstat(p)
 			if err == nil {
-				return p != filepath.Join(t.root, filepath.FromSlash(f)) && info.IsDir()
+				return p != self && info.IsDir()
 			}
 			if !errors.Is(err, fs.ErrNotExist) {
 				return false
 			}
-			up := filepath.Dir(p)
-			if up == p {
-				return false
-			}
-			p = up
+			p = filepath.Dir(p)
 		}
+		return false
 	}
 	list, err := gitOut(t.root, "ls-tree", "-z", "--name-only", ref, "--", literal(f))
 	return err == nil && len(list) == 0

@@ -79,6 +79,26 @@ func TestAnAbsentFileOfTheWorkingTreeIsToldFromAnUnreadableOne(t *testing.T) {
 	}
 }
 
+// A file in a directory the push deletes is absent too; a root that is gone is not.
+func TestAFileInADeletedDirectoryIsAbsentButAGoneRootIsNot(t *testing.T) {
+	tr := &trees{root: t.TempDir(), parsed: map[string]state{}}
+	if g, err := tr.callsOf(state{"x/y/gone.go\x00f": nil}, true); err != nil || len(g.fns) != 0 {
+		t.Fatalf("a file in deleted directories holds nothing and no error, got %v, %v", g, err)
+	}
+	tr = &trees{root: filepath.Join(t.TempDir(), "nowhere"), parsed: map[string]state{}}
+	if _, err := tr.callsOf(state{"gone.go\x00f": nil}, true); err == nil {
+		t.Fatal("a root that does not exist read as an absent file")
+	}
+}
+
+// The question "is it absent" is a read, and counts against the bound.
+func TestTheQuestionOfAnAbsentFileCountsAsARead(t *testing.T) {
+	tr := &trees{root: t.TempDir(), parsed: map[string]state{}, work: maxWork - 1}
+	if _, err := tr.callsOf(state{"gone.go\x00f": nil}, true); err == nil {
+		t.Fatal("the absence question was free")
+	}
+}
+
 // A HEAD git cannot read (here: no repository) is not an absent file.
 func TestAHeadGitCannotReadIsNotAnAbsentFile(t *testing.T) {
 	tr := &trees{root: t.TempDir(), parsed: map[string]state{}}
