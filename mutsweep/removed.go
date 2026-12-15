@@ -57,10 +57,10 @@ package main
 //     refusal, so it is swept and must be held, but the deletion is not seen.
 //   - a callee is found by its NAME among the package's functions, so `a.Close()`
 //     on one type is a call of the `Close` of another type: this errs toward
-//     allowing, and it has effect since selector calls are followed. A selector on
-//     an imported package name (a renamed import too) is never a local callee, but
-//     an unrenamed import whose package name differs from the last element of its
-//     path (`gopkg.in/yaml.v3` is read as `yaml`, `/v2` is skipped) is not seen.
+//     allowing, and it has effect since selector calls are followed. A selector
+//     whose qualifier no declaration binds, and that no file of the package declares
+//     at package level, is an import (the spec forbids one name in both blocks): it is
+//     never a local callee, whatever the package calls itself.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -396,7 +396,7 @@ func sameBody(base, head ref) bool {
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
 // excepted.
-func bodyCalls(fd *ast.FuncDecl, pkgs map[string]bool) []string {
+func bodyCalls(fd *ast.FuncDecl, declared map[string]bool) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
@@ -416,9 +416,11 @@ func bodyCalls(fd *ast.FuncDecl, pkgs map[string]bool) []string {
 		if sel, ok := fun.(*ast.SelectorExpr); ok {
 			// pkg.F is a function of another package, whatever this one names its methods.
 			// Obj is nil for a name no declaration of this file binds (an import, or a
-			// package-level name of a sibling file): a local variable or parameter
-			// of the same name is not the import.
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && pkgs[id.Name] {
+			// package-level name of any file): a local variable or parameter of the
+			// same name is not the import, and neither is a name the package declares
+			// (the spec keeps the file and package blocks apart) or a predeclared type
+			// (`error.Error`).
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && !declared[id.Name] && types.Universe.Lookup(id.Name) == nil {
 				return
 			}
 		}
@@ -427,46 +429,80 @@ func bodyCalls(fd *ast.FuncDecl, pkgs map[string]bool) []string {
 	return out
 }
 
-// importNames is the names by which a file's imports are spelled: the rename when
-// there is one, else the last element of the path (a trailing /vN is skipped, and
-// gopkg.in's `.vN`, a `go-` prefix and a `-go` suffix are trimmed). `_` imports
-// name nothing; a dot import adds plain names, which a declaration of the package
-// cannot share.
-func importNames(f *ast.File) map[string]bool {
+// declaredNames is the package-level names a file declares: its funcs (not methods,
+// not init), vars, consts and types. The spec forbids a name in the file block (an
+// import) and the package block both, so a qualifier that is none of them, in any
+// file of the package, is an import whatever the package it names calls itself.
+func declaredNames(f *ast.File) map[string]bool {
 	out := map[string]bool{}
-	for _, im := range f.Imports {
-		if im.Name != nil {
-			out[im.Name.Name] = true
-			continue
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				out[d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out[n.Name] = true
+					}
+				case *ast.TypeSpec:
+					out[s.Name.Name] = true
+				}
+			}
 		}
-		p := strings.Trim(im.Path.Value, "\"`")
-		parts := strings.Split(p, "/")
-		last := parts[len(parts)-1]
-		if len(parts) > 1 && len(last) > 1 && last[0] == 'v' && strings.Trim(last[1:], "0123456789") == "" {
-			last = parts[len(parts)-2]
-		}
-		if i := strings.Index(last, ".v"); i > 0 {
-			last = last[:i]
-		}
-		out[last] = true
-		out[strings.TrimSuffix(strings.TrimPrefix(last, "go-"), "-go")] = true
 	}
 	return out
 }
 
 // litKeys names every func literal of a package-level declaration by the var it
-// initialises (`(package level) git`, a second literal of one var `…git#1`), so
-// that what a literal calls answers for the guards of that literal only. funcsOf
-// and callEdges both key on it.
+// initialises and where in the initialiser it sits, by something that survives an
+// entry being inserted or deleted beside it: `(package level) h["a"]` for a map key
+// (or struct field `h.Name`, or a constant's name), `h(0)` for the first argument of
+// a call, and a position (`h[1]`) only where nothing names the element (a slice).
+// What a literal calls then answers for the guards of that literal only, and a
+// sibling that moves does not change which guard is whose. funcsOf and callEdges
+// both key on it.
 func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 	out := map[*ast.FuncLit]string{}
 	used := map[string]int{}
-	next := func(name string) string {
-		key := packageLevel + " " + name
-		if used[key]++; used[key] > 1 {
-			key += "#" + fmt.Sprint(used[key]-1)
-		}
-		return key
+	var visit func(n ast.Node, key string)
+	visit = func(n ast.Node, key string) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				if used[key]++; used[key] > 1 {
+					out[n] = key + "#" + fmt.Sprint(used[key]-1)
+				} else {
+					out[n] = key
+				}
+				return false
+			case *ast.CompositeLit:
+				for i, el := range n.Elts {
+					at := "[" + fmt.Sprint(i) + "]"
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						switch k := kv.Key.(type) {
+						case *ast.BasicLit:
+							at = "[" + k.Value + "]"
+						case *ast.Ident:
+							at = "." + k.Name
+						}
+						el = kv.Value
+					}
+					visit(el, key+at)
+				}
+				return false
+			case *ast.CallExpr:
+				visit(n.Fun, key+"()")
+				for i, a := range n.Args {
+					visit(a, key+"("+fmt.Sprint(i)+")")
+				}
+				return false
+			}
+			return true
+		})
 	}
 	for _, s := range gd.Specs {
 		vs, ok := s.(*ast.ValueSpec)
@@ -478,20 +514,20 @@ func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 			if i < len(vs.Names) {
 				name = vs.Names[i].Name
 			}
-			ast.Inspect(v, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.FuncLit); ok {
-					out[lit] = next(name)
-					return false
-				}
-				return true
-			})
+			visit(v, packageLevel+" "+name)
 		}
 	}
 	return out
 }
 
-// funcsOf groups the refusals of one file by their function.
+// funcsOf groups the refusals of one file by their function, knowing only the
+// package-level names that file declares.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
+	return funcsIn(dir, name, src, nil)
+}
+
+// funcsIn is funcsOf given the package-level names of the other files of the package.
+func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments)
 	if err != nil {
@@ -513,7 +549,9 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		key string
 	}
 	var lits []litSpan
-	pkgs := importNames(f)
+	pkgs := map[string]bool{}
+	maps.Copy(pkgs, siblings)
+	maps.Copy(pkgs, declaredNames(f))
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -558,12 +596,13 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		}
 		fr, in := out[packageLevel], ""
 		for _, l := range lits {
-			if g.line >= fset.PositionFor(l.lit.Pos(), false).Line && g.line <= fset.PositionFor(l.lit.End(), false).Line {
+			// By offset, not line: two literals on one line are two functions.
+			if ifs.Pos() >= l.lit.Pos() && ifs.Pos() < l.lit.End() {
 				fr = out[l.key]
 			}
 		}
 		for _, fd := range decls {
-			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
+			if ifs.Pos() >= fd.Pos() && ifs.Pos() < fd.End() {
 				fr = get(funcKey(fd), fd.Name.Name)
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
@@ -797,6 +836,14 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
+	// The package-level names of EVERY file (one that does not parse names nothing):
+	// a qualifier among them is no import (see declaredNames).
+	declared := map[string]bool{}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
+			maps.Copy(declared, declaredNames(f))
+		}
+	}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
@@ -805,7 +852,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		funcs, err := funcsIn(dir, path.Base(n), all[n], declared)
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
