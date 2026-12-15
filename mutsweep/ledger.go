@@ -1171,6 +1171,18 @@ func (t *trees) at(rev string) (state, error) {
 	return out, nil
 }
 
+// missingAt says whether the file f is not there: not in the tree of ref ("" is the
+// working tree). Any other failure is NOT an absence.
+func (t *trees) missingAt(ref, f string) bool {
+	if ref == "" {
+		_, err := os.Lstat(filepath.Join(t.root, filepath.FromSlash(f)))
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	// Not counted again: callsOf counted this file's read.
+	list, err := gitOut(t.root, "ls-tree", "-z", "--name-only", ref, "--", literal(f))
+	return err == nil && len(list) == 0
+}
+
 // worktree is the state of the working tree: the head of a push whose last commit
 // does not exist yet.
 func (t *trees) worktree() (state, error) {
@@ -1249,6 +1261,14 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 	for _, f := range slices.Sorted(maps.Keys(files)) {
 		if t.work++; t.work > maxWork {
 			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+		}
+		// A key may name a file the head no longer has: follow rekeys the head under
+		// a function's first name, in the file the push deletes. It has no function to
+		// call anything; its guards are what the removal judgment answers for. Absence
+		// is told by what git lists, never by the text of its error.
+		// Whatever else went wrong is not an absence: the read below fails on it.
+		if t.missingAt(ref, f) {
+			continue
 		}
 		src, err := source{t.root, ref}.read(f)
 		if err != nil {
