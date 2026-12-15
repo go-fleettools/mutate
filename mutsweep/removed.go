@@ -89,6 +89,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -398,7 +399,7 @@ func sameBody(base, head ref) bool {
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
 // excepted.
-func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
+func bodyCalls(fd *ast.FuncDecl, declared, aliases, guessed map[string]bool) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
@@ -422,14 +423,46 @@ func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
 			// same name is not the import, and neither is a name the package declares
 			// (the spec keeps the file and package blocks apart) or a predeclared type
 			// (`error.Error`). An import the file renames explicitly (aliases) is
-			// always the import: `len "x"` shadows the predeclared len in that file.
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && types.Universe.Lookup(id.Name) == nil) {
+			// always the import: `len "x"` shadows the predeclared len in that file; so is a
+			// name the path of an unrenamed import says (guessed), unless the package declares it.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (guessed[id.Name] || types.Universe.Lookup(id.Name) == nil)) {
 				return
 			}
 		}
 		out = append(out, calleeName(c.Fun))
 	})
 	return out
+}
+
+// importBindings is the names the imports of f bind in f: explicit are the aliases
+// (always the import); guessed are, for an unrenamed import (the package clause is
+// not read), the last element of the path, that element with a `go-` prefix or a
+// `.vN` suffix removed, and the element before a `/vN` major version. A guessed
+// name wins over the predeclared exemption (an unrenamed `.../copy` is package
+// copy) but not over a package-level declaration, which the spec forbids it to
+// share a name with.
+func importBindings(f *ast.File) (explicit, out map[string]bool) {
+	explicit, out = map[string]bool{}, map[string]bool{}
+	for _, im := range f.Imports {
+		if im.Name != nil {
+			if im.Name.Name != "_" && im.Name.Name != "." {
+				explicit[im.Name.Name] = true
+			}
+			continue
+		}
+		p, _ := strconv.Unquote(im.Path.Value) // the parser only yields a valid literal
+		last := path.Base(p)
+		if v, ok := strings.CutPrefix(last, "v"); ok && v != "" && strings.Trim(v, "0123456789") == "" {
+			last = path.Base(path.Dir(p))
+		}
+		out[last] = true
+		out[strings.TrimPrefix(last, "go-")] = true
+		if i := strings.LastIndex(last, ".v"); i > 0 {
+			out[last[:i]] = true
+			out[strings.TrimPrefix(last[:i], "go-")] = true
+		}
+	}
+	return explicit, out
 }
 
 // declaredNames is the package-level names a file declares: its funcs (not methods,
@@ -556,12 +589,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 	pkgs := map[string]bool{}
 	maps.Copy(pkgs, siblings)
 	maps.Copy(pkgs, declaredNames(f))
-	aliases := map[string]bool{}
-	for _, im := range f.Imports {
-		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
-			aliases[im.Name.Name] = true
-		}
-	}
+	aliases, guessed := importBindings(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -575,7 +603,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			fr := get(funcKey(fd), fd.Name.Name)
 			fr.method = fd.Recv != nil
 			if fd.Body != nil {
-				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
+				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases, guessed)...)
 			}
 		}
 		// A func literal of a package-level var is a function of its own (litKeys):
@@ -584,7 +612,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			keys := litKeys(gd)
 			addLit := func(lit *ast.FuncLit) {
 				fr := get(keys[lit], packageLevel)
-				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases)...)
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases, guessed)...)
 				lits = append(lits, litSpan{lit, keys[lit]})
 			}
 			ast.Inspect(gd, func(n ast.Node) bool {

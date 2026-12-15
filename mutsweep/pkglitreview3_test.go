@@ -47,6 +47,36 @@ func TestAnImportRenamedToAPredeclaredNameIsStillAnImport(t *testing.T) {
 	}
 }
 
+// An UNRENAMED import whose package is named after a predeclared identifier
+// (github.com/otiai10/copy is package copy), or whose path says its name with a
+// `go-` prefix, a `.vN` suffix or a `/vN` major version: F calls the import, not
+// T.Run. Right answer: 1 removal each.
+func TestAnUnrenamedImportNamedLikeABuiltinIsStillAnImport(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"copy":        {`import "github.com/otiai10/copy"`, "copy"},
+		"max":         {`import "example.com/x/max"`, "max"},
+		"new":         {`import "example.com/x/new"`, "new"},
+		"go- prefix":  {`import "example.com/x/go-max"`, "max"},
+		".vN suffix":  {`import "example.com/x/min.v2"`, "min"},
+		"go- and .vN": {`import "example.com/x/go-print.v3"`, "print"},
+		"/vN major":   {`import "example.com/x/close/v2"`, "close"},
+		"raw string":  {"import \"example.com/x/real\"\nimport `example.com/x/copy`", "copy"},
+		"renamed other": {`import (
+	"example.com/x/real"
+	len "example.com/x/conv"
+)`, "len"},
+	} {
+		plain := "func (T) Run(n int) error { return nil }\n"
+		guard := "func (T) Run(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}\n"
+		got := removedInPackage(t, "a.go",
+			map[string]string{"a.go": probeA(c[0], c[1]+".Run(n)", true, plain)},
+			map[string]string{"a.go": probeA(c[0], c[1]+".Run(n)", false, guard)})
+		if len(got) != 1 {
+			t.Errorf("%s: %d removed, want 1: %v", name, len(got), got)
+		}
+	}
+}
+
 const probeLitHead = "package g\n\nimport \"errors\"\n\nvar errBad = errors.New(\"bad\")\n\ntype R struct{ A, B func(int) error }\n\nfunc wrap(f func(int) error) func(int) error { return f }\n\n"
 
 const probeG = "func(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}"
