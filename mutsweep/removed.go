@@ -471,14 +471,15 @@ func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 	var visit func(n ast.Node, key string)
 	visit = func(n ast.Node, key string) {
 		ast.Inspect(n, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.FuncLit:
+			if lit, ok := n.(*ast.FuncLit); ok {
 				if used[key]++; used[key] > 1 {
-					out[n] = key + "#" + fmt.Sprint(used[key]-1)
+					out[lit] = key + "#" + fmt.Sprint(used[key]-1)
 				} else {
-					out[n] = key
+					out[lit] = key
 				}
 				return false
+			}
+			switch n := n.(type) {
 			case *ast.CompositeLit:
 				for i, el := range n.Elts {
 					at := "[" + fmt.Sprint(i) + "]"
