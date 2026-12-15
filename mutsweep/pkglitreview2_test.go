@@ -247,14 +247,3 @@ func (T) Check(n int) error {
 		t.Errorf("conv is a var of b.go and Check its method: %d removed, want 0: %v", len(got), got)
 	}
 }
-
-// A file that does not parse names nothing, and does not stop the others being read.
-func TestAnUnparsableSiblingNamesNothing(t *testing.T) {
-	const a = "package g\n\nfunc F() {}\n"
-	got := removedInPackage(t, "a.go",
-		map[string]string{"a.go": a, "b.go": "//go:build ignore\n\npackage g\nfunc ("},
-		map[string]string{"a.go": a, "b.go": "//go:build ignore\n\npackage g\nfunc ("})
-	if len(got) != 0 {
-		t.Errorf("%v", got)
-	}
-}

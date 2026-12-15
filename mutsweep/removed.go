@@ -58,9 +58,11 @@ package main
 //   - a callee is found by its NAME among the package's functions, so `a.Close()`
 //     on one type is a call of the `Close` of another type: this errs toward
 //     allowing, and it has effect since selector calls are followed. A selector
-//     whose qualifier no declaration binds, and that no file of the package declares
+//     whose qualifier no declaration binds, and that no file the build selects declares
 //     at package level, is an import (the spec forbids one name in both blocks): it is
-//     never a local callee, whatever the package calls itself.
+//     never a local callee, whatever the package calls itself. A file the build
+//     leaves out is judged by its own names alone (erring toward refusing), and an
+//     import renamed in the file, even to a predeclared name, is always an import.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -396,7 +398,7 @@ func sameBody(base, head ref) bool {
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
 // excepted.
-func bodyCalls(fd *ast.FuncDecl, declared map[string]bool) []string {
+func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
@@ -419,8 +421,9 @@ func bodyCalls(fd *ast.FuncDecl, declared map[string]bool) []string {
 			// package-level name of any file): a local variable or parameter of the
 			// same name is not the import, and neither is a name the package declares
 			// (the spec keeps the file and package blocks apart) or a predeclared type
-			// (`error.Error`).
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && !declared[id.Name] && types.Universe.Lookup(id.Name) == nil {
+			// (`error.Error`). An import the file renames explicitly (aliases) is
+			// always the import: `len "x"` shadows the predeclared len in that file.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && types.Universe.Lookup(id.Name) == nil) {
 				return
 			}
 		}
@@ -553,6 +556,12 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 	pkgs := map[string]bool{}
 	maps.Copy(pkgs, siblings)
 	maps.Copy(pkgs, declaredNames(f))
+	aliases := map[string]bool{}
+	for _, im := range f.Imports {
+		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
+			aliases[im.Name.Name] = true
+		}
+	}
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -566,7 +575,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			fr := get(funcKey(fd), fd.Name.Name)
 			fr.method = fd.Recv != nil
 			if fd.Body != nil {
-				fr.calls = append(fr.calls, bodyCalls(fd, pkgs)...)
+				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
 			}
 		}
 		// A func literal of a package-level var is a function of its own (litKeys):
@@ -575,7 +584,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			keys := litKeys(gd)
 			addLit := func(lit *ast.FuncLit) {
 				fr := get(keys[lit], packageLevel)
-				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs)...)
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases)...)
 				lits = append(lits, litSpan{lit, keys[lit]})
 			}
 			ast.Inspect(gd, func(n ast.Node) bool {
@@ -837,23 +846,39 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
-	// The package-level names of EVERY file (one that does not parse names nothing):
-	// a qualifier among them is no import (see declaredNames).
-	declared := map[string]bool{}
-	for _, n := range slices.Sorted(maps.Keys(all)) {
-		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
-			maps.Copy(declared, declaredNames(f))
-		}
-	}
+	// Which files the build selects, then the package-level names of THOSE files
+	// (one that does not parse names nothing): a qualifier among them is no import
+	// (see declaredNames). A file the build leaves out declares nothing the package
+	// has, so it never hides an import of a selected file.
+	built := map[string]bool{}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
 			return pkgRead{}, &parseError{n, err}
 		}
+		built[n] = ok
+	}
+	declared := map[string]bool{}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		if !built[n] {
+			continue
+		}
+		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
+			maps.Copy(declared, declaredNames(f))
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		ok := built[n]
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsIn(dir, path.Base(n), all[n], declared)
+		// It is judged by its own names alone (it may not see the others'): an
+		// unknown qualifier is then an import, which errs toward refusing.
+		siblings := declared
+		if !ok {
+			siblings = nil
+		}
+		funcs, err := funcsIn(dir, path.Base(n), all[n], siblings)
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
