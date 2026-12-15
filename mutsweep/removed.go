@@ -54,15 +54,17 @@ package main
 //     allowance costs the guard.
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
-//     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions, so `a.Close()`
+//     refusal, so it is swept and must be held, but the deletion is not seen.//   - a callee is found by its NAME among the package's functions, so `a.Close()`
 //     on one type is a call of the `Close` of another type: this errs toward
 //     allowing, and it has effect since selector calls are followed. A selector
 //     whose qualifier no declaration binds, and that no file the build selects declares
 //     at package level, is an import (the spec forbids one name in both blocks): it is
-//     never a local callee, whatever the package calls itself. A file the build
-//     leaves out is judged by its own names alone (erring toward refusing), and an
-//     import renamed in the file, even to a predeclared name, is always an import.
+//     never a local callee, whatever the package calls itself; the one exception is
+//     `error`, the only predeclared name with a method set (`error.Error`), read as
+//     the type unless an import renames to it. A file the build leaves out is judged
+//     by its own names alone (erring toward refusing). A push that adds a package-level
+//     declaration named like an import (code that does not compile) hides a deletion
+//     the same way: the name reads as local.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -89,7 +91,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -399,7 +400,7 @@ func sameBody(base, head ref) bool {
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
 // excepted.
-func bodyCalls(fd *ast.FuncDecl, declared, aliases, guessed map[string]bool) []string {
+func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
@@ -421,11 +422,13 @@ func bodyCalls(fd *ast.FuncDecl, declared, aliases, guessed map[string]bool) []s
 			// Obj is nil for a name no declaration of this file binds (an import, or a
 			// package-level name of any file): a local variable or parameter of the
 			// same name is not the import, and neither is a name the package declares
-			// (the spec keeps the file and package blocks apart) or a predeclared type
-			// (`error.Error`). An import the file renames explicitly (aliases) is
-			// always the import: `len "x"` shadows the predeclared len in that file; so is a
-			// name the path of an unrenamed import says (guessed), unless the package declares it.
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (guessed[id.Name] || types.Universe.Lookup(id.Name) == nil)) {
+			// (the spec keeps the file and package blocks apart) or `error`
+			// (`error.Error`): of the predeclared identifiers only the type error has a
+			// method set, so it alone can be X in X.M; any other predeclared name
+			// (copy, max, print...) there is an unrenamed import's package name.
+			// An import the file renames explicitly (aliases) is always the import:
+			// `error "x"` shadows the predeclared error in that file.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && id.Name != "error") {
 				return
 			}
 		}
@@ -434,35 +437,16 @@ func bodyCalls(fd *ast.FuncDecl, declared, aliases, guessed map[string]bool) []s
 	return out
 }
 
-// importBindings is the names the imports of f bind in f: explicit are the aliases
-// (always the import); guessed are, for an unrenamed import (the package clause is
-// not read), the last element of the path, that element with a `go-` prefix or a
-// `.vN` suffix removed, and the element before a `/vN` major version. A guessed
-// name wins over the predeclared exemption (an unrenamed `.../copy` is package
-// copy) but not over a package-level declaration, which the spec forbids it to
-// share a name with.
-func importBindings(f *ast.File) (explicit, out map[string]bool) {
-	explicit, out = map[string]bool{}, map[string]bool{}
+// importAliases is the names the imports of f rename explicitly in f (always the
+// import, even when the name is predeclared).
+func importAliases(f *ast.File) map[string]bool {
+	out := map[string]bool{}
 	for _, im := range f.Imports {
-		if im.Name != nil {
-			if im.Name.Name != "_" && im.Name.Name != "." {
-				explicit[im.Name.Name] = true
-			}
-			continue
-		}
-		p, _ := strconv.Unquote(im.Path.Value) // the parser only yields a valid literal
-		last := path.Base(p)
-		if v, ok := strings.CutPrefix(last, "v"); ok && v != "" && strings.Trim(v, "0123456789") == "" {
-			last = path.Base(path.Dir(p))
-		}
-		out[last] = true
-		out[strings.TrimPrefix(last, "go-")] = true
-		if i := strings.LastIndex(last, ".v"); i > 0 {
-			out[last[:i]] = true
-			out[strings.TrimPrefix(last[:i], "go-")] = true
+		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
+			out[im.Name.Name] = true
 		}
 	}
-	return explicit, out
+	return out
 }
 
 // declaredNames is the package-level names a file declares: its funcs (not methods,
@@ -589,7 +573,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 	pkgs := map[string]bool{}
 	maps.Copy(pkgs, siblings)
 	maps.Copy(pkgs, declaredNames(f))
-	aliases, guessed := importBindings(f)
+	aliases := importAliases(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -603,7 +587,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			fr := get(funcKey(fd), fd.Name.Name)
 			fr.method = fd.Recv != nil
 			if fd.Body != nil {
-				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases, guessed)...)
+				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
 			}
 		}
 		// A func literal of a package-level var is a function of its own (litKeys):
@@ -612,7 +596,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			keys := litKeys(gd)
 			addLit := func(lit *ast.FuncLit) {
 				fr := get(keys[lit], packageLevel)
-				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases, guessed)...)
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases)...)
 				lits = append(lits, litSpan{lit, keys[lit]})
 			}
 			ast.Inspect(gd, func(n ast.Node) bool {

@@ -77,6 +77,28 @@ func TestAnUnrenamedImportNamedLikeABuiltinIsStillAnImport(t *testing.T) {
 	}
 }
 
+// The package clause, not the path, names an unrenamed import: these paths do not
+// spell the predeclared name their package declares. Only `error` has methods, so
+// copy.Run is the import's. Right answer: 1 removal each (fourth review, F1).
+func TestAPredeclaredPackageNameThePathDoesNotSpellIsStillAnImport(t *testing.T) {
+	for name, c := range map[string][2]string{
+		"copy-go":  {`import "example.com/x/copy-go"`, "copy"},
+		"maxlib":   {`import "example.com/x/maxlib"`, "max"},
+		"Copy":     {`import "example.com/x/Copy"`, "copy"},
+		"go.print": {`import "example.com/x/go.print"`, "print"},
+	} {
+		imp := c[0]
+		plain := "func (T) Run(n int) error { return nil }\n"
+		guard := "func (T) Run(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}\n"
+		got := removedInPackage(t, "a.go",
+			map[string]string{"a.go": probeA(imp, c[1]+".Run(n)", true, plain)},
+			map[string]string{"a.go": probeA(imp, c[1]+".Run(n)", false, guard)})
+		if len(got) != 1 {
+			t.Errorf("%s: %d removed, want 1: %v", name, len(got), got)
+		}
+	}
+}
+
 const probeLitHead = "package g\n\nimport \"errors\"\n\nvar errBad = errors.New(\"bad\")\n\ntype R struct{ A, B func(int) error }\n\nfunc wrap(f func(int) error) func(int) error { return f }\n\n"
 
 const probeG = "func(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}"
