@@ -600,7 +600,13 @@ verdicts, the same baseline before anything is mutated.
 
 ### Sites a refusal walk never reaches: `-sites all`
 
-A refusal is an `if` whose body ends in a `return`. Three shapes of guard are
+A refusal is an `if` whose body ends in a `return`, or a `case` / `default`
+clause of an expression switch that does (a short body with no control flow of its
+own; a `default` is keyed by the negation of the other clauses, and a clause a
+`fallthrough` reaches is declined; a type switch or a select has no refusals). A
+clause is deleted, or, when that does not compile, disabled: its values become
+`false && (C)` in a tagless switch, and its body is made unreachable and followed
+by a return of the zero value of every result in a tagged one or a `default`. Three shapes of guard are
 outside that, and a lane that says "every guard" over a refusal walk gates only
 some of them (go-numerics/special#75):
 

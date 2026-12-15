@@ -287,10 +287,14 @@ func one(cfg config, g guard, cmd []string) result {
 	alt.from, alt.to, alt.altFrom, alt.altTo = g.altFrom, g.altTo, "", ""
 	r2 := oneMutation(cfg, alt, cmd)
 	r2.guard = g
+	name := g.alt
+	if name == "" {
+		name = "false && (C)"
+	}
 	if r2.verdict == noBuild {
-		r2.note = "neither the deletion nor false && (C) compiles: " + r2.note
+		r2.note = "neither the deletion nor " + name + " compiles: " + r2.note
 	} else {
-		r2.note = "by false && (C), deleting it does not compile; " + r2.note
+		r2.note = "by " + name + ", deleting it does not compile; " + r2.note
 	}
 	return r2
 }

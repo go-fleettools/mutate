@@ -123,6 +123,8 @@ type guard struct {
 	// does not compile (a variable used only in its condition is left unused):
 	// the condition replaced by `false && (C)`. Empty when from/to already is it.
 	altFrom, altTo string
+	// alt names the fallback mutation in a report; "" is `false && (C)`.
+	alt string
 	// kind is "" for the refusals every sweep visits, and for the sites of
 	// -sites all (#21) one of loop, branch, return=true, return=false.
 	kind string
@@ -169,7 +171,8 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 		"Deleting a refusal is the wrong mutation for a range guard, whose defects are\n"+
 		"off-by-one ones")
 	fs.StringVar(&cfg.sites, "sites", sitesRefusals, "which sites to visit: `refusals` (the default: an if whose body ends in a\n"+
-		"return, with or without an init clause or an else), or `all`, which adds\n"+
+		"return, with or without an init clause or an else; or a case or default clause\n"+
+		"of an expression switch that ends in a return), or `all`, which adds\n"+
 		"[loop] an if whose body ends in continue or break, [branch] every other if\n"+
 		"(its condition becomes false && (C)), and [return=true] / [return=false] a\n"+
 		"boolean return expression. Off by default because more sites change the count\n"+
@@ -282,7 +285,10 @@ func parseTargets(s string) ([]target, error) {
 // A refusal is an `if` with no initialiser, no else, and a body that ends in a
 // return. The initialiser matters: deleting `if err := f(); err != nil { ... }`
 // deletes the CALL too, which is a different and larger change than the one
-// being reported.
+// being reported. A `case` or `default` clause of an expression switch whose body
+// is short, has no control flow of its own and ends in a return is a refusal too
+// (#90), keyed like the `if` it could be rewritten as; a type switch or a select
+// has none, and a clause that a `fallthrough` reaches is declined.
 // partitionByBuild splits files into the ones the go tool would compile for the
 // platform this process is pointed at, and the ones it would not.
 //
@@ -502,7 +508,7 @@ func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, b
 			// The clauses that refuse are guards (#90); their bodies are
 			// still walked, as those of any case.
 			for _, cg := range caseGuards(fset, v) {
-				out = append(out, guardsOfCase(dir, p, fset, src, cg, boundary)...)
+				out = append(out, guardsOfCase(dir, p, fset, f, src, cg, boundary)...)
 			}
 			return true
 		case *ast.ForStmt:
@@ -854,8 +860,16 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		others = append(others, conds(s.(*ast.CaseClause))...)
 	}
 	var out []caseGuard
+	fell := false
 	for _, s := range sw.Body.List {
 		cc := s.(*ast.CaseClause)
+		// A clause a `fallthrough` reaches refuses what the clause before it
+		// matches too, so its own values misstate the condition: declined.
+		reached := fell
+		fell = fallsThrough(cc)
+		if reached {
+			continue
+		}
 		if n := len(cc.Body); n == 0 || n > 3 {
 			continue
 		}
@@ -888,6 +902,49 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 	return out
 }
 
+// resultsAt is the results of the innermost function (declaration or literal) of f
+// whose body holds pos; nil when it returns nothing.
+func resultsAt(f *ast.File, pos token.Pos) *ast.FieldList {
+	var res *ast.FieldList
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch fn := n.(type) {
+		case *ast.FuncDecl:
+			if fn.Body != nil && fn.Body.Pos() <= pos && pos < fn.Body.End() {
+				res = fn.Type.Results
+			}
+		case *ast.FuncLit:
+			if fn.Body.Pos() <= pos && pos < fn.Body.End() {
+				res = fn.Type.Results
+			}
+		}
+		return true
+	})
+	return res
+}
+
+// fallsThrough says whether the clause ends in a `fallthrough`.
+func fallsThrough(cc *ast.CaseClause) bool {
+	if len(cc.Body) == 0 {
+		return false
+	}
+	br, ok := cc.Body[len(cc.Body)-1].(*ast.BranchStmt)
+	return ok && br.Tok == token.FALLTHROUGH
+}
+
+// neverFires is a tagless clause none of whose values can be true (`case false:`),
+// which refuses nothing, as an `if false` refuses nothing.
+func (cg caseGuard) neverFires() bool {
+	if cg.tagged || len(cg.exprs) == 0 {
+		return false
+	}
+	for _, e := range cg.exprs {
+		if !alwaysFalse(e) {
+			return false
+		}
+	}
+	return true
+}
+
 // block is the clause's body as the block an `if` would hold, over a copy of src in
 // which the colon is a `{` and a `}` follows the last statement: what bodyTokens and
 // bodyShape read, so `case C: return R` and `if C { return R }` have the same body.
@@ -900,10 +957,11 @@ func (cg caseGuard) block(fset *token.FileSet, src []byte) (*ast.BlockStmt, []by
 }
 
 // guardsOfCase is the mutations of one refusing clause: the clause dropped, or, when
-// that does not compile, the single value of a tagless clause negated (`case !(C):`),
-// which leaves the body to run on every input the guard let through. In boundary mode
+// that does not compile, the clause disabled: the values of a tagless one become
+// `false && (C)`, the body of a tagged one or a default is made unreachable and
+// followed by a return of the zero value of every result. In boundary mode
 // the comparisons of its values are moved; a default has none.
-func guardsOfCase(dir, p string, fset *token.FileSet, src []byte, cg caseGuard, boundary bool) []guard {
+func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, boundary bool) []guard {
 	if boundary {
 		var out []guard
 		for _, e := range cg.exprs {
@@ -919,10 +977,44 @@ func guardsOfCase(dir, p string, fset *token.FileSet, src []byte, cg caseGuard, 
 	}
 	from, to := unique(string(src), start.Offset, start.Offset+len(text))
 	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to}
-	if !cg.tagged && len(cg.exprs) == 1 {
-		cs, ce := fset.Position(cg.exprs[0].Pos()).Offset, fset.Position(cg.exprs[0].End()).Offset
-		altFrom, _ := unique(string(src), cs, ce)
-		g.altFrom, g.altTo = altFrom, altFrom[:len(altFrom)-(ce-cs)]+"!("+string(src[cs:ce])+")"
+	// The fallback keeps every use the clause makes and DISABLES it, as
+	// `false && (C)` does an `if`: never a negation, which would run the body on the
+	// inputs the guard accepts and let a test that only accepts read as holding it.
+	var cs, ce int
+	var repl string
+	if !cg.tagged && len(cg.exprs) > 0 {
+		cs, ce = fset.Position(cg.exprs[0].Pos()).Offset, fset.Position(cg.exprs[len(cg.exprs)-1].End()).Offset
+		parts := make([]string, len(cg.exprs))
+		for i, e := range cg.exprs {
+			parts[i] = "false && (" + string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]) + ")"
+		}
+		repl = strings.Join(parts, ", ")
+	} else {
+		// A tagged clause has no value that is false, and a default has none at
+		// all, and deleting a default that ends a terminating switch leaves a
+		// function with no return. The body is made unreachable and the clause
+		// returns the zero value of every result instead (a panic would read
+		// "caught by PANIC" for any test that merely reaches it): the refusal is
+		// gone, every use the body makes is kept, and a test that asserts the
+		// refusal fails while one that never asks for it survives -- never "not a
+		// mutant", which fails nothing.
+		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
+		decls, ret := "", "return"
+		var names []string
+		if res := resultsAt(f, cg.clause.Pos()); res != nil {
+			for _, fld := range res.List {
+				for k := 0; k < max(1, len(fld.Names)); k++ {
+					name := fmt.Sprintf("mutsweepZero%d", len(names))
+					names = append(names, name)
+					decls += "var " + name + " " + string(src[fset.Position(fld.Type.Pos()).Offset:fset.Position(fld.Type.End()).Offset]) + "; "
+				}
+			}
+			ret = "return " + strings.Join(names, ", ")
+		}
+		repl = "if false { " + string(src[cs:ce]) + " }; " + decls + ret
+		g.alt = "the zero value of every result in place of its body"
 	}
+	altFrom, _ := unique(string(src), cs, ce)
+	g.altFrom, g.altTo = altFrom, altFrom[:len(altFrom)-(ce-cs)]+repl
 	return []guard{g}
 }

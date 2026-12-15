@@ -181,12 +181,15 @@ func TestTheRefusingClausesOfASwitchAreGuardsKeyedLikeTheirIf(t *testing.T) {
 	if !slices.Equal(conds, want) {
 		t.Fatalf("conditions %q, want %q", conds, want)
 	}
-	if !strings.Contains(gs[0].altTo, "!(c < 'a')") || gs[0].altFrom == "" {
-		t.Errorf("a tagless clause of one value has no negation: %q -> %q", gs[0].altFrom, gs[0].altTo)
+	if gs[0].altTo != "false && (c < 'a')" || gs[0].altFrom != "c < 'a'" {
+		t.Errorf("a tagless clause is not disabled by false && (C): %q -> %q", gs[0].altFrom, gs[0].altTo)
 	}
-	for _, i := range []int{1, 2, 3, 4} {
-		if gs[i].altFrom != "" {
-			t.Errorf("guard %q has a negation (%q); only a tagless clause of one value can", gs[i].cond, gs[i].altTo)
+	if gs[1].altTo != "false && (c > 'z'), false && (c == '_')" {
+		t.Errorf("every value of a clause must be disabled: %q", gs[1].altTo)
+	}
+	for _, i := range []int{2, 3, 4} {
+		if gs[i].altFrom == "" || !strings.Contains(gs[i].altTo, "if false {") || !strings.Contains(gs[i].altTo, "return mutsweepZero0") || gs[i].alt == "" {
+			t.Errorf("guard %q has no disabling fallback: %q -> %q", gs[i].cond, gs[i].altFrom, gs[i].altTo)
 		}
 	}
 	if !strings.Contains(gs[0].from, "case c < 'a':") || !strings.HasPrefix(gs[0].to, gs[0].from[:strings.Index(gs[0].from, "case")]) {
@@ -280,5 +283,279 @@ func TestRefuses(t *testing.T) {
 				t.Fatalf("verdict %q (%s), want %q", got.verdict, got.note, caught)
 			}
 		})
+	}
+}
+
+// sweepClause sweeps the last guard of source against a test, and returns its result.
+func sweepClause(t *testing.T, mutateBin, source, test string) result {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
+	write(t, dir, "x.go", source)
+	write(t, dir, "x_test.go", test)
+	guards, _, err := collect(config{dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guards) == 0 {
+		t.Fatal("no guard found")
+	}
+	return one(config{dir: dir, timeout: 2 * time.Minute, mutate: mutateBin}, guards[len(guards)-1],
+		[]string{"go", "test", "-count", "1", "./..."})
+}
+
+// A clause whose deletion does not compile is DISABLED, never negated and never
+// "not a mutant": a test that only accepts must read as not holding the refusal.
+func TestAClauseThatCannotBeDeletedIsDisabledSoATestOfTheAcceptingPathSurvives(t *testing.T) {
+	mutateBin := buildMutate(t)
+	const tagless = `package x
+
+import "errors"
+
+var errNegative = errors.New("negative")
+
+func Check(n int) error {
+	switch v := n * 2; {
+	case v < 0:
+		return errNegative
+	}
+	return nil
+}
+`
+	const defaultEnds = `package x
+
+import "errors"
+
+var errUnknown = errors.New("unknown")
+
+func Kind(s string) (int, error) {
+	switch s {
+	case "a":
+		return 1, nil
+	default:
+		return 0, errUnknown
+	}
+}
+`
+	const accepts = `package x
+
+import "testing"
+
+func TestAccepts(t *testing.T) {
+	if err := Check(1); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	const kindAccepts = `package x
+
+import "testing"
+
+func TestAccepts(t *testing.T) {
+	if n, err := Kind("a"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}
+`
+	for _, tt := range []struct {
+		name, source, test string
+		want               verdict
+	}{
+		{"tagless, accepting test", tagless, accepts, survived},
+		{"tagless, refusing test", tagless, `package x
+
+import "testing"
+
+func TestRefuses(t *testing.T) {
+	if Check(-1) == nil {
+		t.Fatal("accepted")
+	}
+}
+`, caught},
+		{"default ending the function, accepting test", defaultEnds, kindAccepts, survived},
+		{"default ending the function, refusing test", defaultEnds, `package x
+
+import "testing"
+
+func TestRefuses(t *testing.T) {
+	if _, err := Kind("zz"); err == nil {
+		t.Fatal("accepted")
+	}
+}
+`, caught},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sweepClause(t, mutateBin, tt.source, tt.test)
+			if got.verdict != tt.want {
+				t.Fatalf("verdict %q (%s), want %q", got.verdict, got.note, tt.want)
+			}
+			if got.verdict == survived && !strings.Contains(got.note, "false && (") && !strings.Contains(got.note, "zero value") {
+				t.Errorf("the note does not name the mutation applied: %q", got.note)
+			}
+		})
+	}
+}
+
+func TestTheZeroResultsOfTheFallbackFollowTheFunctionThatHoldsTheClause(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func Named(s string) (a, b int, err error) {
+	switch s {
+	default:
+		return 0, 0, errBad
+	}
+}
+
+var lit = func(s string) (int, error) {
+	switch s {
+	default:
+		return 0, errBad
+	}
+}
+
+func Bare(s string) {
+	switch s {
+	default:
+		return
+	}
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alts []string
+	for _, g := range gs {
+		alts = append(alts, g.altTo)
+	}
+	for _, want := range []string{
+		"var mutsweepZero0 int; var mutsweepZero1 int; var mutsweepZero2 error; return mutsweepZero0, mutsweepZero1, mutsweepZero2",
+		"var mutsweepZero0 int; var mutsweepZero1 error; return mutsweepZero0, mutsweepZero1",
+	} {
+		found := false
+		for _, a := range alts {
+			found = found || strings.Contains(a, want)
+		}
+		if !found {
+			t.Errorf("no fallback contains %q in %q", want, alts)
+		}
+	}
+	for _, a := range alts {
+		if strings.Contains(a, "if false { return }; return") {
+			return
+		}
+	}
+	// a bare return is no refusal; either way no fallback may name a result it lacks
+	for _, a := range alts {
+		if strings.Contains(a, "mutsweepZero0 ") && strings.Contains(a, "return }") {
+			t.Errorf("a function without results was given one: %q", a)
+		}
+	}
+}
+
+func TestAClauseReachedByFallthroughIsNoGuardAndAnEmptyOneDoesNotFallThrough(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+var n int
+
+func Falls(a, b bool) error {
+	switch {
+	case a:
+		n++
+		fallthrough
+	case b:
+		return errBad
+	}
+	return nil
+}
+
+func Empty(a, b bool) error {
+	switch {
+	case a:
+	case b:
+		return errBad
+	}
+	return nil
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 1 || gs[0].cond != "b" || gs[0].line < 18 {
+		t.Fatalf("guards %v: only the clause of Empty is one", gs)
+	}
+}
+
+func TestACaseGuardIsAttributedToItsFunctionWithItsNestingAndAClauseThatNeverFiresIsNone(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func A(c int) error {
+	for i := 0; i < c; i++ {
+		switch {
+		case i > 3:
+			return errBad
+		}
+	}
+	switch {
+	case c < 0:
+		return errBad
+	case false:
+		return errBad
+	}
+	return nil
+}
+
+func B(c int) error {
+	switch c {
+	case 1:
+		return errBad
+	default:
+		return errBad
+	}
+}
+
+func C(c int) error {
+	switch {
+	case false, c < 0:
+		return errBad
+	}
+	return nil
+}
+`
+	fns, err := funcsOf("x", "x.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]*fnRefusals{}
+	for _, fn := range fns {
+		byName[fn.bare] = fn
+	}
+	if got := byName[packageLevel]; got == nil || len(got.refs) != 0 {
+		t.Fatalf("a clause was attributed to the package level: %v", got)
+	}
+	a := byName["A"]
+	if a == nil || len(a.refs) != 2 {
+		t.Fatalf("A holds %v, want its loop clause and `c < 0` (case false refuses nothing)", a)
+	}
+	if a.refs[0].cond != "i > 3" || !strings.Contains(a.refs[0].in, "ForStmt") || strings.Contains(a.refs[1].in, "ForStmt") || a.refs[1].in == "" {
+		t.Errorf("the nesting of a clause is lost: %+v", a.refs)
+	}
+	if b := byName["B"]; b == nil || len(b.refs) != 2 {
+		t.Errorf("a tagged clause and a default are both refusals: %v", b)
+	}
+	if c := byName["C"]; c == nil || len(c.refs) != 1 {
+		t.Errorf("a clause with one live value fires: %v", c)
 	}
 }

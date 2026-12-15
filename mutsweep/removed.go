@@ -115,8 +115,8 @@ type ref struct {
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
 // enclose it, in one walk (a walk per `if` would square the work on a long function).
-func nestingsOf(fd *ast.FuncDecl) map[*ast.IfStmt]string {
-	out := map[*ast.IfStmt]string{}
+func nestingsOf(fd *ast.FuncDecl) map[ast.Node]string {
+	out := map[ast.Node]string{}
 	kinds := map[reflect.Type]string{}
 	var path []string
 	ast.Inspect(fd, func(n ast.Node) bool {
@@ -124,8 +124,9 @@ func nestingsOf(fd *ast.FuncDecl) map[*ast.IfStmt]string {
 			path = path[:len(path)-1]
 			return true
 		}
-		if ifs, ok := n.(*ast.IfStmt); ok {
-			out[ifs] = strings.Join(path, ">")
+		switch n.(type) {
+		case *ast.IfStmt, *ast.CaseClause: // a refusing clause is nested like an `if` (#90)
+			out[n] = strings.Join(path, ">")
 		}
 		kind := ""
 		if _, ok := n.(ast.Stmt); ok {
@@ -434,31 +435,37 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			})
 		}
 	}
-	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
+	nest := map[*ast.FuncDecl]map[ast.Node]string{}
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found; a guard that is no `if` is a clause (#90).
 		key := fmt.Sprint(g.line, "\x00", g.cond)
 		ifs := ifAt[key]
+		// node is what the guard is: its position says which function holds it, and
+		// it is never a nil *ast.IfStmt, which has no Pos to ask.
+		var node ast.Node
 		body, bsrc, ors := (*ast.BlockStmt)(nil), src, []string(nil)
 		if ifs != nil {
 			if alwaysFalse(ifs.Cond) {
 				continue // a guard that cannot fire refuses nothing
 			}
-			body, ors = ifs.Body, orsOf(fset, ifs.Cond)
+			node, body, ors = ifs, ifs.Body, orsOf(fset, ifs.Cond)
 		} else {
 			cg := caseAt[key]
+			if cg.neverFires() {
+				continue
+			}
+			node, ors = cg.clause, cg.ors
 			body, bsrc = cg.block(fset, src)
-			ors = cg.ors
 		}
 		fr, in := out[packageLevel], ""
 		for _, fd := range decls {
-			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
+			if node.Pos() >= fd.Pos() && node.Pos() < fd.End() {
 				fr = get(funcKey(fd), fd.Name.Name)
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
 				}
-				in = nest[fd][ifs]
+				in = nest[fd][node]
 			}
 		}
 		skel, rets := bodyShape(fset, bsrc, body)
