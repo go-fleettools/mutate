@@ -924,11 +924,12 @@ func resultsAt(f *ast.File, pos token.Pos) *ast.FieldList {
 
 // fallsThrough says whether the clause ends in a `fallthrough`.
 func fallsThrough(cc *ast.CaseClause) bool {
-	if len(cc.Body) == 0 {
-		return false
+	fell := false
+	for _, s := range cc.Body[max(0, len(cc.Body)-1):] { // the last statement, if any
+		br, ok := s.(*ast.BranchStmt)
+		fell = ok && br.Tok == token.FALLTHROUGH
 	}
-	br, ok := cc.Body[len(cc.Body)-1].(*ast.BranchStmt)
-	return ok && br.Tok == token.FALLTHROUGH
+	return fell
 }
 
 // neverFires is a tagless clause none of whose values can be true (`case false:`),

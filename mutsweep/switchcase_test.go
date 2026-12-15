@@ -1,6 +1,9 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"slices"
 	"strings"
 	"testing"
@@ -491,6 +494,28 @@ func Empty(a, b bool) error {
 	}
 	if len(gs) != 1 || gs[0].cond != "b" || gs[0].line < 18 {
 		t.Fatalf("guards %v: only the clause of Empty is one", gs)
+	}
+}
+
+func TestFallsThroughAnswersFalseForAnEmptyClauseAndTrueOnlyForAFallthrough(t *testing.T) {
+	for _, tt := range []struct {
+		clause string
+		want   bool
+	}{
+		{"case a:", false},
+		{"case a:\n\t\tn++", false},
+		{"case a:\n\t\tn++\n\t\tfallthrough", true},
+	} {
+		src := "package x\n\nvar n int\n\nfunc F(a bool) {\n\tswitch {\n\t" + tt.clause + "\n\t}\n}\n"
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "x.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sw := f.Decls[1].(*ast.FuncDecl).Body.List[0].(*ast.SwitchStmt)
+		if got := fallsThrough(sw.Body.List[0].(*ast.CaseClause)); got != tt.want {
+			t.Errorf("%q: fallsThrough %v, want %v", tt.clause, got, tt.want)
+		}
 	}
 }
 
