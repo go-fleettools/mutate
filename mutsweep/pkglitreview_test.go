@@ -136,6 +136,8 @@ func (T) Itoa(n int) string {
 		{"plain import", `import "strconv"`, "n int", "strconv.Itoa(n)", 1},
 		{"renamed import", `import sc "strconv"`, "n int", "sc.Itoa(n)", 1},
 		{"versioned path", `import "example.com/x/conv/v2"`, "n int", "conv.Itoa(n)", 1},
+		{"gopkg.in .vN path", `import "gopkg.in/conv.v3"`, "n int", "conv.Itoa(n)", 1},
+		{"go- prefixed path", `import "example.com/x/go-conv"`, "n int", "conv.Itoa(n)", 1},
 		{"generic call", `import "strconv"`, "n int", "strconv.Itoa[int](n)", 1},
 		// A parameter that shadows the import IS a value of a local type.
 		{"shadowed by a parameter", `import "strconv"`, "n int, strconv T", "strconv.Itoa(n)", 0},
