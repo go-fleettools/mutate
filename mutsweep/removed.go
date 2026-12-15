@@ -406,9 +406,15 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
 	ifAt := map[string]*ast.IfStmt{}
+	caseAt := map[string]caseGuard{} // the refusing clauses of a switch (#90), keyed as ifAt is
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
 			ifAt[fmt.Sprint(fset.PositionFor(i.Pos(), false).Line, "\x00", norm(fset, i.Cond))] = i
+		}
+		if sw, ok := n.(*ast.SwitchStmt); ok {
+			for _, cg := range caseGuards(fset, sw) {
+				caseAt[fmt.Sprint(fset.PositionFor(cg.clause.Pos(), false).Line, "\x00", cg.cond)] = cg
+			}
 		}
 		return true
 	})
@@ -431,10 +437,19 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
-		// statement is always found.
-		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
-		if alwaysFalse(ifs.Cond) {
-			continue // a guard that cannot fire refuses nothing
+		// statement is always found; a guard that is no `if` is a clause (#90).
+		key := fmt.Sprint(g.line, "\x00", g.cond)
+		ifs := ifAt[key]
+		body, bsrc, ors := (*ast.BlockStmt)(nil), src, []string(nil)
+		if ifs != nil {
+			if alwaysFalse(ifs.Cond) {
+				continue // a guard that cannot fire refuses nothing
+			}
+			body, ors = ifs.Body, orsOf(fset, ifs.Cond)
+		} else {
+			cg := caseAt[key]
+			body, bsrc = cg.block(fset, src)
+			ors = cg.ors
 		}
 		fr, in := out[packageLevel], ""
 		for _, fd := range decls {
@@ -446,8 +461,8 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 				in = nest[fd][ifs]
 			}
 		}
-		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
+		skel, rets := bodyShape(fset, bsrc, body)
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, skel, rets})
 	}
 	return out, nil
 }

@@ -498,6 +498,13 @@ func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, b
 			list = v.Body
 		case *ast.CommClause:
 			list = v.Body
+		case *ast.SwitchStmt:
+			// The clauses that refuse are guards (#90); their bodies are
+			// still walked, as those of any case.
+			for _, cg := range caseGuards(fset, v) {
+				out = append(out, guardsOfCase(dir, p, fset, src, cg, boundary)...)
+			}
+			return true
 		case *ast.ForStmt:
 			// A loop's own condition is an edge too: the walk that stops one
 			// element early or late is the off-by-one a table bound hides.
@@ -811,3 +818,99 @@ func pathFrom(dir, runIn, file string) string {
 }
 
 func (g guard) pathFrom(runIn string) string { return pathFrom(g.dir, runIn, g.file) }
+
+// caseGuard is a clause of an expression switch that refuses (#90): `case C:` or
+// `default:` whose short body ends in a return, the same shape guardsOfIf asks of an
+// `if`. It is keyed like the `if` it can be rewritten from: its cond is C for the
+// clause of a switch with no tag, and `tag == C` for one with a tag, so `if C { R }`
+// made `case C: R` is the same refusal (removed.go compares cond and body). A clause
+// of several values is the `||` of them, each value one of ors. A `default` refuses
+// everything the other clauses do not match: its cond is the negation of them.
+//
+// A type switch has no such condition (its clauses hold types), so it has no guards.
+type caseGuard struct {
+	clause *ast.CaseClause
+	cond   string
+	ors    []string
+	exprs  []ast.Expr // the values of the clause; nil for default
+	tagged bool
+}
+
+// caseGuards is the refusing clauses of sw.
+func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
+	conds := func(cc *ast.CaseClause) []string {
+		var out []string
+		for _, e := range cc.List {
+			if sw.Tag == nil {
+				out = append(out, norm(fset, e))
+			} else {
+				out = append(out, norm(fset, sw.Tag)+" == "+norm(fset, e))
+			}
+		}
+		return out
+	}
+	var others []string
+	for _, s := range sw.Body.List {
+		others = append(others, conds(s.(*ast.CaseClause))...)
+	}
+	var out []caseGuard
+	for _, s := range sw.Body.List {
+		cc := s.(*ast.CaseClause)
+		if n := len(cc.Body); n == 0 || n > 3 {
+			continue
+		}
+		if _, isReturn := cc.Body[len(cc.Body)-1].(*ast.ReturnStmt); !isReturn {
+			continue
+		}
+		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil}
+		cg.cond = strings.Join(cg.ors, " || ")
+		if cc.List == nil {
+			cg.cond = "true"
+			if len(others) > 0 {
+				cg.cond = "!(" + strings.Join(others, " || ") + ")"
+			}
+			cg.ors = []string{cg.cond}
+		}
+		out = append(out, cg)
+	}
+	return out
+}
+
+// block is the clause's body as the block an `if` would hold, over a copy of src in
+// which the colon is a `{` and a `}` follows the last statement: what bodyTokens and
+// bodyShape read, so `case C: return R` and `if C { return R }` have the same body.
+func (cg caseGuard) block(fset *token.FileSet, src []byte) (*ast.BlockStmt, []byte) {
+	last := cg.clause.Body[len(cg.clause.Body)-1]
+	colon, end := fset.Position(cg.clause.Colon).Offset, fset.Position(last.End()).Offset
+	text := append(append(append([]byte{}, src[:colon]...), '{'), src[colon+1:end]...)
+	text = append(text, '\n', '}')
+	return &ast.BlockStmt{Lbrace: cg.clause.Colon, List: cg.clause.Body, Rbrace: last.End() + 1}, text
+}
+
+// guardsOfCase is the mutations of one refusing clause: the clause dropped, or, when
+// that does not compile, the single value of a tagless clause negated (`case !(C):`),
+// which leaves the body to run on every input the guard let through. In boundary mode
+// the comparisons of its values are moved; a default has none.
+func guardsOfCase(dir, p string, fset *token.FileSet, src []byte, cg caseGuard, boundary bool) []guard {
+	if boundary {
+		var out []guard
+		for _, e := range cg.exprs {
+			out = append(out, boundaries(dir, p, fset, string(src), e)...)
+		}
+		return out
+	}
+	start := fset.PositionFor(cg.clause.Pos(), false)
+	end := fset.PositionFor(cg.clause.End(), false)
+	text := string(src[start.Offset:end.Offset])
+	if end.Offset < len(src) && src[end.Offset] == '\n' {
+		text += "\n"
+	}
+	from, to := unique(string(src), start.Offset, start.Offset+len(text))
+	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to}
+	if !cg.tagged && len(cg.exprs) == 1 {
+		cs, ce := fset.Position(cg.exprs[0].Pos()).Offset, fset.Position(cg.exprs[0].End()).Offset
+		altFrom, _ := unique(string(src), cs, ce)
+		g.altFrom, g.altTo = altFrom, altFrom[:len(altFrom)-(ce-cs)]+"!("+string(src[cs:ce])+")"
+	}
+	return []guard{g}
+}
