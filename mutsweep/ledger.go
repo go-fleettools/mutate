@@ -6,8 +6,9 @@ package main
 // a case to it.
 //
 //  1. A guard IS its content (its normalised condition and the tokens of its body,
-//     ref.id) IN ITS FUNCTION: the file and the function that hold it (state). Line,
-//     branch name and the commit an entry was filed at are never part of it. A copy
+//     ref.id) IN ITS FUNCTION: the file and the function that hold it (state). Line
+//     is never part of it; the branch name and the commit a sweep ran at are part of
+//     the VERDICT a sweep filed (3b), never of the entry that counts. A copy
 //     of the content in another function, or in a file the build leaves out, is
 //     another guard or none: it never stands for this one.
 //  2. base is the merge base with the remote's default branch; the push is the
@@ -92,16 +93,26 @@ package main
 //     condition, body), filed with the commit it was swept at; an entry filed before verdicts were kept has none and stays
 //     refused, as does one swept under another branch name (branch -m) or on a
 //     detached HEAD: a fresh sweep settles it. The ledger is read, changed and
-//     written without a lock, so two sweeps at once can lose one's verdicts (a lost
-//     verdict is refused, never lifted, unless an older caught is brought back). A
+//     written under an exclusive lock (changeLedger), so no verdict is lost to two
+//     sweeps at once. A caught verdict is filed only if the sweep judged EVERY copy
+//     of that content in that function (a partial sweep never lifts a copy it did
+//     not judge); a doubt is always filed. A verdict at an ANCESTOR or descendant
+//     commit stands: a caught verdict at C still lifts a later draft that re-adds
+//     the same guard in the same function after the test that caught it was deleted
+//     in a pushed commit. The dirty-tree rule looks at tracked files, and at
+//     untracked or ignored .go and testdata files: an untracked go.work, a fixture
+//     outside testdata, an embedded file or another module's go.mod are not seen. A
 //     verdict of the same content in another function stands when none of this
 //     function's exists, and a doubt among them stands. Deleting a guard together with the test that caught it is not seen
 //     here (the sweep said caught); that is for the deleted-test gates.
 //   - "sent" is what the gate saw leave through `gitpush` (Pushed), plus what a ref
 //     still shows. A push by another program (a plain `git push`, an IDE) whose ref
 //     is then deleted, and a push whose commit the same command made (refused unless
-//     waived), are in neither. The record is read, changed and written without a lock
-//     like the verdicts: a sweep and a push at once can lose it.
+//     waived), are in neither. The record is read, changed and written under the same
+//     lock as the verdicts. It holds the commits of HEAD AND of every local branch
+//     upstream lacks (--branches), so a draft on another branch is "sent" when
+//     this one is pushed, and 3b never lifts it: that errs towards refusing. More
+//     than maxSent (20000) such commits is a refusal no waiver lifts.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
 //     commit; the checked-out branch's; and that of each local branch standing on
@@ -164,8 +175,10 @@ package main
 //   - a guard whose condition AND body both changed is another guard: the old one
 //     is a removal, answered by a Refusal-Removed trailer.
 //   - a push of more than maxRange commits is UNREAD while the ledger holds entries.
-//   - two sessions sweeping the same repository at the same instant can lose one's
-//     entries (read, add, rename).
+//   - two sessions sweeping the same repository at the same instant take turns on
+//     the lock (30 seconds at most, then an error that refuses); a process killed
+//     while holding it releases it with its descriptor. Only the platforms with
+//     flock or LockFileEx can write the ledger.
 //   - a ledger that cannot be READ is not a pass: it is a refusal of its own. A
 //     marker in the git common directory holds the hash of the ledger written, so a
 //     ledger that was deleted or altered is UNREAD. Deleting the MARKER too (or the
@@ -189,6 +202,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ledgerEntry is one refusal a sweep asked about. Cond and Body are what it is;
@@ -420,11 +434,22 @@ func addJudged(root, branch string, add []ledgerEntry, verdicts map[string]strin
 // changeLedger reads the ledger of the repository at root, lets change alter it, and
 // writes it back with its marker. A ledger that cannot be read is an error, never an
 // empty one.
+//
+// ⛔ The read, the change, the rename and the marker are ONE step under an exclusive
+// lock in the common directory, which every worktree shares: two writers that
+// interleaved left the marker out of step with the ledger, and every push after that
+// was refused as altered, with no waiver. A lock not had within ledgerLockWait is an
+// error, never a write without it.
 func changeLedger(root string, change func(*ledger)) error {
 	common, err := commonDir(root)
 	if err != nil {
 		return err
 	}
+	release, err := lockLedger(common)
+	if err != nil {
+		return err
+	}
+	defer release()
 	dir, name, err := ledgerAt(common)
 	if err != nil {
 		return err
@@ -439,6 +464,39 @@ func changeLedger(root string, change func(*ledger)) error {
 		return err
 	}
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
+}
+
+// ledgerLockWait bounds the wait for the ledger lock, replaceable by a test.
+var ledgerLockWait = 30 * time.Second
+
+// ledgerLockPoll is the pause between two attempts at the lock.
+var ledgerLockPoll = 5 * time.Millisecond
+
+// lockLedger takes the exclusive lock of the ledger of the repository whose git
+// common directory is common, waiting at most ledgerLockWait. The returned func
+// releases it.
+func lockLedger(common string) (func(), error) {
+	p := filepath.Join(common, "mutsweep-ledger.lock")
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("branch ledger lock %s: %w", p, err)
+	}
+	deadline := time.Now().Add(ledgerLockWait)
+	for {
+		ok, err := tryLock(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("branch ledger lock %s: %w", p, err)
+		}
+		if ok {
+			return func() { unlock(f); _ = f.Close() }, nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("branch ledger lock %s: held by another writer for over %s", p, ledgerLockWait)
+		}
+		time.Sleep(ledgerLockPoll)
+	}
 }
 
 // maxSent bounds the commits one push files as sent: a clone with more commits on its

@@ -795,8 +795,9 @@ A refusal the branch itself wrote is in no base, so every sweep also files what 
 asked about in a ledger of the repository, and the push is judged against that
 too. There a refusal is identified **by its content in its function**: its
 normalised condition and the tokens of its body, in the file and the function
-that hold it. The line, the name of the branch and the commit the sweep ran at
-are no part of it.
+that hold it. The line is no part of it. The name of the branch and the commit the
+sweep ran at are part of the *verdict* the sweep filed for it (see the copy rule
+below), not of the entry itself.
 
 * An entry **counts** only while a tree the push held has, in one function, more
   copies of that content than the base has there. The trees are those of the
@@ -805,6 +806,35 @@ are no part of it.
   a commit is never asked: a backup branch, a tag or a stash hides nothing. A
   draft no commit held and a guard of another unmerged branch of the same clone
   remove nothing.
+  A copy that **only a dropped commit that was never pushed** held counts only
+  when the last deletion sweep of that guard, on **this branch** and at a commit on
+  a line with the dropped one, did not catch it (survived, hung, caught only by a
+  panic, unread). A draft that no sweep judged, or that a sweep caught, and that was
+  then amended away, was a draft that proved nothing and removes nothing. A guard
+  the merge base holds is judged by the base, never by that verdict, and a verdict
+  that is missing or unknown is not "caught". A sweep files "caught" only when it
+  judged **every** copy of that content in that function (a partial sweep of one
+  copy never lifts another's survivor), and only when the tree it ran on was clean:
+  a tracked file that differs from HEAD, or an untracked or ignored `.go` or
+  `testdata` file, makes the verdict *unread*. Limits: an untracked `go.work`, a
+  fixture outside `testdata`, an embedded file or another module's `go.mod` are not
+  seen; and a caught verdict at an ancestor of the dropped commit still lifts a later
+  draft that re-adds the same guard after the test that caught it was deleted in a
+  pushed commit.
+* **What was sent** is recorded by the gate itself (`Pushed` in the ledger): every
+  commit of `HEAD` and of every local branch that the remote's default branch does
+  not reach, filed when `gitpush` is judged, because a ref and its reflog are what
+  git deletes with the remote branch. A commit a remote-tracking ref reaches, or
+  that `Pushed` holds, was pushed and is judged as at main, never by the verdict
+  rule above. Because it takes every local branch, a draft on another branch counts
+  as sent once this one is pushed, and is then never lifted by the verdict rule
+  (the safe side). If the commits cannot be recorded, the ledger cannot be written,
+  or the clone has more than 20000 local commits that upstream lacks, the push is
+  **refused as unread, and the waiver does not lift it**: the record is read before
+  the push, so a failed one cannot be told from a clean one. The ledger and its
+  marker are changed under an exclusive lock in the git common directory (flock,
+  LockFileEx), so pushes and sweeps from several worktrees take turns; a lock not
+  had within 30 seconds is a refusal, not a write without it.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
