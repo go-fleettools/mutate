@@ -79,7 +79,7 @@ func TestALedgerLockNotHadInTimeRefusesTheWrite(t *testing.T) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				done <- fmt.Errorf("it panicked: %v", r)
+				done <- fmt.Errorf("the write crashed instead of returning an error: %v", r)
 			}
 		}()
 		done <- changeLedger(root, func(*ledger) { called = true })
@@ -94,7 +94,7 @@ func TestALedgerLockNotHadInTimeRefusesTheWrite(t *testing.T) {
 	if err == nil {
 		t.Fatal("a ledger change went through while another writer held the lock")
 	}
-	if strings.Contains(err.Error(), "panicked") {
+	if strings.Contains(err.Error(), "crashed") {
 		t.Fatal(err)
 	}
 	if called {
