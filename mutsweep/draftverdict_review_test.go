@@ -77,6 +77,10 @@ func TestThisFunctionsCaughtVerdictDecidesOverAnotherFilesSurvived(t *testing.T)
 	gitIn(t, work, "checkout", "-q", "-b", "other")
 	ciPut(t, work, "m.go", ciGuarded)
 	dvSweepAs(t, work, "m.go", ciGuarded, survived)
+	// m.go is untracked: left in the tree it would make the next verdict unread.
+	if err := os.Remove(filepath.Join(work, "m.go")); err != nil {
+		t.Fatal(err)
+	}
 	gitIn(t, work, "checkout", "-q", "-f", "feature")
 	ciPut(t, work, "n.go", ciGuarded)
 	dvSweepAs(t, work, "n.go", ciGuarded, caught)

@@ -516,18 +516,21 @@ func noteBranchAs(p string, src []byte, swept []result, deletion bool) error {
 	}
 	var add []ledgerEntry
 	found := map[string]string{}
+	copies, judged := map[string]int{}, map[string]int{} // guards of the file per key; those this sweep judged
 	// ⛔ A detached HEAD names no branch to speak for: its verdicts are filed nowhere.
 	branch := branchOf(root)
 	deletion = deletion && branch != ""
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
+			k := verdictKey(branch, file, key, r.cond, r.body)
+			copies[k]++
 			if v, ok := asked[r.line]; ok {
+				judged[k]++
 				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
 				// Two copies of one guard in a function are one key: a doubt about either stands.
 				if !deletion {
 					continue
 				}
-				k := verdictKey(branch, file, key, r.cond, r.body)
 				if was, seen := found[k]; !seen || heldBySweep(was) {
 					found[k] = string(v)
 				}
@@ -540,12 +543,25 @@ func noteBranchAs(p string, src []byte, swept []result, deletion bool) error {
 	// key); the tests are not, so a test file that differs from HEAD (changed, new,
 	// deleted or ignored) makes the verdict UNREAD, which lifts nothing. A fresh sweep
 	// after the tests are committed settles it. A status git cannot read is no better.
-	status, serr := gitOut(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", ":(glob)**/*_test.go", ":(glob)**/testdata/**")
-	uncommitted := serr != nil || len(status) > 0
+	// The same holds of production code, a test helper or go.mod: an uncommitted
+	// change to any tracked file, or an untracked or ignored .go file or testdata
+	// file, can turn a survivor into caught and be thrown away. Only the swept file
+	// itself is exempt (the draft under sweep is usually uncommitted; its guards are
+	// bound by their own content, the key).
+	skip := ":(exclude,literal)" + file
+	tracked, serr := gitOut(root, "status", "--porcelain", "-z", "--untracked-files=no", "--", ".", skip)
+	extra, xerr := gitOut(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", ":(glob)**/*.go", ":(glob)**/testdata/**", skip)
+	uncommitted := serr != nil || xerr != nil || len(tracked) > 0 || len(extra) > 0
+	// ⛔ A caught verdict of a key stands for ALL its copies: where this sweep judged
+	// only some of them (-only, -diff), a copy it caught says nothing of the others,
+	// so it replaces no earlier verdict. A doubt (not caught) is always filed.
 	filed := make(map[string]string, len(found))
 	for k, v := range found {
 		if uncommitted {
 			v = string(unread)
+		}
+		if heldBySweep(v) && judged[k] < copies[k] {
+			continue
 		}
 		filed[k] = verdictValue(v, commit)
 	}
