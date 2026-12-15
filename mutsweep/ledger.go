@@ -1175,10 +1175,25 @@ func (t *trees) at(rev string) (state, error) {
 // working tree). Any other failure is NOT an absence.
 func (t *trees) missingAt(ref, f string) bool {
 	if ref == "" {
-		_, err := os.Lstat(filepath.Join(t.root, filepath.FromSlash(f)))
-		return errors.Is(err, fs.ErrNotExist)
+		// Windows answers "does not exist" for a path under a regular file, where
+		// POSIX answers ENOTDIR: so the nearest ancestor that exists must be a
+		// directory, or the path cannot be read and is not an absence.
+		p := filepath.Join(t.root, filepath.FromSlash(f))
+		for {
+			info, err := os.Lstat(p)
+			if err == nil {
+				return p != filepath.Join(t.root, filepath.FromSlash(f)) && info.IsDir()
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			up := filepath.Dir(p)
+			if up == p {
+				return false
+			}
+			p = up
+		}
 	}
-	// Not counted again: callsOf counted this file's read.
 	list, err := gitOut(t.root, "ls-tree", "-z", "--name-only", ref, "--", literal(f))
 	return err == nil && len(list) == 0
 }
@@ -1262,16 +1277,20 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		if t.work++; t.work > maxWork {
 			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
 		}
-		// A key may name a file the head no longer has: follow rekeys the head under
-		// a function's first name, in the file the push deletes. It has no function to
-		// call anything; its guards are what the removal judgment answers for. Absence
-		// is told by what git lists, never by the text of its error.
-		// Whatever else went wrong is not an absence: the read below fails on it.
-		if t.missingAt(ref, f) {
-			continue
-		}
 		src, err := source{t.root, ref}.read(f)
 		if err != nil {
+			// A key may name a file the head no longer has: follow rekeys the head under
+			// a function's first name, in the file the push deletes. It has no function
+			// to call anything; its guards are what the removal judgment answers for.
+			// Absence is told by asking git (or the file system) once the read has
+			// failed, never by the text of the error; that question counts as a read.
+			// Anything else that went wrong is not an absence: it stays the error.
+			if t.work++; t.work > maxWork {
+				return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+			}
+			if t.missingAt(ref, f) {
+				continue
+			}
 			return nil, err
 		}
 		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
