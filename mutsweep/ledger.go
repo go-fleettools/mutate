@@ -472,6 +472,9 @@ var ledgerLockWait = 30 * time.Second
 // ledgerLockPoll is the pause between two attempts at the lock.
 var ledgerLockPoll = 5 * time.Millisecond
 
+// tryLockFn is tryLock, replaceable by a test.
+var tryLockFn = tryLock
+
 // lockLedger takes the exclusive lock of the ledger of the repository whose git
 // common directory is common, waiting at most ledgerLockWait. The returned func
 // releases it.
@@ -483,7 +486,7 @@ func lockLedger(common string) (func(), error) {
 	}
 	deadline := time.Now().Add(ledgerLockWait)
 	for {
-		ok, err := tryLock(f)
+		ok, err := tryLockFn(f)
 		if err != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("branch ledger lock %s: %w", p, err)

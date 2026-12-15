@@ -1,9 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,9 +75,27 @@ func TestALedgerLockNotHadInTimeRefusesTheWrite(t *testing.T) {
 	defer func() { ledgerLockWait = old }()
 	called := false
 	start := time.Now()
-	err = changeLedger(root, func(*ledger) { called = true })
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("it panicked: %v", r)
+			}
+		}()
+		done <- changeLedger(root, func(*ledger) { called = true })
+	}()
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		held() // lets the waiting writer end
+		<-done
+		t.Fatal("the wait for the lock was not bounded")
+	}
 	if err == nil {
 		t.Fatal("a ledger change went through while another writer held the lock")
+	}
+	if strings.Contains(err.Error(), "panicked") {
+		t.Fatal(err)
 	}
 	if called {
 		t.Error("the change ran without the lock")
@@ -95,7 +117,35 @@ func TestALedgerLockThatCannotBeOpenedRefusesTheWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lockLedger(filepath.Join(common, "no-such-dir")); err == nil {
+	_, err = lockLedger(filepath.Join(common, "no-such-dir"))
+	if err == nil {
 		t.Fatal("a lock was had in a directory that does not exist")
+	}
+	// ⛔ The open's own error, not a later one: without the check the nil file fails
+	// in the lock call with another error.
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("not the error of the open: %v", err)
+	}
+}
+
+// A lock that fails for a reason other than "held" ends the wait at once with that
+// error, and does not go on to the deadline.
+func TestALedgerLockThatFailsEndsTheWaitWithItsError(t *testing.T) {
+	work := ciRepo(t)
+	common, err := commonDir(rootOf(t, work))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("boom")
+	old, oldWait := tryLockFn, ledgerLockWait
+	tryLockFn = func(*os.File) (bool, error) { return false, boom }
+	ledgerLockWait = 5 * time.Second
+	defer func() { tryLockFn, ledgerLockWait = old, oldWait }()
+	start := time.Now()
+	if _, err := lockLedger(common); !errors.Is(err, boom) {
+		t.Fatalf("not the error of the lock: %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("it waited for the deadline after a failure: %s", time.Since(start))
 	}
 }
