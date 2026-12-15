@@ -862,6 +862,18 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if _, isReturn := cc.Body[len(cc.Body)-1].(*ast.ReturnStmt); !isReturn {
 			continue
 		}
+		// A clause with control flow of its own is a branch, not a refusal: its
+		// nested `if` is the guard, and the clause only carries it to a return.
+		branching := false
+		for _, st := range cc.Body[:len(cc.Body)-1] {
+			switch st.(type) {
+			case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.BlockStmt, *ast.LabeledStmt:
+				branching = true
+			}
+		}
+		if branching {
+			continue
+		}
 		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
