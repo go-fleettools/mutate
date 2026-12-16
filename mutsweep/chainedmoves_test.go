@@ -187,12 +187,20 @@ func TestAFunctionMovedIntactToAnotherPackageIsNotWhereItsCallersReachIt(t *test
 // package calls (Version): accepted, as on main. The old file is gone, so it holds
 // no heir to take for where the guards went.
 func TestARenameMovedWithItsFileBesideAnAPIFunctionIsAccepted(t *testing.T) {
-	got := pushHead(t, rngInline, map[string]string{
-		"rng.go":  "",
-		"rng3.go": strings.ReplaceAll(rngInline, "rndrWord", "RndrWord") + "\nfunc Version() string { return \"1\" }\n",
-	})
-	if len(got) != 0 {
-		t.Errorf("a renamed function moved with its file beside Version was refused: %q", got)
+	renamed := strings.ReplaceAll(rngInline, "rndrWord", "RndrWord")
+	for name, text := range map[string]string{
+		"identical": renamed,
+		"edited":    strings.Replace(renamed, "RNDR failure", "RNDR failed, halting", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := pushHead(t, rngInline, map[string]string{
+				"rng.go":  "",
+				"rng3.go": text + "\nfunc Version() string { return \"1\" }\n",
+			})
+			if len(got) != 0 {
+				t.Errorf("a renamed function moved with its file beside Version was refused: %q", got)
+			}
+		})
 	}
 }
 
@@ -223,12 +231,12 @@ func TestSuspectTieNeedsAnUncalledFunctionTheHeadHolds(t *testing.T) {
 		edges: map[string][]string{"b.go\x00Caller": {"b.go\x00Held"}},
 	}
 	old := "a.go\x00Old"
-	for _, sameText := range []bool{true, false} {
-		if g.suspectTie("b.go\x00Missing", old, sameText) {
-			t.Errorf("sameText=%v: a function the head lacks was suspected", sameText)
+	for _, sameSig := range []bool{true, false} {
+		if g.suspectTie("b.go\x00Missing", old, sameSig) {
+			t.Errorf("sameSig=%v: a function the head lacks was suspected", sameSig)
 		}
-		if g.suspectTie("b.go\x00Held", old, sameText) {
-			t.Errorf("sameText=%v: a function a caller reaches was suspected", sameText)
+		if g.suspectTie("b.go\x00Held", old, sameSig) {
+			t.Errorf("sameSig=%v: a function a caller reaches was suspected", sameSig)
 		}
 	}
 	// Uncalled, with an heir in the old file: suspected.

@@ -422,6 +422,7 @@ type place struct {
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
 	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
+	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -568,7 +569,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, fns[fn].shape})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, fns[fn].shape, fns[fn].sig})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1357,16 +1358,16 @@ func (g *callGraph) calledSet() map[string]bool {
 // place old went. The guards are then left to the answer loop, which asks whether
 // the function that lost them calls the one that holds them.
 //
-// sameText says name is old with another name or place and nothing else (see
-// follow): a function renamed and moved with its file is then judged by the file
-// it left alone, as on main, so an API function of its new file (Version) is no
-// heir. A name that holds the guards in another text is a helper that took them:
+// sameSig says name has the parameters and results old had (see follow): a function
+// renamed and moved with its file, even edited, is judged by the file it left alone,
+// as on main, so an API function of its new file (Version, mutate#97) is no heir. A
+// name that holds the guards under another signature is a helper that took them:
 // the heirs of the file they are in now count too (heirsOf).
-func (g *callGraph) suspectTie(name, old string, sameText bool) bool {
+func (g *callGraph) suspectTie(name, old string, sameSig bool) bool {
 	if g.fns[name] == nil || g.calledSet()[name] {
 		return false
 	}
-	if sameText {
+	if sameSig {
 		return len(g.heirs(fileOf(old))) > 0
 	}
 	return len(g.heirsOf(old, name)) > 0
@@ -1375,9 +1376,9 @@ func (g *callGraph) suspectTie(name, old string, sameText bool) bool {
 // heirsOf are the heirs of the file old was in, for a function the head no longer has
 // that follow could not tie. A file the push deleted holds none, and the function
 // may have moved several times: the heirs are then those of the file where the
-// guards are now. Only the call check asks for it: follow's own tie (suspectTie)
-// reads the old file alone, so a function renamed and moved with its file is tied
-// beside any API function of its new file, as on main (mutate#97).
+// guards are now. The call check asks for it, and follow's tie (suspectTie) for a
+// function whose signature changed; one that kept its signature reads the old file
+// alone, as on main (mutate#97).
 func (g *callGraph) heirsOf(old, now string) []string {
 	if h := g.heirs(fileOf(old)); len(h) > 0 || g.on[fileOf(old)] != nil {
 		return h
@@ -1454,7 +1455,11 @@ func builds(fn map[string][]place) (on []bool) {
 // text. Callers still reach it, so it is where its guards went, whatever its
 // neighbours. A rename is never intact: a renamed function beside a
 // new uncalled one cannot be told from a guard left in a dead copy.
-func follow(chrono []state, suspect func(name, old string, sameText, intact bool) bool) (moves [][2]string) {
+//
+// suspect is also told whether the parameters and results are the same (sameSig),
+// the body apart: a function renamed and edited is that function, not a helper that
+// took its guards.
+func follow(chrono []state, suspect func(name, old string, sameSig, intact bool) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -1472,8 +1477,9 @@ func follow(chrono []state, suspect func(name, old string, sameText, intact bool
 					}
 					if suspect != nil {
 						sameText := shapeOf(next[name]) != "" && shapeOf(next[name]) == shapeOf(was[old])
+						sameSig := sigOf(next[name]) != "" && sigOf(next[name]) == sigOf(was[old])
 						intact := sameText && nameOf(name) == nameOf(old) && path.Dir(fileOf(name)) == path.Dir(fileOf(old))
-						if suspect(name, old, sameText, intact) {
+						if suspect(name, old, sameSig, intact) {
 							continue
 						}
 					}
@@ -1498,6 +1504,15 @@ func follow(chrono []state, suspect func(name, old string, sameText, intact bool
 func shapeOf(fn map[string][]place) string {
 	for _, at := range fn {
 		return at[0].shape
+	}
+	return ""
+}
+
+// sigOf is the parameters and results of the function that holds the places ("" when
+// it is not known).
+func sigOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].sig
 	}
 	return ""
 }
@@ -1728,14 +1743,14 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// held it is renamed and edited, is no rename of that function.
 	var tieGraph *callGraph
 	var tieErr error
-	moves := follow(chrono, func(name, old string, sameText, intact bool) bool {
+	moves := follow(chrono, func(name, old string, sameSig, intact bool) bool {
 		if intact {
 			return false // only its file changed: callers still reach it, no heir is likelier
 		}
 		if tieErr == nil && tieGraph == nil {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}
-		return tieErr == nil && tieGraph.suspectTie(name, old, sameText)
+		return tieErr == nil && tieGraph.suspectTie(name, old, sameSig)
 	})
 	if tieErr != nil {
 		return unread(tieErr)
