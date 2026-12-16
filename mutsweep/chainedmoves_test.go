@@ -211,6 +211,34 @@ func TestAnUnknownShapeIsNeverIntact(t *testing.T) {
 	}
 }
 
+// suspectTie only suspects a function the head holds that nothing calls, whatever the
+// heirs of the old file: a name the head lacks, or one a caller reaches, is tied.
+func TestSuspectTieNeedsAnUncalledFunctionTheHeadHolds(t *testing.T) {
+	g := &callGraph{
+		fns: map[string]*fnRefusals{
+			"a.go\x00Heir":   {bare: "Heir"},
+			"b.go\x00Held":   {bare: "Held"},
+			"b.go\x00Caller": {bare: "Caller", refs: []ref{{}}},
+		},
+		edges: map[string][]string{"b.go\x00Caller": {"b.go\x00Held"}},
+	}
+	old := "a.go\x00Old"
+	for _, sameText := range []bool{true, false} {
+		if g.suspectTie("b.go\x00Missing", old, sameText) {
+			t.Errorf("sameText=%v: a function the head lacks was suspected", sameText)
+		}
+		if g.suspectTie("b.go\x00Held", old, sameText) {
+			t.Errorf("sameText=%v: a function a caller reaches was suspected", sameText)
+		}
+	}
+	// Uncalled, with an heir in the old file: suspected.
+	g.edges = nil
+	g.fns["a.go\x00Heir"] = &fnRefusals{bare: "Heir"}
+	if !g.suspectTie("b.go\x00Held", old, true) || !g.suspectTie("b.go\x00Held", old, false) {
+		t.Errorf("an uncalled function beside an heir was not suspected")
+	}
+}
+
 func TestShapeOfAFunctionWithNoPlaceIsEmpty(t *testing.T) {
 	if got := shapeOf(nil); got != "" {
 		t.Errorf("shapeOf(nil) = %q", got)
