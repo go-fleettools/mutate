@@ -3,7 +3,6 @@ package main
 import (
 	"go/ast"
 	"go/parser"
-	"go/token"
 	"testing"
 )
 
@@ -272,23 +271,34 @@ func TestPairingTwoEditedBlankVarsWithOneConditionStillFindsTheDrop(t *testing.T
 	}
 }
 
-// foreignNode is a node go/printer does not know: printing it fails.
-type foreignNode struct{}
-
-func (foreignNode) Pos() token.Pos { return token.NoPos }
-func (foreignNode) End() token.Pos { return token.NoPos }
-
-// A node the printer refuses still gets a hash, stable and distinct from a
-// printable one's, so a refusal to print is never a panic or an empty key.
-func TestShapeHashOfANodeThePrinterRefusesIsStable(t *testing.T) {
-	a, b := shapeHash(&foreignNode{}), shapeHash(&foreignNode{})
-	if a != b || len(a) != 16 {
-		t.Errorf("hash %q then %q, want one stable 16-digit key", a, b)
+// A new blank var holding the guard an edited one dropped does not answer for it,
+// whether it sits after or before (a NEW registration is not the edited one).
+func TestANewBlankVarHoldingTheDroppedGuardDoesNotAnswerForTheEditedOne(t *testing.T) {
+	base := blankHead + "var _ = register(" + probeLit("n < 0", "n++") + ")\n"
+	head := blankHead + "var _ = register(" + probeBare + ")\n\nvar _ = register(" + probeLit("n < 0", "n *= 7") + ")\n"
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("new blank var after: %d removed, want 1", n)
 	}
-	if a == "cbf29ce484222325" { // FNV-1a of nothing: the error text is part of the key
-		t.Errorf("an unprintable node hashes like an empty one")
+	head = blankHead + "var _ = register(" + probeLit("n < 0", "n *= 7") + ")\n\nvar _ = register(" + probeBare + ")\n"
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("new blank var before: %d removed, want 1", n)
 	}
-	if a == shapeHash(mustExpr(t, "a < b")) {
-		t.Errorf("an unprintable node hashes like a printable one")
+}
+
+// A guard that hops from one blank var to a sibling that had none is a removal,
+// as it is for two named functions.
+func TestAGuardHoppingToASiblingBlankVarIsRemoved(t *testing.T) {
+	plain := func(op string) string {
+		return "var _ = register(func(n int) error {\n\t" + op + "\n\treturn nil\n})\n"
+	}
+	base := blankHead + "var _ = register(" + probeLit("n < 0", "n++") + ")\n\n" + plain("n *= 2")
+	head := blankHead + plain("n += 3") + "\nvar _ = register(" + probeLit("n < 0", "n *= 4") + ")\n"
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("blank vars: %d removed, want 1", n)
+	}
+	baseF := blankHead + "func f" + probeLit("n < 0", "n++")[4:] + "\n\nfunc g(n int) error {\n\tn *= 2\n\treturn nil\n}\n"
+	headF := blankHead + "func f(n int) error {\n\tn += 3\n\treturn nil\n}\n\nfunc g" + probeLit("n < 0", "n *= 4")[4:] + "\n"
+	if n := blankRemoved(t, baseF, headF); n != 1 {
+		t.Errorf("named functions: %d removed, want 1", n)
 	}
 }

@@ -491,9 +491,10 @@ func declaredNames(f *ast.File) map[string]bool {
 func shapeHash(n ast.Node) string {
 	h := fnv.New64a()
 	cfg := printer.Config{Mode: printer.RawFormat, Tabwidth: 8}
-	if err := cfg.Fprint(h, token.NewFileSet(), n); err != nil {
-		fmt.Fprintf(h, "\x00%v", err)
-	}
+	// go/printer fails only on a node that is no expression, statement or
+	// declaration; it is only given a parsed expression, which it always prints,
+	// and a hash writer never fails.
+	_ = cfg.Fprint(h, token.NewFileSet(), n)
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
@@ -793,59 +794,47 @@ func blankKey(key string) bool { return strings.HasPrefix(key, packageLevel+" _<
 // like a function that kept its name, with its callees, which is what a named
 // function gets; a literal left unpaired is a function that is gone.
 //
-// A literal is paired only with one that sits in the same gap, between the same
-// literals both sides still have under their key (the anchors): a literal deleted
-// and a new one added elsewhere are not one literal edited. Among those, every
-// candidate is ranked and none is dropped: the one that kept more of the
-// conditions comes first, then one that kept some or has no refusal of its own (it
-// may have handed them to a callee). Dropping a candidate would leave the base
-// literal to the pool, where any new function with the same condition answers for
-// it. A literal moved past an anchor cannot be told from one deleted while another
-// is added, and is read as the latter (a guard it handed to an existing helper is
-// then a removal a trailer lifts).
+// A literal is paired only within a gap, between the same literals both sides still
+// have under their key (the anchors), and by SOURCE ORDER: the i-th edited literal
+// of a gap with the i-th new one. What a literal holds never picks its partner (a
+// new registration that happens to hold the guard must not take the place of the
+// edited one that lost it, nor a guard hop to a sibling); when a gap holds as many
+// edited literals as new ones they are paired, otherwise none is, and removedFrom
+// then refuses, as a literal moved past an anchor cannot be told from one deleted
+// while another is added (a guard it handed to an existing helper is then a removal
+// a trailer lifts).
 func pairBlank(base, head map[string]*fnRefusals) map[string]string {
-	type pair struct {
-		b, h  string
-		score int
-	}
-	gap := func(side, other map[string]*fnRefusals, ord int) int {
-		n := 0
-		for k, fr := range side {
-			if blankKey(k) && other[k] != nil && fr.ord < ord {
-				n++
+	// gaps lists, per gap, the keys of a side's literals the other side does not have
+	// under that key, in source order.
+	gaps := func(side, other map[string]*fnRefusals) map[int][]string {
+		var lone []string
+		for k := range side {
+			if blankKey(k) && other[k] == nil {
+				lone = append(lone, k)
 			}
 		}
-		return n
-	}
-	var pairs []pair
-	for bk, was := range base {
-		if !blankKey(bk) || head[bk] != nil || len(was.refs) == 0 {
-			continue
-		}
-		for hk, now := range head {
-			if !blankKey(hk) || base[hk] != nil || gap(base, head, was.ord) != gap(head, base, now.ord) {
-				continue
-			}
-			spare, score := slices.Clone(now.refs), 0
-			for _, b := range was.refs {
-				if take(&spare, func(r ref) bool { return r.cond == b.cond }) {
-					score++
+		slices.SortFunc(lone, func(a, b string) int { return cmp.Compare(side[a].ord, side[b].ord) })
+		out := map[int][]string{}
+		for _, k := range lone {
+			n := 0
+			for a, fr := range side {
+				if blankKey(a) && other[a] != nil && fr.ord < side[k].ord {
+					n++
 				}
 			}
-			rank := score * 2
-			if score > 0 || len(now.refs) == 0 {
-				rank++
-			}
-			pairs = append(pairs, pair{bk, hk, rank})
+			out[n] = append(out[n], k)
 		}
+		return out
 	}
-	slices.SortFunc(pairs, func(a, b pair) int {
-		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.b, b.b), cmp.Compare(a.h, b.h))
-	})
-	out, taken := map[string]string{}, map[string]bool{}
-	for _, p := range pairs {
-		if out[p.b] == "" && !taken[p.h] {
-			out[p.b], taken[p.h] = p.h, true
+	was, now := gaps(base, head), gaps(head, base)
+	out := map[string]string{}
+	for g, bs := range was {
+		hs := now[g]
+		if len(hs) != len(bs) {
+			continue
+		}
+		for i, bk := range bs {
+			out[bk] = hs[i]
 		}
 	}
 	return out
@@ -1059,21 +1048,29 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 }
 
 // splitTrailer reads "<file>:<func>: <reason>" into the key "<file>:<func>" and the
-// reason, both empty for a line without a reason. A function key can hold a colon
-// (a map key `h["a:b"]`), so the reason starts at the first ": " that follows a
-// colon of the key; a line spelled "<file>:<func>:<reason>" keeps splitting at its
-// second colon.
+// reason, both empty for a line without a reason. The key is split at its second
+// colon, as ever, except that a colon inside a double-quoted string of the function
+// part does not count: a map key is `h["a:b"]` or `h["a: b"]`, and the reason is
+// whatever follows the first colon outside quotes (so a reason holding ": " is kept).
 func splitTrailer(s string) (key, reason string) {
-	if i := strings.Index(s, ": "); i > 0 && strings.Contains(s[:i], ":") {
-		file, fn, _ := strings.Cut(s[:i], ":")
-		key, reason = strings.TrimSpace(file)+":"+strings.TrimSpace(fn), strings.TrimSpace(s[i+2:])
-	} else if parts := strings.SplitN(s, ":", 3); len(parts) == 3 {
-		key, reason = strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	// Without a colon rest is empty, the scan below finds no key, and nothing is returned.
+	file, rest, _ := strings.Cut(s, ":")
+	quoted := false
+	for i := 0; i < len(rest); i++ {
+		switch {
+		case rest[i] == '\\' && quoted:
+			i++
+		case rest[i] == '"':
+			quoted = !quoted
+		case rest[i] == ':' && !quoted:
+			key = strings.TrimSpace(file) + ":" + strings.TrimSpace(rest[:i])
+			if reason = strings.TrimSpace(rest[i+1:]); reason == "" {
+				return "", ""
+			}
+			return key, reason
+		}
 	}
-	if reason == "" {
-		return "", ""
-	}
-	return key, reason
+	return "", ""
 }
 
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:

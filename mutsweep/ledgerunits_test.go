@@ -380,6 +380,10 @@ func TestTrailerLineSplit(t *testing.T) {
 		{"g.go:Total", "", ""},
 		{"g.go : Total : spaced", "g.go:Total", "spaced"},
 		{"g.go:h[\"a:b\"]: r: s", "g.go:h[\"a:b\"]", "r: s"},
+		{"g.go:Total:short reason: detail", "g.go:Total", "short reason: detail"},
+		{"g.go:(package level) h[\"a: b\"]: why", "g.go:(package level) h[\"a: b\"]", "why"},
+		{"g.go:h[\"a\\\":b\"]: why", "g.go:h[\"a\\\":b\"]", "why"},
+		{"g.go:h[\"a:b: why", "", ""},
 	} {
 		if k, r := splitTrailer(c.in); k != c.key || r != c.reason {
 			t.Errorf("%q: key %q reason %q, want %q %q", c.in, k, r, c.key, c.reason)
