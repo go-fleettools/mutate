@@ -734,3 +734,6 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 
 // fileOf is the file of a function key (file NUL function).
 func fileOf(fn string) string { f, _, _ := strings.Cut(fn, "\x00"); return f }
+
+// nameOf is the function of a function key, its file apart.
+func nameOf(fn string) string { _, n, _ := strings.Cut(fn, "\x00"); return n }

@@ -64,13 +64,14 @@ func TestAFunctionMovedTwiceAcrossDeletedFilesStillNeedsToCallTheHelper(t *testi
 // renamed or not) was refused: the heir of the destination was taken for where the
 // function went. main accepts it. The guards sit in the function that moved.
 func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.T) {
-	for name, fn := range map[string]string{"same name": "rndrWord", "renamed": "RndrWordY"} {
+	// Any neighbour nothing calls, of the signature of the moved function or not.
+	for name, nb := range map[string]string{"getter": "func Getter() int { return 1 }", "same signature": "func Other() uint64 { return 1 }"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(recordsEnv, t.TempDir())
 			work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
 			ciSweep(t, work, "rng.go", rngInline)
 			ciClean(t, "rng.go", rngInline)
-			moved := strings.ReplaceAll(rngInline, "rndrWord", fn) + "\nfunc Getter() int { return 1 }\n"
+			moved := rngInline + "\n" + nb + "\n"
 			chainMove(t, work, "rng.go", "rng3.go", moved)
 			ciClean(t, "rng3.go", moved)
 			if got := removedOf(judged(t, work)); len(got) != 0 {
@@ -78,33 +79,41 @@ func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.
 			}
 		})
 	}
+	// Renamed too, it is main's rule: an heir in the file, refused unless it calls it.
+	t.Run("renamed is not intact", func(t *testing.T) {
+		t.Setenv(recordsEnv, t.TempDir())
+		work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+		ciSweep(t, work, "rng.go", rngInline)
+		ciClean(t, "rng.go", rngInline)
+		moved := strings.ReplaceAll(rngInline, "rndrWord", "RndrWordY") + "\nfunc Getter() int { return 1 }\n"
+		chainMove(t, work, "rng.go", "rng3.go", moved)
+		ciClean(t, "rng3.go", moved)
+		if got := removedOf(judged(t, work)); len(got) == 0 {
+			t.Errorf("a renamed function beside an uncalled one was accepted")
+		}
+	})
 }
 
-// Review of #95 at 7e47d74: the guarded function is renamed as it was and left dead,
-// while a new function of the same signature, with no guard, takes its place. The
-// guard is held by a function nothing calls: refused, as main does. Moved with its
-// file (rng.go deleted) too; a replacement that calls the old one is no hole.
-func TestAnIntactRenameBesideAnUnguardedReplacementOfItsSignatureIsRefused(t *testing.T) {
+// Review of #95 at 7e47d74 and b7e94f4: the guarded function is renamed as it was
+// and left dead, while a new function with no guard takes its place, of whatever
+// signature. The guard is held by a function nothing calls: refused, as main does.
+// Moved with its file (rng.go deleted) too; a replacement that calls the old one is
+// no hole.
+func TestAnIntactRenameBesideAnUnguardedReplacementIsRefused(t *testing.T) {
 	old := strings.ReplaceAll(rngInline, "rndrWord", "rndrWordOld")
-	repl := "\nfunc RndrWord() uint64 {\n\tv, _ := read_rndr()\n\treturn v\n}\n"
-	for name, move := range map[string]bool{"same file": false, "file moved": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(recordsEnv, t.TempDir())
-			work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
-			ciSweep(t, work, "rng.go", rngInline)
-			ciClean(t, "rng.go", rngInline)
-			file := "rng.go"
-			if move {
-				file = "rng3.go"
-				chainMove(t, work, "rng.go", file, old+repl)
-			} else {
-				ciCommit(t, work, file, old+repl)
-			}
-			ciClean(t, file, old+repl)
-			if got := removedOf(judged(t, work)); len(got) == 0 {
-				t.Errorf("a guard left in a dead copy was accepted")
-			}
-		})
+	// The replacement's signature does not matter: one token off the old one (a named
+	// result, a variadic parameter, an alias) is still a function nothing calls.
+	replacements := map[string]string{}
+	for _, sig := range []string{"() uint64", "() (v uint64)", "() (uint64)", "(_ int) uint64", "(_ ...int) uint64", "( /* x */ ) uint64"} {
+		replacements["signature "+sig] = "\nfunc RndrWord" + sig + " {\n\tw, _ := read_rndr()\n\treturn uint64(w)\n}\n"
+	}
+	replacements["alias result"] = "\ntype word = uint64\n\nfunc RndrWord() word {\n\tw, _ := read_rndr()\n\treturn word(w)\n}\n"
+	// Called only by a function nothing calls: still no caller reaches the old one.
+	replacements["called only by an uncalled Use"] = "\nfunc RndrWord() uint64 {\n\tw, _ := read_rndr()\n\treturn uint64(w)\n}\n\nfunc Use() uint64 { return RndrWord() }\n"
+	for rname, repl := range replacements {
+		for name, move := range map[string]bool{"same file": false, "file moved": true} {
+			t.Run(name+" "+rname, func(t *testing.T) { intactDeadCopy(t, old, repl, move) })
+		}
 	}
 	t.Run("the replacement calls the old one", func(t *testing.T) {
 		t.Setenv(recordsEnv, t.TempDir())
@@ -118,6 +127,24 @@ func TestAnIntactRenameBesideAnUnguardedReplacementOfItsSignatureIsRefused(t *te
 			t.Errorf("refused though the replacement calls the old function: %q", got)
 		}
 	})
+}
+
+func intactDeadCopy(t *testing.T, old, repl string, move bool) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+	ciSweep(t, work, "rng.go", rngInline)
+	ciClean(t, "rng.go", rngInline)
+	file := "rng.go"
+	if move {
+		file = "rng3.go"
+		chainMove(t, work, "rng.go", file, old+repl)
+	} else {
+		ciCommit(t, work, file, old+repl)
+	}
+	ciClean(t, file, old+repl)
+	if got := removedOf(judged(t, work)); len(got) == 0 {
+		t.Errorf("a guard left in a dead copy was accepted")
+	}
 }
 
 // A function whose shape is unknown (a package-level entry has none) is never moved
