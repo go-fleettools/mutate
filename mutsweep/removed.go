@@ -76,6 +76,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -162,6 +163,9 @@ type fnRefusals struct {
 	// method is a function with a receiver: the only kind a selector call (".m")
 	// can name on the package's own types.
 	method bool
+	// ord is the rank, among the func literals of the blank vars of the file taken in
+	// source order, of a blank var's literal (pairBlank); 0 for anything else.
+	ord int
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -480,25 +484,16 @@ func declaredNames(f *ast.File) map[string]bool {
 	return out
 }
 
-// shapeHash is a hash of what an expression says -- node kinds, names and literal
-// values -- and nothing of where it sits: moving it, or inserting a line before it,
-// leaves it unchanged.
+// shapeHash is a hash of what an expression says -- every token it prints,
+// operators, slice bounds and statement keywords included -- and nothing of where
+// it sits: it is the go/printer text of the node under a file set that knows no
+// position, so moving the node, or inserting a line before it, leaves it unchanged.
 func shapeHash(n ast.Node) string {
 	h := fnv.New64a()
-	ast.Inspect(n, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case nil:
-			h.Write([]byte(")"))
-			return true
-		case *ast.Ident:
-			fmt.Fprintf(h, "I%s;", n.Name)
-		case *ast.BasicLit:
-			fmt.Fprintf(h, "L%d%s;", n.Kind, n.Value)
-		default:
-			fmt.Fprintf(h, "(%T;", n)
-		}
-		return true
-	})
+	cfg := printer.Config{Mode: printer.RawFormat, Tabwidth: 8}
+	if err := cfg.Fprint(h, token.NewFileSet(), n); err != nil {
+		fmt.Fprintf(h, "\x00%v", err)
+	}
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
@@ -508,7 +503,10 @@ func shapeHash(n ast.Node) string {
 // (or struct field `h.Name`, or a constant's name), `h(0)` for the first argument of
 // a call, and a position (`h[1]`) only where nothing names the element (a slice).
 // A blank var (`var _ = register(func...)`) has no name: it is `_<hash>` of its
-// initialiser's shape (shapeHash), and a `#N` tells apart only identical ones.
+// initialiser's shape (shapeHash, every printed token), and a `#N` tells apart
+// identical ones. Editing one changes its hash, so removedFrom re-pairs it (pairBlank);
+// the price is that an honest edit of such a guard's condition (n < 0 to n <= 0)
+// reads as a removal, which a Refusal-Removed trailer lifts.
 // What a literal calls then answers for the guards of that literal only, and a
 // sibling that moves does not change which guard is whose. funcsOf and callEdges
 // both key on it.
@@ -606,6 +604,7 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 		key string
 	}
 	var lits []litSpan
+	blanks := 0
 	pkgs := map[string]bool{}
 	maps.Copy(pkgs, siblings)
 	maps.Copy(pkgs, declaredNames(f))
@@ -632,6 +631,10 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 			keys := litKeys(gd)
 			addLit := func(lit *ast.FuncLit) {
 				fr := get(keys[lit], packageLevel)
+				if blankKey(keys[lit]) && fr.ord == 0 {
+					blanks++
+					fr.ord = blanks
+				}
 				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases)...)
 				lits = append(lits, litSpan{lit, keys[lit]})
 			}
@@ -779,14 +782,81 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	return gone
 }
 
+// blankKey says whether a function key is that of a literal of a blank var
+// (`var _ = register(func...)`), named by what it says (litKeys), so an edit of it
+// renames it.
+func blankKey(key string) bool { return strings.HasPrefix(key, packageLevel+" _<") }
+
+// pairBlank pairs the blank-var literals of a file's base that the head no longer
+// has under their key (they were edited, so they were renamed) with the head's new
+// ones, the likeliest first: what shares most refusal conditions. A pair is judged
+// like a function that kept its name, with its callees, which is what a named
+// function gets; a literal left unpaired is a function that is gone.
+//
+// A literal is paired only with one that sits in the same gap, between the same
+// literals both sides still have under their key (the anchors): a literal deleted
+// and a new one added elsewhere are not one literal edited. And only with one that
+// kept some condition of it, or that has no refusal of its own (it may have handed
+// them to a callee): a literal with other refusals is another function.
+func pairBlank(base, head map[string]*fnRefusals) map[string]string {
+	type pair struct {
+		b, h  string
+		score int
+	}
+	gap := func(side, other map[string]*fnRefusals, ord int) int {
+		n := 0
+		for k, fr := range side {
+			if blankKey(k) && other[k] != nil && fr.ord < ord {
+				n++
+			}
+		}
+		return n
+	}
+	var pairs []pair
+	for bk, was := range base {
+		if !blankKey(bk) || head[bk] != nil || len(was.refs) == 0 {
+			continue
+		}
+		for hk, now := range head {
+			if !blankKey(hk) || base[hk] != nil || gap(base, head, was.ord) != gap(head, base, now.ord) {
+				continue
+			}
+			spare, score := slices.Clone(now.refs), 0
+			for _, b := range was.refs {
+				if take(&spare, func(r ref) bool { return r.cond == b.cond }) {
+					score++
+				}
+			}
+			if score > 0 || len(now.refs) == 0 {
+				pairs = append(pairs, pair{bk, hk, score})
+			}
+		}
+	}
+	slices.SortFunc(pairs, func(a, b pair) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.b, b.b), cmp.Compare(a.h, b.h))
+	})
+	out, taken := map[string]string{}, map[string]bool{}
+	for _, p := range pairs {
+		if out[p.b] == "" && !taken[p.h] {
+			out[p.b], taken[p.h] = p.h, true
+		}
+	}
+	return out
+}
+
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
 	byName := map[string][]*fnRefusals{}
+	paired := pairBlank(base[file], head[file])
+	claimed := map[string]bool{}
+	for _, hk := range paired {
+		claimed[hk] = true
+	}
 	var pool []ref // the refusals of functions the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
 			byName[fn.bare] = append(byName[fn.bare], fn)
-			if base[f][key] == nil {
+			if base[f][key] == nil && !(f == file && claimed[key]) {
 				pool = append(pool, fn.refs...)
 			}
 		}
@@ -795,6 +865,9 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 	for _, key := range slices.Sorted(maps.Keys(base[file])) {
 		was := base[file][key]
 		now := head[file][key]
+		if now == nil && paired[key] != "" {
+			now = head[file][paired[key]]
+		}
 		if now == nil {
 			// The function is gone, renamed, or moved to another file: its
 			// refusals are answered only by the same refusal in a NEW function,
