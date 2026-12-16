@@ -876,18 +876,9 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if _, isReturn := cc.Body[len(cc.Body)-1].(*ast.ReturnStmt); !isReturn {
 			continue
 		}
-		// A clause with control flow of its own is a branch, not a refusal: its
-		// nested `if` is the guard, and the clause only carries it to a return.
-		branching := false
-		for _, st := range cc.Body[:len(cc.Body)-1] {
-			switch st.(type) {
-			case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.BlockStmt, *ast.LabeledStmt:
-				branching = true
-			}
-		}
-		if branching {
-			continue
-		}
+		// No rule about control flow in the body: guardsOfIf has none either, so
+		// `L: switch { case a: if b { break L }; return errBad }` is a guard as the
+		// same code written as an `if` is, and its nested `if` is a guard of its own.
 		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
@@ -956,6 +947,56 @@ func (cg caseGuard) block(fset *token.FileSet, src []byte) (*ast.BlockStmt, []by
 	return &ast.BlockStmt{Lbrace: cg.clause.Colon, List: cg.clause.Body, Rbrace: last.End() + 1}, text
 }
 
+// basicTypes are the predeclared types whose zero value a literal `0`, `""` or
+// `false` is.
+var basicTypes = map[string]bool{
+	"bool": true, "string": true, "int": true, "int8": true, "int16": true, "int32": true, "int64": true,
+	"uint": true, "uint8": true, "uint16": true, "uint32": true, "uint64": true, "uintptr": true,
+	"byte": true, "rune": true, "float32": true, "float64": true,
+}
+
+// zeroReturn says whether the clause is nothing but a return of the zero value of
+// every result of its function (res): `return nil`, `return false, nil`, `return`
+// where nothing is named. Disabling such a clause changes nothing it does.
+func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
+	if len(cc.Body) != 1 {
+		return false
+	}
+	ret, ok := cc.Body[0].(*ast.ReturnStmt)
+	if !ok {
+		return false
+	}
+	var types []ast.Expr
+	named := false
+	if res != nil {
+		for _, fld := range res.List {
+			named = named || len(fld.Names) > 0
+			for range max(1, len(fld.Names)) {
+				types = append(types, fld.Type)
+			}
+		}
+	}
+	if len(ret.Results) == 0 {
+		return !named
+	}
+	if len(ret.Results) != len(types) {
+		return false
+	}
+	for i, e := range ret.Results {
+		if !zeroResult(e) {
+			return false
+		}
+		if id, isNil := e.(*ast.Ident); isNil && id.Name == "nil" {
+			continue
+		}
+		// A literal is the zero value of a basic type only, not of an interface.
+		if id, isIdent := types[i].(*ast.Ident); !isIdent || !basicTypes[id.Name] {
+			return false
+		}
+	}
+	return true
+}
+
 // guardsOfCase is the mutations of one refusing clause: the clause dropped, or, when
 // that does not compile, the clause disabled: the values of a tagless one become
 // `false && (C)`, the body of a tagged one or a default is made unreachable and
@@ -998,10 +1039,17 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		// gone, every use the body makes is kept, and a test that asserts the
 		// refusal fails while one that never asks for it survives -- never "not a
 		// mutant", which fails nothing.
+		res := resultsAt(f, cg.clause.Pos())
+		if zeroReturn(cg.clause, res) {
+			// The clause already returns the zero value of every result: the
+			// fallback would behave as the code does, a mutant no test can
+			// catch. It is no mutant where it cannot be deleted either.
+			return []guard{g}
+		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
 		decls, ret := "", "return"
 		var names []string
-		if res := resultsAt(f, cg.clause.Pos()); res != nil {
+		if res != nil {
 			for _, fld := range res.List {
 				for k := 0; k < max(1, len(fld.Names)); k++ {
 					name := fmt.Sprintf("mutsweepZero%d", len(names))

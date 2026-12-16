@@ -115,7 +115,7 @@ func Check(c byte) error {
 `
 	work := removalRepo(t, map[string]string{"g.go": withCase}, map[string]string{"g.go": without})
 	got := removedOf(judged(t, work))
-	if len(got) != 1 || !strings.Contains(got[0], "g.go:Check  if c < 'a'") {
+	if len(got) != 1 || !strings.Contains(got[0], "g.go:Check  case c < 'a'") {
 		t.Fatalf("a deleted refusing case was not reported: %v", got)
 	}
 }
@@ -488,6 +488,196 @@ func Bare(s string) {
 		if strings.Contains(a, "mutsweepZero0 ") && strings.Contains(a, "return }") {
 			t.Errorf("a function without results was given one: %q", a)
 		}
+	}
+}
+
+// A default that already returns the zero values is the same code when disabled: no
+// test can catch it, so it is no mutant, and a fully tested function does not read
+// SURVIVED (#90 review).
+func TestADefaultThatAlreadyReturnsTheZeroValuesIsNoMutantAndTheClauseBeforeItIsCaught(t *testing.T) {
+	mutateBin := buildMutate(t)
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func Valid(s string) error {
+	switch s {
+	case "a":
+		return errBad
+	default:
+		return nil
+	}
+}
+`
+	const test = `package x
+
+import "testing"
+
+func TestValid(t *testing.T) {
+	if Valid("a") == nil {
+		t.Fatal("a accepted")
+	}
+	if Valid("b") != nil {
+		t.Fatal("b refused")
+	}
+}
+`
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
+	write(t, dir, "x.go", src)
+	write(t, dir, "x_test.go", test)
+	guards, _, err := collect(config{dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guards) != 2 {
+		t.Fatalf("guards %v, want the case and the default", guards)
+	}
+	for i, want := range []verdict{caught, noBuild} {
+		got := one(config{dir: dir, timeout: 2 * time.Minute, mutate: mutateBin}, guards[i],
+			[]string{"go", "test", "-count", "1", "./..."})
+		if got.verdict != want {
+			t.Errorf("guard %d (%s): verdict %q (%s), want %q", i, guards[i].cond, got.verdict, got.note, want)
+		}
+	}
+}
+
+func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, sig, body string
+		want            bool
+	}{
+		{"nil error", "error", "return nil", true},
+		{"false and nil", "(bool, error)", "return false, nil", true},
+		{"zeros of basic types", "(int, string)", `return 0, ""`, true},
+		{"no results", "", "return", true},
+		{"bare return of named results", "(err error)", "return", false},
+		{"a value", "error", "return errBad", false},
+		{"fewer values than results", "(int, error)", "return f()", false},
+		{"a literal for an interface", "any", "return 0", false},
+		{"a literal for a named type", "T", "return 0", false},
+		{"more than one statement", "error", "n++\n\t\treturn nil", false},
+		{"no return", "error", "n++", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := "package x\n\nvar n int\n\nfunc F(a bool) " + tt.sig + " {\n\tswitch {\n\tcase a:\n\t\t" + tt.body + "\n\t}\n\treturn\n}\n"
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, "x.go", src, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fd := f.Decls[1].(*ast.FuncDecl)
+			cc := fd.Body.List[0].(*ast.SwitchStmt).Body.List[0].(*ast.CaseClause)
+			if got := zeroReturn(cc, fd.Type.Results); got != tt.want {
+				t.Errorf("zeroReturn %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// A clause with no statement at all is none that returns zero values.
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", "package x\n\nfunc F(a bool) {\n\tswitch {\n\tcase a:\n\t}\n}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cc := f.Decls[0].(*ast.FuncDecl).Body.List[0].(*ast.SwitchStmt).Body.List[0].(*ast.CaseClause)
+	if zeroReturn(cc, nil) {
+		t.Error("an empty clause was taken for a return of zero values")
+	}
+}
+
+// A clause is a guard whatever control flow its body holds, as the body of an `if` is
+// (guardsOfIf asks only for a short body that ends in a return): the labelled break
+// is no reason to decline the refusal (#90 review).
+func TestAClauseWithControlFlowInItsBodyIsAGuardAsItsIfIs(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func Switch(a, b bool) error {
+L:
+	switch {
+	case a:
+		if b {
+			break L
+		}
+		return errBad
+	}
+	return nil
+}
+
+func If(a, b bool) error {
+L:
+	for {
+		if a {
+			if b {
+				break L
+			}
+			return errBad
+		}
+		return nil
+	}
+	return nil
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conds []string
+	for _, g := range gs {
+		conds = append(conds, g.cond)
+	}
+	if !slices.Equal(conds, []string{"a", "a"}) {
+		t.Fatalf("guard conditions %q: the clause and the if of the same code must both be guards", conds)
+	}
+}
+
+// Pinned: a default a `fallthrough` reaches is declined by caseGuards, because its
+// own condition misstates what it refuses, so a head that gained the fallthrough
+// reports the base's two clauses as removed although the default still refuses. This
+// asserts that behaviour; the removal names them as a case and a default.
+func TestAFallthroughIntoARefusingDefaultReportsBothClausesRemovedAndNamesThem(t *testing.T) {
+	const base = `package g
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func Kind(s string) (int, error) {
+	switch s {
+	case "a":
+		return 1, nil
+	default:
+		return 0, errBad
+	}
+}
+`
+	const head = `package g
+
+import "errors"
+
+var errBad = errors.New("bad")
+var n int
+
+func Kind(s string) (int, error) {
+	switch s {
+	case "a":
+		n++
+		fallthrough
+	default:
+		return 0, errBad
+	}
+}
+`
+	work := removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head})
+	got := removedOf(judged(t, work))
+	want := []string{`g.go:Kind  case s == "a"`, `g.go:Kind  default (taken when !(s == "a"))`}
+	if len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+		t.Fatalf("removals %q, want %q", got, want)
 	}
 }
 
