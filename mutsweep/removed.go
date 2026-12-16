@@ -65,7 +65,6 @@ package main
 //   - `false` is read as the predeclared constant: a shadowed one is not seen.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -87,7 +86,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // trailerKey is the commit trailer that answers a removal, in public.
@@ -735,47 +733,37 @@ var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := gitCmd(ctx, dir, "cat-file", "--batch")
-	cmd.WaitDelay = time.Second
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
+	w := &capped{left: maxGitOut, cancel: cancel}
+	cmd.Stdout = w
+	if err := cmd.Run(); err != nil {
+		if w.over {
+			return nil, fmt.Errorf("git cat-file --batch: output over %d bytes", maxGitOut)
+		}
+		return nil, fmt.Errorf("git cat-file --batch: %v: %s", err, strings.TrimSpace(errBuf.String()))
 	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	fail := func(err error) ([][]byte, error) {
-		cancel()
-		_ = cmd.Wait()
-		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(errBuf.String()))
-	}
-	r := bufio.NewReader(pipe)
-	left := int64(maxGitOut)
+	// "<id> SP blob SP <size> LF <size bytes> LF" for each id (git-cat-file(1) BATCH OUTPUT).
+	data := w.buf.Bytes()
 	out := make([][]byte, 0, len(ids))
 	for _, id := range ids {
-		header, err := r.ReadString('\n')
-		if err != nil {
-			return fail(err)
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			return nil, fmt.Errorf("git cat-file --batch: output ends before %s", id)
 		}
+		header := string(data[:nl])
+		data = data[nl+1:]
 		f := strings.Fields(header)
 		if len(f) != 3 || f[0] != id || f[1] != "blob" {
-			return fail(fmt.Errorf("object %s: %q", id, strings.TrimSpace(header)))
+			return nil, fmt.Errorf("git cat-file --batch: object %s: %q", id, header)
 		}
-		size, err := strconv.ParseInt(f[2], 10, 64)
-		if err != nil || size < 0 || size > left {
-			return fail(fmt.Errorf("object %s: size %q is not one this gate reads (output bound %d bytes)", id, f[2], maxGitOut))
+		size, err := strconv.Atoi(f[2])
+		if err != nil || size < 0 || size >= len(data) {
+			return nil, fmt.Errorf("git cat-file --batch: object %s: size %q does not fit its output", id, f[2])
 		}
-		left -= size
-		body := make([]byte, size+1) // the blob, then git's newline
-		if _, err := io.ReadFull(r, body); err != nil {
-			return fail(err)
-		}
-		out = append(out, body[:size])
-	}
-	if err := cmd.Wait(); err != nil {
-		return fail(err)
+		out = append(out, data[:size])
+		data = data[size+1:] // the blob, then git's newline
 	}
 	return out, nil
 }
