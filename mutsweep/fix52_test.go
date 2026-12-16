@@ -128,7 +128,18 @@ func TestAMarkerThatCannotBeWrittenIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(common, 0o700) })
-	if err := addToLedger(root, "feature", []ledgerEntry{{File: "n.go"}}); err == nil {
+	// ⛔ A failing lock file is an error returned, not a crash: the write must end in
+	// err, and a crash is reported as a failed assertion.
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("the write crashed instead of returning an error (%T)", r)
+			}
+		}()
+		err = addToLedger(root, "feature", []ledgerEntry{{File: "n.go"}})
+	}()
+	if err == nil {
 		t.Skip("this user can write a read-only directory")
 	}
 }
