@@ -65,6 +65,7 @@ package main
 //   - `false` is read as the predeclared constant: a shadowed one is not seen.
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -83,7 +84,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // trailerKey is the commit trailer that answers a removal, in public.
@@ -640,6 +643,155 @@ func (s source) read(name string) ([]byte, error) {
 	return readSource(filepath.Join(s.root, filepath.FromSlash(name)))
 }
 
+// goFiles reads every non-test Go file of dir, by repo-relative name. From a git
+// ref it is TWO git processes however many files there are: `git ls-tree` names the
+// blobs and ONE `git cat-file --batch` reads them (git-cat-file(1) "BATCH OUTPUT";
+// #96: a `git show` per file was 288 processes per side, 97 % of the hook's 26 s on
+// a 288-file package, and the whole of its 25 s budget under load).
+func (s source) goFiles(dir string) (map[string][]byte, error) {
+	if s.ref == "" {
+		names, err := s.names(dir)
+		if err != nil {
+			return nil, err
+		}
+		all := map[string][]byte{}
+		for _, n := range names {
+			if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
+				continue
+			}
+			if all[n], err = s.read(n); err != nil {
+				return nil, err
+			}
+		}
+		return all, nil
+	}
+	// -z: a name is what git printed up to its NUL, so a path holding white space or
+	// a newline is read whole. "<mode> SP <type> SP <id> TAB <path>" (git-ls-tree(1)).
+	args := []string{"ls-tree", "-z", s.ref}
+	if dir != "." {
+		args = append(args, dir+"/")
+	}
+	list, err := gitOut(s.root, args...)
+	if err != nil {
+		return nil, err
+	}
+	var names, ids []string
+	for _, ent := range strings.Split(string(list), "\x00") {
+		meta, name, ok := strings.Cut(ent, "\t")
+		if !ok {
+			continue
+		}
+		f := strings.Fields(meta)
+		if len(f) != 3 || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if f[1] != "blob" {
+			continue // a directory or a submodule named x.go holds no source file
+		}
+		names, ids = append(names, name), append(ids, f[2])
+	}
+	blobs, err := gitBlobs(s.root, ids)
+	if err != nil {
+		return nil, err
+	}
+	all := make(map[string][]byte, len(names))
+	for i, n := range names {
+		all[n] = blobs[i]
+	}
+	return all, nil
+}
+
+// shortRef cuts a 40-digit object id to 12 for a message; a name stays whole.
+func shortRef(ref string) string {
+	if len(ref) == 40 && strings.Trim(ref, "0123456789abcdef") == "" {
+		return ref[:12]
+	}
+	return ref
+}
+
+// gitBlobs reads the blobs the ids name, in order, with ONE git process. ⛔ A blob
+// git does not hold, a header that names another object, or output past maxGitOut
+// in all is an error: the caller refuses, never reads a missing file as an empty one.
+// It is a variable so a test can count the processes or fail the read.
+var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := boundCtx(0)
+	defer cancel()
+	cmd := gitCmd(ctx, dir, "cat-file", "--batch")
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	fail := func(err error) ([][]byte, error) {
+		cancel()
+		_ = cmd.Wait()
+		if ctx.Err() != nil {
+			err = errDeadline
+		}
+		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(errBuf.String()))
+	}
+	r := bufio.NewReader(pipe)
+	left := int64(maxGitOut)
+	out := make([][]byte, 0, len(ids))
+	for _, id := range ids {
+		header, err := r.ReadString('\n')
+		if err != nil {
+			return fail(err)
+		}
+		f := strings.Fields(header)
+		if len(f) != 3 || f[0] != id || f[1] != "blob" {
+			return fail(fmt.Errorf("object %s: %q", id, strings.TrimSpace(header)))
+		}
+		size, err := strconv.ParseInt(f[2], 10, 64)
+		if err != nil || size < 0 || size > left {
+			return fail(fmt.Errorf("object %s: size %q is not one this gate reads (output bound %d bytes)", id, f[2], maxGitOut))
+		}
+		left -= size
+		body := make([]byte, size+1) // the blob, then git's newline
+		if _, err := io.ReadFull(r, body); err != nil {
+			return fail(err)
+		}
+		out = append(out, body[:size])
+	}
+	if err := cmd.Wait(); err != nil {
+		return fail(err)
+	}
+	return out, nil
+}
+
+// pkgMemo keeps the packages one judgment has read, by side and directory: a push
+// that modifies five files of a package reads that package twice, not ten times. It
+// lives for one judgeRemoved, so a ref that moves is never read stale. An error is
+// kept too: a package that could not be read is not read again to find it fine.
+type pkgMemo map[string]memoed
+
+type memoed struct {
+	pkg pkgRead
+	err error
+}
+
+func (m pkgMemo) pkgOf(s source, dir string) (pkgRead, error) {
+	if s.ref == "" { // the working tree is not a fixed thing
+		return pkgOf(s, dir)
+	}
+	k := s.root + "\x00" + s.ref + "\x00" + dir
+	if e, ok := m[k]; ok {
+		return e.pkg, e.err
+	}
+	p, err := pkgOf(s, dir)
+	m[k] = memoed{p, err}
+	return p, err
+}
+
 // pkgRead is a package as one source holds it: the refusals and the bytes of every
 // file the native build includes.
 type pkgRead struct {
@@ -651,18 +803,9 @@ type pkgRead struct {
 // the native build includes that does not parse is a *parseError; one it leaves
 // out and that does not parse holds no refusal anyone can read, and is skipped.
 func pkgOf(s source, dir string) (pkgRead, error) {
-	names, err := s.names(dir)
+	all, err := s.goFiles(dir)
 	if err != nil {
 		return pkgRead{}, err
-	}
-	all := map[string][]byte{}
-	for _, n := range names {
-		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
-			continue
-		}
-		if all[n], err = s.read(n); err != nil {
-			return pkgRead{}, err
-		}
 	}
 	ctx := build.Default
 	ctx.OpenFile = func(p string) (io.ReadCloser, error) {
@@ -695,9 +838,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 //
 // It reads the base's tree against the pushed one and nothing else: what a sweep
 // of the branch asked about is judged on its own, by content (ledger.go).
-func removalsIn(was, now source, f string) (gone []removal, broken bool, err error) {
+func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
-	old, err := pkgOf(was, dir)
+	old, err := memo.pkgOf(was, dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -705,7 +848,7 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 	// has nothing to lose, but its HEAD side is still read: it may be built, and
 	// broken, now.
 	oldSrc := old.src[f]
-	cur, err := pkgOf(now, dir)
+	cur, err := memo.pkgOf(now, dir)
 	if err != nil {
 		var pe *parseError
 		return nil, errors.As(err, &pe), err
@@ -849,8 +992,9 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		return
 	}
 	var gone []removal
+	memo := pkgMemo{}
 	for _, f := range judgedFilesZ(string(list)) {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f)
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, memo)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
