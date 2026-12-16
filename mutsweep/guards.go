@@ -978,15 +978,19 @@ func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
 	if !ok {
 		return false
 	}
-	// A bare return of named results returns their current values, not zeros: it has
-	// no values, so it matches fewer than the results and is declined below.
 	var types []ast.Expr
+	named := false
 	if res != nil {
 		for _, fld := range res.List {
+			named = named || len(fld.Names) > 0
 			for range max(1, len(fld.Names)) {
 				types = append(types, fld.Type)
 			}
 		}
+	}
+	// A bare return of named results returns their current values, not zeros.
+	if len(ret.Results) == 0 {
+		return !named
 	}
 	if len(ret.Results) != len(types) {
 		return false

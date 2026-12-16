@@ -560,6 +560,9 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 		{"a literal for a named type", "T", "return 0", false},
 		{"more than one statement", "error", "n++\n\t\treturn nil", false},
 		{"no return", "error", "n++", false},
+		// Parse only, no type check: a bare return with unnamed results is no program,
+		// but it is the one input on which the no-values rule differs from the count rule.
+		{"bare return with unnamed results", "error", "return", true},
 		{"one value for two results", "(bool, error)", "return false", false},
 		{"two values for one result", "int", "return 0, 0", false},
 		{"a nonzero literal", "int", "return 1", false},
