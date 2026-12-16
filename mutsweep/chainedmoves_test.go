@@ -59,6 +59,33 @@ func TestAFunctionMovedTwiceAcrossDeletedFilesStillNeedsToCallTheHelper(t *testi
 	}
 }
 
+// Round 2 of the re-review of #95: a function moved INTACT to a file that holds
+// another uncalled function (the move of a file of two exported functions, one
+// renamed or not) was refused: the heir of the destination was taken for where the
+// function went. main accepts it. The guards sit in the function that moved.
+func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.T) {
+	for name, fn := range map[string]string{"same name": "rndrWord", "renamed": "RndrWordY"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(recordsEnv, t.TempDir())
+			work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+			ciSweep(t, work, "rng.go", rngInline)
+			ciClean(t, "rng.go", rngInline)
+			moved := strings.ReplaceAll(rngInline, "rndrWord", fn) + "\nfunc Getter() int { return 1 }\n"
+			chainMove(t, work, "rng.go", "rng3.go", moved)
+			ciClean(t, "rng3.go", moved)
+			if got := removedOf(judged(t, work)); len(got) != 0 {
+				t.Errorf("a function moved as it was, with a neighbour nothing calls, was refused: %q", got)
+			}
+		})
+	}
+}
+
+func TestShapeOfAFunctionWithNoPlaceIsEmpty(t *testing.T) {
+	if got := shapeOf(nil); got != "" {
+		t.Errorf("shapeOf(nil) = %q", got)
+	}
+}
+
 // headNames follows the moves to a fixed point, the latest first as follow records
 // them, and ends on a cycle.
 func TestHeadNamesFollowsMovesTransitivelyAndStopsOnACycle(t *testing.T) {

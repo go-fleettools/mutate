@@ -421,6 +421,7 @@ type place struct {
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -567,7 +568,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, fns[fn].shape})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1372,7 +1373,8 @@ func (g *callGraph) heirsOf(old, now string) []string {
 }
 
 // heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
-// not tie it.
+// not tie it. It assumes the helper that took the guard sits in the same file as that
+// heir; one in another file leaves the call check unasked (mutate#97).
 func (g *callGraph) heirs(file string) (out []string) {
 	called := g.calledSet()
 	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
@@ -1432,7 +1434,11 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
-func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]string) {
+//
+// suspect is told whether the function that took the guards is, from its
+// parameters to its last brace, the text of the one that held them: a function
+// moved INTACT (its name apart) is where its guards went, whatever its neighbours.
+func follow(chrono []state, suspect func(name, old string, intact bool) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -1448,7 +1454,7 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
 						continue
 					}
-					if suspect != nil && suspect(name, old) {
+					if suspect != nil && suspect(name, old, shapeOf(next[name]) == shapeOf(was[old])) {
 						continue
 					}
 					for _, st := range chrono {
@@ -1465,6 +1471,15 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 		}
 	}
 	return moves
+}
+
+// shapeOf is the text of the function that holds the places, name apart ("" when
+// it is not known).
+func shapeOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].shape
+	}
+	return ""
 }
 
 // rekey files what the function name holds under the name old.
@@ -1693,7 +1708,10 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// held it is renamed and edited, is no rename of that function.
 	var tieGraph *callGraph
 	var tieErr error
-	moves := follow(chrono, func(name, old string) bool {
+	moves := follow(chrono, func(name, old string, intact bool) bool {
+		if intact {
+			return false // moved as it was: no heir is likelier than the function itself
+		}
 		if tieErr == nil && tieGraph == nil {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}

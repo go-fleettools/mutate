@@ -148,6 +148,7 @@ type fnRefusals struct {
 	bare  string // the name a call spells
 	refs  []ref
 	calls []string // the names it calls
+	shape string   // its text from the parameters to the closing brace: no name, no receiver
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -419,6 +420,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			if fd.Body == nil {
 				continue
 			}
+			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			locals := localNames(fd)
 			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
 				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
