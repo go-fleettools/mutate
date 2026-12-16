@@ -121,7 +121,12 @@ func TestGitBlobsRefusesAnythingButTheBlobsAsked(t *testing.T) {
 	old := maxGitOut
 	maxGitOut = 10
 	t.Cleanup(func() { maxGitOut = old })
-	if got, err := gitBlobs(work, ids); err == nil {
-		t.Errorf("over the output bound: gitBlobs = %q, want an error", got)
+	if got, err := gitBlobs(work, ids); err == nil || !strings.Contains(err.Error(), "output over 10 bytes") {
+		t.Errorf("over the output bound: gitBlobs = %q, %v, want the bound named", got, err)
+	}
+	maxGitOut = old
+	// git itself failing is said as git's own failure, not as a short output.
+	if got, err := gitBlobs(t.TempDir(), ids); err == nil || !strings.Contains(err.Error(), "exit status") || strings.Contains(err.Error(), "ends before") {
+		t.Errorf("outside a repository: gitBlobs = %q, %v, want git's failure", got, err)
 	}
 }
