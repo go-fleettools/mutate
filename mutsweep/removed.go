@@ -644,27 +644,26 @@ func (s source) read(name string) ([]byte, error) {
 	return readSource(filepath.Join(s.root, filepath.FromSlash(name)))
 }
 
-// goFiles reads every non-test Go file of dir, by repo-relative name. From a git
+// goTree and goBlobs read every non-test Go file of dir, by repo-relative name. From a git
 // ref it is TWO git processes however many files there are: `git ls-tree` names the
 // blobs and ONE `git cat-file --batch` reads them (git-cat-file(1) "BATCH OUTPUT";
 // #96: a `git show` per file was 288 processes per side, 97 % of the hook's 26 s on
 // a 288-file package, and the whole of its 25 s budget under load).
-func (s source) goFiles(dir string) (map[string][]byte, error) {
+//
+// It is two steps so each keeps its own refusal in pkgOf: goTree names the files (and,
+// from a ref, their blob ids), goBlobs reads them.
+func (s source) goTree(dir string) (names, ids []string, err error) {
 	if s.ref == "" {
-		names, err := s.names(dir)
+		all, err := s.names(dir)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		all := map[string][]byte{}
-		for _, n := range names {
-			if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
-				continue
-			}
-			if all[n], err = s.read(n); err != nil {
-				return nil, err
+		for _, n := range all {
+			if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") {
+				names = append(names, n)
 			}
 		}
-		return all, nil
+		return names, nil, nil
 	}
 	// -z: a name is what git printed up to its NUL, so a path holding white space or
 	// a newline is read whole. "<mode> SP <type> SP <id> TAB <path>" (git-ls-tree(1)).
@@ -674,9 +673,8 @@ func (s source) goFiles(dir string) (map[string][]byte, error) {
 	}
 	list, err := gitOut(s.root, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var names, ids []string
 	for _, ent := range strings.Split(string(list), "\x00") {
 		meta, name, ok := strings.Cut(ent, "\t")
 		if !ok {
@@ -691,11 +689,27 @@ func (s source) goFiles(dir string) (map[string][]byte, error) {
 		}
 		names, ids = append(names, name), append(ids, f[2])
 	}
+	return names, ids, nil
+}
+
+// goBlobs reads the files goTree named: one cat-file for all of a ref's blobs, the
+// working tree's files one by one.
+func (s source) goBlobs(names, ids []string) (map[string][]byte, error) {
+	all := make(map[string][]byte, len(names))
+	if s.ref == "" {
+		for _, n := range names {
+			b, err := s.read(n)
+			if err != nil {
+				return nil, err
+			}
+			all[n] = b
+		}
+		return all, nil
+	}
 	blobs, err := gitBlobs(s.root, ids)
 	if err != nil {
 		return nil, err
 	}
-	all := make(map[string][]byte, len(names))
 	for i, n := range names {
 		all[n] = blobs[i]
 	}
@@ -801,7 +815,11 @@ type pkgRead struct {
 // the native build includes that does not parse is a *parseError; one it leaves
 // out and that does not parse holds no refusal anyone can read, and is skipped.
 func pkgOf(s source, dir string) (pkgRead, error) {
-	all, err := s.goFiles(dir)
+	names, ids, err := s.goTree(dir)
+	if err != nil {
+		return pkgRead{}, err
+	}
+	all, err := s.goBlobs(names, ids)
 	if err != nil {
 		return pkgRead{}, err
 	}
