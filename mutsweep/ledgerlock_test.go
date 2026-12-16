@@ -79,7 +79,7 @@ func TestALedgerLockNotHadInTimeRefusesTheWrite(t *testing.T) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				done <- fmt.Errorf("the write crashed instead of returning an error: %v", r)
+				done <- fmt.Errorf("the write crashed instead of returning an error (%T)", r)
 			}
 		}()
 		done <- changeLedger(root, func(*ledger) { called = true })
