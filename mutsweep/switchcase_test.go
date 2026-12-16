@@ -535,6 +535,11 @@ func TestValid(t *testing.T) {
 	if len(guards) != 2 {
 		t.Fatalf("guards %v, want the case and the default", guards)
 	}
+	// The default carries no edit at all: a break in its place would compile in a
+	// function with code after the switch and be reported as a mutant no test can catch.
+	if guards[1].altTo != "" || guards[0].altTo == "" {
+		t.Errorf("edits: case %q, default %q; only the case has one", guards[0].altTo, guards[1].altTo)
+	}
 	for i, want := range []verdict{caught, noBuild} {
 		got := one(config{dir: dir, timeout: 2 * time.Minute, mutate: mutateBin}, guards[i],
 			[]string{"go", "test", "-count", "1", "./..."})
