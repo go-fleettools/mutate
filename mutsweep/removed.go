@@ -85,6 +85,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"maps"
@@ -479,11 +480,35 @@ func declaredNames(f *ast.File) map[string]bool {
 	return out
 }
 
+// shapeHash is a hash of what an expression says -- node kinds, names and literal
+// values -- and nothing of where it sits: moving it, or inserting a line before it,
+// leaves it unchanged.
+func shapeHash(n ast.Node) string {
+	h := fnv.New64a()
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case nil:
+			h.Write([]byte(")"))
+			return true
+		case *ast.Ident:
+			fmt.Fprintf(h, "I%s;", n.Name)
+		case *ast.BasicLit:
+			fmt.Fprintf(h, "L%d%s;", n.Kind, n.Value)
+		default:
+			fmt.Fprintf(h, "(%T;", n)
+		}
+		return true
+	})
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
 // litKeys names every func literal of a package-level declaration by the var it
 // initialises and where in the initialiser it sits, by something that survives an
 // entry being inserted or deleted beside it: `(package level) h["a"]` for a map key
 // (or struct field `h.Name`, or a constant's name), `h(0)` for the first argument of
 // a call, and a position (`h[1]`) only where nothing names the element (a slice).
+// A blank var (`var _ = register(func...)`) has no name: it is `_<hash>` of its
+// initialiser's shape (shapeHash), and a `#N` tells apart only identical ones.
 // What a literal calls then answers for the guards of that literal only, and a
 // sibling that moves does not change which guard is whose. funcsOf and callEdges
 // both key on it.
@@ -536,6 +561,15 @@ func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
 			name := vs.Names[0].Name
 			if i < len(vs.Names) {
 				name = vs.Names[i].Name
+			}
+			if name == "_" {
+				// A blank var is named by nothing: not by its name (every one is
+				// `_`, so separate declarations would share a key) and not by its
+				// place (an entry inserted before it would shift it). What it IS
+				// names it: a hash of the initialiser's shape, so two blank vars
+				// of different content never meet, and a `#N` only separates
+				// literally identical ones, which are interchangeable.
+				name += "<" + shapeHash(v) + ">"
 			}
 			visit(v, packageLevel+" "+name)
 		}
