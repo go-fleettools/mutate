@@ -67,6 +67,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -717,7 +718,7 @@ var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	ctx, cancel := boundCtx(0)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := gitCmd(ctx, dir, "cat-file", "--batch")
 	cmd.WaitDelay = time.Second
@@ -734,9 +735,6 @@ var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
 	fail := func(err error) ([][]byte, error) {
 		cancel()
 		_ = cmd.Wait()
-		if ctx.Err() != nil {
-			err = errDeadline
-		}
 		return nil, fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(errBuf.String()))
 	}
 	r := bufio.NewReader(pipe)
