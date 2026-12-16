@@ -1,0 +1,75 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// Re-review of #95 at 109aa56: a function moved twice across files the push
+// deletes (rng.go -> rng2.go -> rng3.go), its guard then moved into a helper
+// nothing calls whose line a sweep records, was answered: headNames followed ONE
+// hop of follow's moves, so the head's name was never found, the call check was
+// skipped and the uncalled helper answered for the guard it never receives.
+// main refuses the same push as unread.
+
+// chainMove is a commit that writes to and deletes from, in one commit.
+func chainMove(t *testing.T, work, from, to, src string) {
+	t.Helper()
+	ciPut(t, work, to, src)
+	gitIn(t, work, "rm", "-q", "--", from)
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-qm", "move "+from+" to "+to)
+}
+
+// chainedRepo is a branch that wrote rng.go (guard swept), moved its function to
+// rng2.go and then to rng3.go, deleting each file, the last name being last, and
+// moved the loop into a helper nothing calls. It returns the repo, the head's text
+// and the line of the helper's guard.
+func chainedRepo(t *testing.T, second, last string) (work, head string, line int) {
+	t.Helper()
+	t.Setenv(recordsEnv, t.TempDir())
+	work = removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+	ciSweep(t, work, "rng.go", rngInline)
+	ciClean(t, "rng.go", rngInline)
+	chainMove(t, work, "rng.go", "rng2.go", strings.ReplaceAll(rngInline, "rndrWord", second))
+	head = rngHead + "func " + last + "() uint64 {\n\tv, _ := read_rndr()\n\treturn v\n}\n\n" + rngSig + rngLoop + "\tpanic(\"halting\")\n}\n"
+	chainMove(t, work, "rng2.go", "rng3.go", head)
+	line = strings.Count(head[:strings.Index(head, "\tfor i")], "\n") + 2
+	return work, head, line
+}
+
+func TestAFunctionMovedTwiceAcrossDeletedFilesStillNeedsToCallTheHelper(t *testing.T) {
+	for name, names := range map[string][2]string{
+		"renamed twice, in new files": {"rndrWordX", "rndrWordY"},
+		"only the files move":         {"rndrWord", "rndrWord"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work, head, line := chainedRepo(t, names[0], names[1])
+			if v := judged(t, work); len(v.refused["rng3.go"]) == 0 {
+				t.Fatalf("control: the helper's guard is not asked for a sweep: %+v", v)
+			}
+			if err := storeRecord(record{SHA256: contentKey([]byte(head)), File: "rng3.go", Lines: []int{line}, At: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if got := removedOf(judged(t, work)); len(got) == 0 {
+				t.Errorf("%s calls nothing, yet a sweep of the uncalled helper's line %d answered its lost guard", names[1], line)
+			}
+		})
+	}
+}
+
+// headNames follows the moves to a fixed point, the latest first as follow records
+// them, and ends on a cycle.
+func TestHeadNamesFollowsMovesTransitivelyAndStopsOnACycle(t *testing.T) {
+	g := &callGraph{fns: map[string]*fnRefusals{"c.go\x00C": {}}}
+	moves := [][2]string{{"c.go\x00C", "b.go\x00B"}, {"b.go\x00B", "a.go\x00A"}}
+	if got := headNames(g, moves, "a.go\x00A"); len(got) != 1 || got[0] != "c.go\x00C" {
+		t.Errorf("headNames(A) = %q, want the head's C", got)
+	}
+	cycle := [][2]string{{"b.go\x00B", "a.go\x00A"}, {"a.go\x00A", "b.go\x00B"}}
+	g = &callGraph{fns: map[string]*fnRefusals{"b.go\x00B": {}}}
+	if got := headNames(g, cycle, "a.go\x00A"); len(got) != 1 || got[0] != "b.go\x00B" {
+		t.Errorf("headNames over a cycle = %q", got)
+	}
+}

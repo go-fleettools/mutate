@@ -1357,7 +1357,18 @@ func (g *callGraph) calledSet() map[string]bool {
 // the function that lost them calls the one that holds them.
 func (g *callGraph) suspectTie(name, old string) bool {
 	fr := g.fns[name]
-	return fr != nil && !g.calledSet()[name] && len(g.heirs(fileOf(old))) > 0
+	return fr != nil && !g.calledSet()[name] && len(g.heirsOf(old, name)) > 0
+}
+
+// heirsOf are the heirs of the file old was in. A file the head no longer has (the
+// push deleted it, the function moved to another file) holds none, and the
+// function's own moves may be several: the heirs are then those of the file where
+// the guards are now, which is where a function moved with its file lands.
+func (g *callGraph) heirsOf(old, now string) []string {
+	if h := g.heirs(fileOf(old)); len(h) > 0 || g.on[fileOf(old)] != nil {
+		return h
+	}
+	return g.heirs(fileOf(now))
 }
 
 // heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
@@ -1375,13 +1386,27 @@ func (g *callGraph) heirs(file string) (out []string) {
 // headNames is the names the head holds a function under, for the name the ledger
 // keys it by (its first name): the name itself and each name follow gave it up for,
 // kept where the head's files hold that function. None when the head lost it.
+//
+// follow records the LATEST move first, so a function moved twice is the moves
+// (third, second) then (second, first): the names are chained transitively, to a
+// fixed point, until no move names a new one. A name met twice is not followed
+// twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
-	if g.fns[first] != nil {
-		out = append(out, first)
+	names := []string{first}
+	seen := map[string]bool{first: true}
+	for grew := true; grew; {
+		grew = false
+		for _, m := range moves {
+			if seen[m[1]] && !seen[m[0]] {
+				seen[m[0]] = true
+				names = append(names, m[0])
+				grew = true
+			}
+		}
 	}
-	for _, m := range moves {
-		if m[1] == first && g.fns[m[0]] != nil {
-			out = append(out, m[0])
+	for _, n := range names {
+		if g.fns[n] != nil {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -1827,7 +1852,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// that holds no refusal (the likely heir), the helper answers only if
 						// that function calls it; a file with none is a split, which waits
 						// for the sweep of its parts.
-						from = graph.heirs(fileOf(g.fn))
+						from = graph.heirsOf(g.fn, fn)
 					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
