@@ -587,10 +587,11 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 	}
 }
 
-// A clause is a guard whatever control flow its body holds, as the body of an `if` is
-// (guardsOfIf asks only for a short body that ends in a return): the labelled break
-// is no reason to decline the refusal (#90 review).
-func TestAClauseWithControlFlowInItsBodyIsAGuardAsItsIfIs(t *testing.T) {
+// Pinned asymmetry (#90 review): a clause whose body holds control flow of its own
+// is declined, a branch that only carries its nested `if` to a return, while the
+// same code written as an `if` is a guard, for guardsOfIf has no such rule. This
+// asserts today's behaviour; it goes red if the clause rule is dropped.
+func TestAClauseWithControlFlowInItsBodyIsNoGuardWhereItsIfIsOne(t *testing.T) {
 	const src = `package x
 
 import "errors"
@@ -631,8 +632,8 @@ L:
 	for _, g := range gs {
 		conds = append(conds, g.cond)
 	}
-	if !slices.Equal(conds, []string{"a", "a"}) {
-		t.Fatalf("guard conditions %q: the clause and the if of the same code must both be guards", conds)
+	if !slices.Equal(conds, []string{"a"}) {
+		t.Fatalf("guard conditions %q: only the if of If is one, the clause of Switch is declined", conds)
 	}
 }
 

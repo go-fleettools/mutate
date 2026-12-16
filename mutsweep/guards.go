@@ -876,9 +876,21 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if _, isReturn := cc.Body[len(cc.Body)-1].(*ast.ReturnStmt); !isReturn {
 			continue
 		}
-		// No rule about control flow in the body: guardsOfIf has none either, so
-		// `L: switch { case a: if b { break L }; return errBad }` is a guard as the
-		// same code written as an `if` is, and its nested `if` is a guard of its own.
+		// A clause with control flow of its own is a branch, not a refusal: its
+		// nested `if` is the guard, and the clause only carries it to a return
+		// (collect_test: `case 1: if kind > 9 { return err }; return nil` is one guard,
+		// not two). guardsOfIf has no such rule, so `L: switch { case a: if b { break
+		// L }; return errBad }` is no guard while the same code written as an `if` is:
+		// the asymmetry is pinned by a test, for it errs toward fewer mutants.
+		branching := false
+		for _, st := range cc.Body[:len(cc.Body)-1] {
+			if _, isIf := st.(*ast.IfStmt); isIf {
+				branching = true
+			}
+		}
+		if branching {
+			continue
+		}
 		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
