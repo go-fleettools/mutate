@@ -560,6 +560,9 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 		{"a literal for a named type", "T", "return 0", false},
 		{"more than one statement", "error", "n++\n\t\treturn nil", false},
 		{"no return", "error", "n++", false},
+		{"one value for two results", "(bool, error)", "return false", false},
+		{"two values for one result", "int", "return 0, 0", false},
+		{"a nonzero literal", "int", "return 1", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			src := "package x\n\nvar n int\n\nfunc F(a bool) " + tt.sig + " {\n\tswitch {\n\tcase a:\n\t\t" + tt.body + "\n\t}\n\treturn\n}\n"
