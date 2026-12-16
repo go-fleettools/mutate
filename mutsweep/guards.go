@@ -288,7 +288,7 @@ func parseTargets(s string) ([]target, error) {
 // being reported. A `case` or `default` clause of an expression switch whose body
 // is short, has no control flow of its own and ends in a return is a refusal too
 // (#90), keyed like the `if` it could be rewritten as; a type switch or a select
-// has none, and a clause that a `fallthrough` reaches is declined.
+// has none. A clause that a `fallthrough` reaches is one too.
 // partitionByBuild splits files into the ones the go tool would compile for the
 // platform this process is pointed at, and the ones it would not.
 //
@@ -840,6 +840,10 @@ type caseGuard struct {
 	ors    []string
 	exprs  []ast.Expr // the values of the clause; nil for default
 	tagged bool
+	// reached is a clause a `fallthrough` of the clause before it enters: its refusal
+	// is taken on its own values AND on those of the clause that falls into it, so
+	// its values cannot be switched off to disable it, only its body.
+	reached bool
 }
 
 // caseGuards is the refusing clauses of sw.
@@ -863,35 +867,35 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 	fell := false
 	for _, s := range sw.Body.List {
 		cc := s.(*ast.CaseClause)
-		// A clause a `fallthrough` reaches refuses what the clause before it
-		// matches too, so its own values misstate the condition: declined.
+		// A clause a `fallthrough` reaches is a guard like any other, keyed by its
+		// own values (a base that held it as a clause of its own is matched); the
+		// sweep disables its body, for its values are not the only way in.
 		reached := fell
 		fell = fallsThrough(cc)
-		if reached {
-			continue
-		}
 		if n := len(cc.Body); n == 0 || n > 3 {
 			continue
 		}
 		if _, isReturn := cc.Body[len(cc.Body)-1].(*ast.ReturnStmt); !isReturn {
 			continue
 		}
-		// A clause with control flow of its own is a branch, not a refusal: its
-		// nested `if` is the guard, and the clause only carries it to a return
-		// (collect_test: `case 1: if kind > 9 { return err }; return nil` is one guard,
-		// not two). guardsOfIf has no such rule, so `L: switch { case a: if b { break
-		// L }; return errBad }` is no guard while the same code written as an `if` is:
-		// the asymmetry is pinned by a test, for it errs toward fewer mutants.
+		// A clause whose body has an `if` that can leave it (a return, break,
+		// continue or goto) is a branch, not a refusal: that nested `if` is the
+		// guard, and the clause only carries it to a return (collect_test: `case 1:
+		// if kind > 9 { return err }; return nil` is one guard, not two). An `if`
+		// that leaves nothing, a log line, does not make the clause one. guardsOfIf
+		// has no such rule, so `L: switch { case a: if b { break L }; return errBad }`
+		// is no guard while the same code written as an `if` is: the asymmetry is
+		// pinned by a test, for it errs toward fewer mutants.
 		branching := false
 		for _, st := range cc.Body[:len(cc.Body)-1] {
-			if _, isIf := st.(*ast.IfStmt); isIf {
+			if ifs, isIf := st.(*ast.IfStmt); isIf && leaves(ifs) {
 				branching = true
 			}
 		}
 		if branching {
 			continue
 		}
-		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil}
+		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil, reached: reached}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
 			cg.cond = "true"
@@ -923,6 +927,25 @@ func resultsAt(f *ast.File, pos token.Pos) *ast.FieldList {
 		return true
 	})
 	return res
+}
+
+// leaves says whether n holds a statement that can leave the clause it sits in: a
+// return, break, continue or goto outside any function literal (whose own return
+// leaves nothing).
+func leaves(n ast.Node) bool {
+	found := false
+	ast.Inspect(n, func(x ast.Node) bool {
+		switch s := x.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			found = true
+		case *ast.BranchStmt:
+			found = found || s.Tok != token.FALLTHROUGH
+		}
+		return !found
+	})
+	return found
 }
 
 // fallsThrough says whether the clause ends in a `fallthrough`.
@@ -970,27 +993,21 @@ var basicTypes = map[string]bool{
 // zeroReturn says whether the clause is nothing but a return of the zero value of
 // every result of its function (res): `return nil`, `return false, nil`, `return`
 // where nothing is named. Disabling such a clause changes nothing it does.
+//
+// The clause is one caseGuards admits, so it ends in a return: a bare return of
+// named results has no value for each result, which the count below refuses.
 func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
 	if len(cc.Body) != 1 {
 		return false
 	}
-	ret, ok := cc.Body[0].(*ast.ReturnStmt)
-	if !ok {
-		return false
-	}
+	ret := cc.Body[0].(*ast.ReturnStmt)
 	var types []ast.Expr
-	named := false
 	if res != nil {
 		for _, fld := range res.List {
-			named = named || len(fld.Names) > 0
 			for range max(1, len(fld.Names)) {
 				types = append(types, fld.Type)
 			}
 		}
-	}
-	// A bare return of named results returns their current values, not zeros.
-	if len(ret.Results) == 0 {
-		return !named
 	}
 	if len(ret.Results) != len(types) {
 		return false
@@ -1036,7 +1053,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 	// inputs the guard accepts and let a test that only accepts read as holding it.
 	var cs, ce int
 	var repl string
-	if !cg.tagged && len(cg.exprs) > 0 {
+	if !cg.tagged && !cg.reached && len(cg.exprs) > 0 {
 		cs, ce = fset.Position(cg.exprs[0].Pos()).Offset, fset.Position(cg.exprs[len(cg.exprs)-1].End()).Offset
 		parts := make([]string, len(cg.exprs))
 		for i, e := range cg.exprs {
@@ -1053,16 +1070,23 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		// refusal fails while one that never asks for it survives -- never "not a
 		// mutant", which fails nothing.
 		res := resultsAt(f, cg.clause.Pos())
-		if zeroReturn(cg.clause, res) {
-			// The clause already returns the zero value of every result: the
+		zero := zeroReturn(cg.clause, res)
+		if zero && cg.clause.List == nil {
+			// A default that already returns the zero value of every result: the
 			// fallback would behave as the code does, a mutant no test can
-			// catch. It is no mutant where it cannot be deleted either.
+			// catch. It is no mutant where it cannot be deleted either. A clause
+			// with values is not this: its values route control elsewhere, which
+			// zeros in place of its body do not change, so it leaves the switch.
 			return []guard{g}
 		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
 		decls, ret := "", "return"
+		g.alt = "the zero value of every result in place of its body"
 		var names []string
-		if res != nil {
+		if zero {
+			ret = "break"
+			g.alt = "a break in place of its body"
+		} else if res != nil {
 			for _, fld := range res.List {
 				for k := 0; k < max(1, len(fld.Names)); k++ {
 					name := fmt.Sprintf("mutsweepZero%d", len(names))
@@ -1073,7 +1097,6 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			ret = "return " + strings.Join(names, ", ")
 		}
 		repl = "if false { " + string(src[cs:ce]) + " }; " + decls + ret
-		g.alt = "the zero value of every result in place of its body"
 	}
 	altFrom, _ := unique(string(src), cs, ce)
 	g.altFrom, g.altTo = altFrom, altFrom[:len(altFrom)-(ce-cs)]+repl

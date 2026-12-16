@@ -421,6 +421,7 @@ type place struct {
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+	clause   string // "", "case" or "default": what the refusal is (ref.clause)
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -567,7 +568,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1843,7 +1844,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	for _, i := range alone(edges, rights) {
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, "", edited[i], went[i]})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i]})
 	}
 	return out, nil
 }

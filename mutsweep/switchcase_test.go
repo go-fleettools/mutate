@@ -559,10 +559,6 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 		{"a literal for an interface", "any", "return 0", false},
 		{"a literal for a named type", "T", "return 0", false},
 		{"more than one statement", "error", "n++\n\t\treturn nil", false},
-		{"no return", "error", "n++", false},
-		// Parse only, no type check: a bare return with unnamed results is no program,
-		// but it is the one input on which the no-values rule differs from the count rule.
-		{"bare return with unnamed results", "error", "return", true},
 		{"one value for two results", "(bool, error)", "return false", false},
 		{"two values for one result", "int", "return 0, 0", false},
 		{"a nonzero literal", "int", "return 1", false},
@@ -580,16 +576,6 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 				t.Errorf("zeroReturn %v, want %v", got, tt.want)
 			}
 		})
-	}
-	// A clause with no statement at all is none that returns zero values.
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "x.go", "package x\n\nfunc F(a bool) {\n\tswitch {\n\tcase a:\n\t}\n}\n", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cc := f.Decls[0].(*ast.FuncDecl).Body.List[0].(*ast.SwitchStmt).Body.List[0].(*ast.CaseClause)
-	if zeroReturn(cc, nil) {
-		t.Error("an empty clause was taken for a return of zero values")
 	}
 }
 
@@ -643,11 +629,221 @@ L:
 	}
 }
 
-// Pinned: a default a `fallthrough` reaches is declined by caseGuards, because its
-// own condition misstates what it refuses, so a head that gained the fallthrough
-// reports the base's two clauses as removed although the default still refuses. This
-// asserts that behaviour; the removal names them as a case and a default.
-func TestAFallthroughIntoARefusingDefaultReportsBothClausesRemovedAndNamesThem(t *testing.T) {
+// An `if` before the return that does not itself leave (a log line) declines nothing:
+// the clause refuses as unconditionally as its `if` twin does (#91 review 3).
+func TestAClauseWithALoggingIfBeforeItsRefusalIsAGuardAsItsIfIs(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errNegative = errors.New("negative")
+var verbose bool
+
+func Switch(n int) error {
+	switch {
+	case n < 0:
+		if verbose {
+			println("negative")
+		}
+		return errNegative
+	}
+	return nil
+}
+
+func If(n int) error {
+	if n < 0 {
+		if verbose {
+			println("negative")
+		}
+		return errNegative
+	}
+	return nil
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 2 {
+		t.Fatalf("guards %v, want the clause of Switch and the if of If", gs)
+	}
+}
+
+// A tagged clause that refuses with a zero value cannot fall back to the zero value of
+// its results: deleting it may not compile (its value is a local used nowhere else),
+// and "not a mutant" would hide a clause no test reads. Its `if` twin is swept, so it
+// is: the body is replaced by a break and the verdict is the twin's (#91 review 3).
+func TestATaggedClauseThatReturnsZeroValuesIsSweptAsItsIfIs(t *testing.T) {
+	const src = `package x
+
+import "os"
+
+func Allowed(host string) bool {
+	deny := os.Getenv("DENY_HOST")
+	switch host {
+	case deny:
+		return false
+	}
+	return true
+}
+`
+	const twin = `package x
+
+import "os"
+
+func Allowed(host string) bool {
+	deny := os.Getenv("DENY_HOST")
+	if host == deny {
+		return false
+	}
+	return true
+}
+`
+	const test = `package x
+
+import "testing"
+
+func TestRefuses(t *testing.T) {
+	t.Setenv("DENY_HOST", "evil")
+	if Allowed("evil") {
+		t.Fatal("evil allowed")
+	}
+	if !Allowed("good") {
+		t.Fatal("good refused")
+	}
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 1 || !strings.Contains(gs[0].altTo, "break") {
+		t.Fatalf("guards %v, want one whose edit is a break", gs)
+	}
+	mutateBin := buildMutate(t)
+	sw := sweepClause(t, mutateBin, src, test)
+	ifr := sweepClause(t, mutateBin, twin, test)
+	if sw.verdict != caught || ifr.verdict != caught {
+		t.Errorf("switch %q (%s), if %q (%s): both want caught", sw.verdict, sw.note, ifr.verdict, ifr.note)
+	}
+}
+
+// A refusing clause a `fallthrough` reaches is a guard too, keyed by its own values:
+// its body can still be disabled, and it is not left unswept (#91 review 3).
+func TestARefusingClauseReachedByFallthroughIsSweptThroughItsBody(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+var n int
+
+func Falls(a, b bool) error {
+	switch {
+	case a:
+		n++
+		fallthrough
+	case b:
+		return errBad
+	}
+	return nil
+}
+`
+	const test = `package x
+
+import "testing"
+
+func TestFalls(t *testing.T) {
+	if Falls(true, false) == nil || Falls(false, true) == nil {
+		t.Fatal("accepted")
+	}
+	if Falls(false, false) != nil {
+		t.Fatal("refused")
+	}
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 1 || gs[0].cond != "b" {
+		t.Fatalf("guards %v, want the clause b", gs)
+	}
+	if got := sweepClause(t, buildMutate(t), src, test); got.verdict != caught {
+		t.Errorf("verdict %q (%s), want caught", got.verdict, got.note)
+	}
+}
+
+// A refusal of a switch case a dropped commit held is said as a case, not as the
+// bare condition of an if (#91 review 3, ledger.go).
+func TestALedgerRemovalOfASwitchClauseNamesItAsACase(t *testing.T) {
+	const base = "package g\n\nfunc O(x int) (int, error) {\n\treturn x, nil\n}\n"
+	const clause = "package g\n\nimport \"errors\"\n\nfunc O(x int) (int, error) {\n\tswitch {\n\tcase x < 0:\n\t\treturn 0, errors.New(\"neg\")\n\t}\n\treturn x, nil\n}\n"
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"o.go": base}, map[string]string{"h.go": "package g\n"})
+	ciPut(t, work, "o.go", clause)
+	ciSweep(t, work, "o.go", clause)
+	ciCommit(t, work, "o.go", clause)
+	ciCommit(t, work, "o.go", base)
+	ciWant(t, judged(t, work), "o.go:O  case x < 0")
+}
+
+// The same for a default, which is named by what it is taken for.
+func TestALedgerRemovalOfADefaultNamesItAsADefault(t *testing.T) {
+	const base = "package g\n\nfunc O(x int) (int, error) {\n\treturn x, nil\n}\n"
+	const clause = "package g\n\nimport \"errors\"\n\nfunc O(x int) (int, error) {\n\tswitch x {\n\tcase 1:\n\t\treturn 1, nil\n\tdefault:\n\t\treturn 0, errors.New(\"bad\")\n\t}\n}\n"
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"o.go": base}, map[string]string{"h.go": "package g\n"})
+	ciPut(t, work, "o.go", clause)
+	ciSweep(t, work, "o.go", clause)
+	ciCommit(t, work, "o.go", clause)
+	ciCommit(t, work, "o.go", base)
+	ciWant(t, judged(t, work), "o.go:O  default (taken when !(x == 1))", "o.go:O  case x == 1")
+}
+
+// A function literal's own return or break leaves nothing of the clause: an `if`
+// that holds only one is no way out of it.
+func TestAFunctionLiteralInAnIfOfAClauseDoesNotDeclineIt(t *testing.T) {
+	const src = `package x
+
+import "errors"
+
+var errBad = errors.New("bad")
+
+func Switch(a bool, f func(func() int) bool) error {
+	switch {
+	case a:
+		if f(func() int { return 1 }) {
+			println("seen")
+		}
+		return errBad
+	}
+	return nil
+}
+
+func Early(a, b bool) error {
+	switch {
+	case a:
+		if b {
+			return nil
+		}
+		return errBad
+	}
+	return nil
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 2 || gs[0].cond != "a" || gs[1].cond != "b" {
+		t.Fatalf("guards %v, want the clause of Switch and the nested if of Early: its early return declines the clause", gs)
+	}
+}
+
+// A default a `fallthrough` reaches is a guard keyed by its own values, which is the
+// base's own: only the base's case, whose body now falls through, is reported.
+func TestAFallthroughIntoARefusingDefaultReportsOnlyTheCaseRemoved(t *testing.T) {
 	const base = `package g
 
 import "errors"
@@ -682,13 +878,13 @@ func Kind(s string) (int, error) {
 `
 	work := removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head})
 	got := removedOf(judged(t, work))
-	want := []string{`g.go:Kind  case s == "a"`, `g.go:Kind  default (taken when !(s == "a"))`}
-	if len(got) != 2 || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+	want := `g.go:Kind  case s == "a"`
+	if len(got) != 1 || got[0] != want {
 		t.Fatalf("removals %q, want %q", got, want)
 	}
 }
 
-func TestAClauseReachedByFallthroughIsNoGuardAndAnEmptyOneDoesNotFallThrough(t *testing.T) {
+func TestAClauseReachedByFallthroughIsAGuardAndSoIsTheOneAnEmptyClauseDoesNotFallInto(t *testing.T) {
 	const src = `package x
 
 import "errors"
@@ -720,8 +916,8 @@ func Empty(a, b bool) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gs) != 1 || gs[0].cond != "b" || gs[0].line < 18 {
-		t.Fatalf("guards %v: only the clause of Empty is one", gs)
+	if len(gs) != 2 || gs[0].cond != "b" || gs[1].cond != "b" || gs[0].line >= 18 || gs[1].line < 18 {
+		t.Fatalf("guards %v: the clause b of Falls and the one of Empty", gs)
 	}
 }
 
