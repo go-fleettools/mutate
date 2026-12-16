@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -587,7 +586,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	removing := func(t *testing.T) string {
 		return removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
 	}
-	var heads atomic.Int32
+	blobReads := map[string]int{"the base blob": 1, "a sibling blob": 2} // nth batch read that fails
 	for _, tc := range []struct {
 		name string
 		work func(t *testing.T) string
@@ -613,15 +612,15 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		},
 			// ⛔ UNREAD, which no waiver reaches: the ledger was not read against the push.
 			"NOT JUDGED branch ledger not read against the push: "},
-		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
-			"NOT JUDGED g.go: "},
+		// The package's blobs are read by one cat-file per side (gitBlobs): the base's
+		// first, then HEAD's: blobReads names the first one that fails.
+		{"the base blob", removing, nil, "NOT JUDGED g.go: "},
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },
 			"NOT JUDGED g.go: "},
 		// judgeFile shows HEAD:g.go first; the second is the package's.
 		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, "HEAD") },
 			"NOT JUDGED g.go: "},
-		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
-			"NOT JUDGED g.go: "},
+		{"a sibling blob", removing, nil, "NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
 			"NOT JUDGED refusals removed: "},
 		// The trailers were read; only the messages' text, for a stray trailer, fails.
@@ -630,8 +629,11 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := tc.work(t)
+			if n := blobReads[tc.name]; n > 0 {
+				failBlobsFrom(t, n, "git said no")
+			}
 			withGit(t, func(args []string) ([]byte, error, bool) {
-				if tc.fail(args) {
+				if tc.fail != nil && tc.fail(args) {
 					return nil, errors.New("git said no"), true
 				}
 				return nil, nil, false

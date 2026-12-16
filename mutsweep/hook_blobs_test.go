@@ -67,6 +67,22 @@ func TestAPackageIsReadInAFixedNumberOfGitProcesses(t *testing.T) {
 	}
 }
 
+// failBlobsFrom makes the nth and later batch reads fail with msg (1 = the first
+// side read, 2 = the second): a real missing blob fails `show` and `cat-file` alike.
+func failBlobsFrom(t *testing.T, nth int, msg string) {
+	t.Helper()
+	real := gitBlobs
+	t.Cleanup(func() { gitBlobs = real })
+	calls := 0
+	gitBlobs = func(dir string, ids []string) ([][]byte, error) {
+		calls++
+		if calls >= nth {
+			return nil, errors.New(msg)
+		}
+		return real(dir, ids)
+	}
+}
+
 // ⛔ Fail closed: a read of the package that fails is a refusal of the push, not an
 // empty package (which would show every guard as kept).
 func TestAFailedBatchReadRefusesThePush(t *testing.T) {
