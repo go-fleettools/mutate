@@ -1361,6 +1361,23 @@ func (g *callGraph) suspectTie(name, old string) bool {
 	return fr != nil && !g.calledSet()[name] && len(g.heirsOf(old, name)) > 0
 }
 
+// suspectIntactTie is suspectTie for a function that took the guards with its text
+// unchanged (name apart): refused only when an heir has the same parameters and
+// results, the function that could have replaced it. An heir of another
+// signature (a getter beside it) is no replacement.
+func (g *callGraph) suspectIntactTie(name, old string) bool {
+	fr := g.fns[name]
+	if fr == nil || fr.sig == "" || g.calledSet()[name] {
+		return false
+	}
+	for _, h := range g.heirsOf(old, name) {
+		if g.fns[h].sig == fr.sig {
+			return true
+		}
+	}
+	return false
+}
+
 // heirsOf are the heirs of the file old was in. A file the head no longer has (the
 // push deleted it, the function moved to another file) holds none, and the
 // function's own moves may be several: the heirs are then those of the file where
@@ -1454,7 +1471,7 @@ func follow(chrono []state, suspect func(name, old string, intact bool) bool) (m
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
 						continue
 					}
-					if suspect != nil && suspect(name, old, shapeOf(next[name]) == shapeOf(was[old])) {
+					if suspect != nil && suspect(name, old, shapeOf(next[name]) != "" && shapeOf(next[name]) == shapeOf(was[old])) {
 						continue
 					}
 					for _, st := range chrono {
@@ -1709,13 +1726,18 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	var tieGraph *callGraph
 	var tieErr error
 	moves := follow(chrono, func(name, old string, intact bool) bool {
-		if intact {
-			return false // moved as it was: no heir is likelier than the function itself
-		}
 		if tieErr == nil && tieGraph == nil {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}
-		return tieErr == nil && tieGraph.suspectTie(name, old)
+		if tieErr != nil {
+			return false
+		}
+		if intact {
+			// moved as it was: an heir is likelier only when it has the same
+			// parameters and results, the role of the function that held the guards
+			return tieGraph.suspectIntactTie(name, old)
+		}
+		return tieGraph.suspectTie(name, old)
 	})
 	if tieErr != nil {
 		return unread(tieErr)

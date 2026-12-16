@@ -80,6 +80,61 @@ func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.
 	}
 }
 
+// Review of #95 at 7e47d74: the guarded function is renamed as it was and left dead,
+// while a new function of the same signature, with no guard, takes its place. The
+// guard is held by a function nothing calls: refused, as main does. Moved with its
+// file (rng.go deleted) too; a replacement that calls the old one is no hole.
+func TestAnIntactRenameBesideAnUnguardedReplacementOfItsSignatureIsRefused(t *testing.T) {
+	old := strings.ReplaceAll(rngInline, "rndrWord", "rndrWordOld")
+	repl := "\nfunc RndrWord() uint64 {\n\tv, _ := read_rndr()\n\treturn v\n}\n"
+	for name, move := range map[string]bool{"same file": false, "file moved": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(recordsEnv, t.TempDir())
+			work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+			ciSweep(t, work, "rng.go", rngInline)
+			ciClean(t, "rng.go", rngInline)
+			file := "rng.go"
+			if move {
+				file = "rng3.go"
+				chainMove(t, work, "rng.go", file, old+repl)
+			} else {
+				ciCommit(t, work, file, old+repl)
+			}
+			ciClean(t, file, old+repl)
+			if got := removedOf(judged(t, work)); len(got) == 0 {
+				t.Errorf("a guard left in a dead copy was accepted")
+			}
+		})
+	}
+	t.Run("the replacement calls the old one", func(t *testing.T) {
+		t.Setenv(recordsEnv, t.TempDir())
+		work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
+		ciSweep(t, work, "rng.go", rngInline)
+		ciClean(t, "rng.go", rngInline)
+		head := old + "\nfunc RndrWord() uint64 {\n\treturn rndrWordOld()\n}\n"
+		ciCommit(t, work, "rng.go", head)
+		ciClean(t, "rng.go", head)
+		if got := removedOf(judged(t, work)); len(got) != 0 {
+			t.Errorf("refused though the replacement calls the old function: %q", got)
+		}
+	})
+}
+
+// A function whose shape is unknown (a package-level entry has none) is never moved
+// intact: "" == "" must not count.
+func TestAnUnknownShapeIsNeverIntact(t *testing.T) {
+	at := map[string][]place{"id": {{}}}
+	chrono := []state{{}, {"a.go\x00old": at}, {"a.go\x00new": at}}
+	var intact []bool
+	follow(chrono, func(name, old string, ok bool) bool {
+		intact = append(intact, ok)
+		return false
+	})
+	if len(intact) != 1 || intact[0] {
+		t.Errorf("intact = %v, want [false]", intact)
+	}
+}
+
 func TestShapeOfAFunctionWithNoPlaceIsEmpty(t *testing.T) {
 	if got := shapeOf(nil); got != "" {
 		t.Errorf("shapeOf(nil) = %q", got)
