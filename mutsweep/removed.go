@@ -795,9 +795,14 @@ func blankKey(key string) bool { return strings.HasPrefix(key, packageLevel+" _<
 //
 // A literal is paired only with one that sits in the same gap, between the same
 // literals both sides still have under their key (the anchors): a literal deleted
-// and a new one added elsewhere are not one literal edited. And only with one that
-// kept some condition of it, or that has no refusal of its own (it may have handed
-// them to a callee): a literal with other refusals is another function.
+// and a new one added elsewhere are not one literal edited. Among those, every
+// candidate is ranked and none is dropped: the one that kept more of the
+// conditions comes first, then one that kept some or has no refusal of its own (it
+// may have handed them to a callee). Dropping a candidate would leave the base
+// literal to the pool, where any new function with the same condition answers for
+// it. A literal moved past an anchor cannot be told from one deleted while another
+// is added, and is read as the latter (a guard it handed to an existing helper is
+// then a removal a trailer lifts).
 func pairBlank(base, head map[string]*fnRefusals) map[string]string {
 	type pair struct {
 		b, h  string
@@ -827,9 +832,11 @@ func pairBlank(base, head map[string]*fnRefusals) map[string]string {
 					score++
 				}
 			}
+			rank := score * 2
 			if score > 0 || len(now.refs) == 0 {
-				pairs = append(pairs, pair{bk, hk, score})
+				rank++
 			}
+			pairs = append(pairs, pair{bk, hk, rank})
 		}
 	}
 	slices.SortFunc(pairs, func(a, b pair) int {
@@ -861,6 +868,12 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			}
 		}
 	}
+	newBlank := false // a blank literal the head has and neither the base nor a pairing accounts for
+	for key := range head[file] {
+		if blankKey(key) && base[file][key] == nil && !claimed[key] {
+			newBlank = true
+		}
+	}
 	var gone []removal
 	for _, key := range slices.Sorted(maps.Keys(base[file])) {
 		was := base[file][key]
@@ -874,7 +887,12 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			// token for token (not sameBody: a function that gained results keeps its
 			// key, so an unrelated new one with an extra zero is not the same guard).
 			for _, b := range was.refs {
-				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
+				if blankKey(key) && newBlank {
+					// A new blank literal this one could not be paired with (it moved
+					// past an anchor, say) may be it, edited: no unrelated new function
+					// answers for it.
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
+				} else if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
 					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
@@ -1040,6 +1058,24 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
+// splitTrailer reads "<file>:<func>: <reason>" into the key "<file>:<func>" and the
+// reason, both empty for a line without a reason. A function key can hold a colon
+// (a map key `h["a:b"]`), so the reason starts at the first ": " that follows a
+// colon of the key; a line spelled "<file>:<func>:<reason>" keeps splitting at its
+// second colon.
+func splitTrailer(s string) (key, reason string) {
+	if i := strings.Index(s, ": "); i > 0 && strings.Contains(s[:i], ":") {
+		file, fn, _ := strings.Cut(s[:i], ":")
+		key, reason = strings.TrimSpace(file)+":"+strings.TrimSpace(fn), strings.TrimSpace(s[i+2:])
+	} else if parts := strings.SplitN(s, ":", 3); len(parts) == 3 {
+		key, reason = strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+	}
+	if reason == "" {
+		return "", ""
+	}
+	return key, reason
+}
+
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:
 // "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
 // trailer without a reason answers nothing. Of two commits that answer for one
@@ -1051,15 +1087,14 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	}
 	why := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+		key, reason := splitTrailer(line)
+		if key == "" {
 			continue
 		}
 		// git log lists the newest commit first, and its word is the last one: a
 		// reason a later commit corrects must not be answered by the stale one.
-		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
 		if _, said := why[key]; !said {
-			why[key] = strings.TrimSpace(parts[2])
+			why[key] = reason
 		}
 	}
 	return why, nil
@@ -1082,9 +1117,8 @@ func strayTrailers(root, base string) (map[string]bool, error) {
 			if !ok || !strings.EqualFold(strings.TrimSpace(head), trailerKey) {
 				continue
 			}
-			parts := strings.SplitN(rest, ":", 3)
-			if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
-				stray[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = true
+			if key, _ := splitTrailer(strings.TrimSpace(rest)); key != "" {
+				stray[key] = true
 			}
 		}
 	}

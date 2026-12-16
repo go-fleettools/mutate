@@ -3,6 +3,7 @@ package main
 import (
 	"go/ast"
 	"go/parser"
+	"go/token"
 	"testing"
 )
 
@@ -215,5 +216,79 @@ func TestAPairedBlankVarsGuardDoesNotAnswerForADeletedFunction(t *testing.T) {
 	head := blankHead + "var _ = register(func(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\tn++\n\treturn nil\n})\n"
 	if n := blankRemoved(t, base, head); n != 1 {
 		t.Errorf("%d removed, want 1", n)
+	}
+}
+
+const otherFn = "func other(n int) error {\n\tif n < 0 {\n\t\treturn errBad\n\t}\n\treturn nil\n}\n"
+
+// An edited literal that drops its guard and gains another is still that literal:
+// no new function, called by nobody, answers for the guard it lost.
+func TestAnEditedBlankVarGainingAnotherGuardIsNotAnsweredByTheDropOfAnotherFunction(t *testing.T) {
+	big := "func(n int) error {\n\tif n > 100 {\n\t\treturn errors.New(\"big\")\n\t}\n\tn++\n\treturn nil\n}"
+	base := blankHead + "var _ = register(" + probeLit("n < 0", "n++") + ")\n"
+	head := blankHead + "var _ = register(" + big + ")\n\n" + otherFn
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("blank var: %d removed, want 1", n)
+	}
+	baseF := blankHead + "func f" + probeLit("n < 0", "n++")[4:] + "\n"
+	headF := blankHead + "func f" + big[4:] + "\n\n" + otherFn
+	if n := blankRemoved(t, baseF, headF); n != 1 {
+		t.Errorf("named analogue: %d removed, want 1", n)
+	}
+}
+
+// The same across files: an err != nil check dropped, another file's new function has one.
+func TestAnErrCheckDroppedFromABlankVarIsNotAnsweredFromAnotherFile(t *testing.T) {
+	hdr := "package g\n\nimport \"errors\"\n\nfunc register(f func(int) error) bool { return true }\n\nfunc load(n int) error { return nil }\n\n"
+	baseLit := "func(n int) error {\n\terr := load(n)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}"
+	headLit := "func(n int) error {\n\t_ = load(n)\n\tif n > 100 {\n\t\treturn errors.New(\"big\")\n\t}\n\treturn nil\n}"
+	other := "package g\n\nfunc unrelated(f func() error) error {\n\terr := f()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	base := map[string]string{"a.go": hdr + "var _ = register(" + baseLit + ")\n", "b.go": "package g\n"}
+	head := map[string]string{"a.go": hdr + "var _ = register(" + headLit + ")\n", "b.go": other}
+	if n := len(removedInPackage(t, "a.go", base, head)); n != 1 {
+		t.Errorf("%d removed, want 1", n)
+	}
+}
+
+// An edited literal that loses its guard and moves past an unchanged blank var is
+// not answered by an unrelated new function either.
+func TestAnEditedBlankVarMovedPastAnAnchorIsNotAnsweredByAnUnrelatedFunction(t *testing.T) {
+	anchor := "var _ = register(func(n int) error { return nil })\n\n"
+	base := blankHead + anchor + "var _ = register(" + probeLit("n < 0", "n++") + ")\n"
+	head := blankHead + "var _ = register(" + probeBare + ")\n\n" + anchor + otherFn
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("%d removed, want 1", n)
+	}
+}
+
+// Two edited literals share a condition; one keeps the guard and the other drops it.
+func TestPairingTwoEditedBlankVarsWithOneConditionStillFindsTheDrop(t *testing.T) {
+	a := probeLit("n < 0", "n++")
+	b := probeLit("n < 0", "n *= 2")
+	base := blankHead + "var _ = register(" + a + ")\n\nvar _ = register(" + b + ")\n"
+	head := blankHead + "var _ = register(" + probeLit("n < 0", "n += 3") + ")\n\nvar _ = register(func(n int) error {\n\tn *= 4\n\treturn nil\n})\n"
+	if n := blankRemoved(t, base, head); n != 1 {
+		t.Errorf("%d removed, want 1", n)
+	}
+}
+
+// foreignNode is a node go/printer does not know: printing it fails.
+type foreignNode struct{}
+
+func (foreignNode) Pos() token.Pos { return token.NoPos }
+func (foreignNode) End() token.Pos { return token.NoPos }
+
+// A node the printer refuses still gets a hash, stable and distinct from a
+// printable one's, so a refusal to print is never a panic or an empty key.
+func TestShapeHashOfANodeThePrinterRefusesIsStable(t *testing.T) {
+	a, b := shapeHash(&foreignNode{}), shapeHash(&foreignNode{})
+	if a != b || len(a) != 16 {
+		t.Errorf("hash %q then %q, want one stable 16-digit key", a, b)
+	}
+	if a == "cbf29ce484222325" { // FNV-1a of nothing: the error text is part of the key
+		t.Errorf("an unprintable node hashes like an empty one")
+	}
+	if a == shapeHash(mustExpr(t, "a < b")) {
+		t.Errorf("an unprintable node hashes like a printable one")
 	}
 }
