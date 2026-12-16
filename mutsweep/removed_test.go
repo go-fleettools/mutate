@@ -369,7 +369,7 @@ func neverCalled(xs []int) error {
 		{
 			name: "a refusal in a package-level function literal",
 			base: map[string]string{"g.go": literal}, head: map[string]string{"g.go": literalGone},
-			removed: []string{"g.go:(package level)  if n < 0"},
+			removed: []string{"g.go:(package level) check  if n < 0"},
 		},
 		{
 			name:    "the function itself is deleted: a removal",

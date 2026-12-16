@@ -356,3 +356,37 @@ func TestJudgedFilesZKeepsAWhiteSpaceName(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A function key can hold a colon (a map key `h["a:b"]`): the trailer that names it
+// is read whole, its reason after the first ": " that follows the key.
+func TestATrailerKeyHoldingAColonIsReadWhole(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
+		"-m", "Refusal-Removed: g.go:(package level) h[\"a:b\"]: why: because\nRefusal-Removed: g.go:Plain:short")
+	root, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err := removalTrailers(root, base)
+	if err != nil || len(why) != 2 || why["g.go:(package level) h[\"a:b\"]"] != "why: because" || why["g.go:Plain"] != "short" {
+		t.Errorf("trailers %q, %v", why, err)
+	}
+}
+
+func TestTrailerLineSplit(t *testing.T) {
+	for _, c := range []struct{ in, key, reason string }{
+		{"g.go:Total: the caller", "g.go:Total", "the caller"},
+		{"g.go:Total:short", "g.go:Total", "short"},
+		{"g.go:Total:", "", ""},
+		{"g.go:Total", "", ""},
+		{"g.go : Total : spaced", "g.go:Total", "spaced"},
+		{"g.go:h[\"a:b\"]: r: s", "g.go:h[\"a:b\"]", "r: s"},
+		{"g.go:Total:short reason: detail", "g.go:Total", "short reason: detail"},
+		{"g.go:(package level) h[\"a: b\"]: why", "g.go:(package level) h[\"a: b\"]", "why"},
+		{"g.go:h[\"a\\\":b\"]: why", "g.go:h[\"a\\\":b\"]", "why"},
+		{"g.go:h[\"a:b: why", "", ""},
+	} {
+		if k, r := splitTrailer(c.in); k != c.key || r != c.reason {
+			t.Errorf("%q: key %q reason %q, want %q %q", c.in, k, r, c.key, c.reason)
+		}
+	}
+}

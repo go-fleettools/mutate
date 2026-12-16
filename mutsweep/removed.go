@@ -55,8 +55,18 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions, so two types
-//     with a method of one name are one candidate: this errs toward allowing.
+//   - a callee is found by its NAME among the package's functions, so `a.Close()`
+//     on one type is a call of the `Close` of another type: this errs toward
+//     allowing, and it has effect since selector calls are followed. A selector
+//     whose qualifier no declaration binds, and that no file the build selects declares
+//     at package level, is an import (the spec forbids one name in both blocks): it is
+//     never a local callee, whatever the package calls itself; the one exception is
+//     `error.Error`, the only predeclared name with a method set and its only
+//     method, read as the type's (`error.Run` is an import whose package is named
+//     error); an import renamed to error is always an import. A file the build leaves out is judged
+//     by its own names alone (erring toward refusing). A push that adds a package-level
+//     declaration named like an import (code that does not compile) hides a deletion
+//     the same way: the name reads as local.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -66,6 +76,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -75,6 +86,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"maps"
@@ -148,6 +160,12 @@ type fnRefusals struct {
 	bare  string // the name a call spells
 	refs  []ref
 	calls []string // the names it calls
+	// method is a function with a receiver: the only kind a selector call (".m")
+	// can name on the package's own types.
+	method bool
+	// ord is the rank, among the func literals of the blank vars of the file taken in
+	// source order, of a blank var's literal (pairBlank); 0 for anything else.
+	ord int
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -387,8 +405,185 @@ func sameBody(base, head ref) bool {
 	return true
 }
 
-// funcsOf groups the refusals of one file by their function.
+// bodyCalls is the names fd's body calls that can run, a local closure or parameter
+// excepted.
+func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
+	var out []string
+	locals := localNames(fd)
+	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+			return // a local closure or parameter, not the package's function
+		}
+		fun := c.Fun
+		for {
+			if ix, ok := fun.(*ast.IndexExpr); ok {
+				fun = ix.X
+			} else if il, ok := fun.(*ast.IndexListExpr); ok {
+				fun = il.X
+			} else {
+				break
+			}
+		}
+		if sel, ok := fun.(*ast.SelectorExpr); ok {
+			// pkg.F is a function of another package, whatever this one names its methods.
+			// Obj is nil for a name no declaration of this file binds (an import, or a
+			// package-level name of any file): a local variable or parameter of the
+			// same name is not the import, and neither is a name the package declares
+			// (the spec keeps the file and package blocks apart) or `error`
+			// (`error.Error`): of the predeclared identifiers only the type error has a
+			// method set, so it alone can be X in X.M; any other predeclared name
+			// (copy, max, print...) there is an unrenamed import's package name.
+			// An import the file renames explicitly (aliases) is always the import:
+			// `error "x"` shadows the predeclared error in that file.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (id.Name != "error" || sel.Sel.Name != "Error")) {
+				return
+			}
+		}
+		out = append(out, calleeName(c.Fun))
+	})
+	return out
+}
+
+// importAliases is the names the imports of f rename explicitly in f (always the
+// import, even when the name is predeclared).
+func importAliases(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, im := range f.Imports {
+		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
+			out[im.Name.Name] = true
+		}
+	}
+	return out
+}
+
+// declaredNames is the package-level names a file declares: its funcs (not methods,
+// not init), vars, consts and types. The spec forbids a name in the file block (an
+// import) and the package block both, so a qualifier that is none of them, in any
+// file of the package, is an import whatever the package it names calls itself.
+func declaredNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				out[d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out[n.Name] = true
+					}
+				case *ast.TypeSpec:
+					out[s.Name.Name] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// shapeHash is a hash of what an expression says -- every token it prints,
+// operators, slice bounds and statement keywords included -- and nothing of where
+// it sits: it is the go/printer text of the node under a file set that knows no
+// position, so moving the node, or inserting a line before it, leaves it unchanged.
+func shapeHash(n ast.Node) string {
+	h := fnv.New64a()
+	cfg := printer.Config{Mode: printer.RawFormat, Tabwidth: 8}
+	// go/printer fails only on a node that is no expression, statement or
+	// declaration; it is only given a parsed expression, which it always prints,
+	// and a hash writer never fails.
+	_ = cfg.Fprint(h, token.NewFileSet(), n)
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
+// litKeys names every func literal of a package-level declaration by the var it
+// initialises and where in the initialiser it sits, by something that survives an
+// entry being inserted or deleted beside it: `(package level) h["a"]` for a map key
+// (or struct field `h.Name`, or a constant's name), `h(0)` for the first argument of
+// a call, and a position (`h[1]`) only where nothing names the element (a slice).
+// A blank var (`var _ = register(func...)`) has no name: it is `_<hash>` of its
+// initialiser's shape (shapeHash, every printed token), and a `#N` tells apart
+// identical ones. Editing one changes its hash, so removedFrom re-pairs it (pairBlank);
+// the price is that an honest edit of such a guard's condition (n < 0 to n <= 0)
+// reads as a removal, which a Refusal-Removed trailer lifts.
+// What a literal calls then answers for the guards of that literal only, and a
+// sibling that moves does not change which guard is whose. funcsOf and callEdges
+// both key on it.
+func litKeys(gd *ast.GenDecl) map[*ast.FuncLit]string {
+	out := map[*ast.FuncLit]string{}
+	used := map[string]int{}
+	var visit func(n ast.Node, key string)
+	visit = func(n ast.Node, key string) {
+		ast.Inspect(n, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.FuncLit); ok {
+				if used[key]++; used[key] > 1 {
+					out[lit] = key + "#" + fmt.Sprint(used[key]-1)
+				} else {
+					out[lit] = key
+				}
+				return false
+			}
+			switch n := n.(type) {
+			case *ast.CompositeLit:
+				for i, el := range n.Elts {
+					at := "[" + fmt.Sprint(i) + "]"
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						switch k := kv.Key.(type) {
+						case *ast.BasicLit:
+							at = "[" + k.Value + "]"
+						case *ast.Ident:
+							at = "." + k.Name
+						}
+						el = kv.Value
+					}
+					visit(el, key+at)
+				}
+				return false
+			case *ast.CallExpr:
+				visit(n.Fun, key+"()")
+				for i, a := range n.Args {
+					visit(a, key+"("+fmt.Sprint(i)+")")
+				}
+				return false
+			}
+			return true
+		})
+	}
+	for _, s := range gd.Specs {
+		vs, ok := s.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for i, v := range vs.Values {
+			name := vs.Names[0].Name
+			if i < len(vs.Names) {
+				name = vs.Names[i].Name
+			}
+			if name == "_" {
+				// A blank var is named by nothing: not by its name (every one is
+				// `_`, so separate declarations would share a key) and not by its
+				// place (an entry inserted before it would shift it). What it IS
+				// names it: a hash of the initialiser's shape, so two blank vars
+				// of different content never meet, and a `#N` only separates
+				// literally identical ones, which are interchangeable.
+				name += "<" + shapeHash(v) + ">"
+			}
+			visit(v, packageLevel+" "+name)
+		}
+	}
+	return out
+}
+
+// funcsOf groups the refusals of one file by their function, knowing only the
+// package-level names that file declares.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
+	return funcsIn(dir, name, src, nil)
+}
+
+// funcsIn is funcsOf given the package-level names of the other files of the package.
+func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments)
 	if err != nil {
@@ -405,6 +600,16 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
+	type litSpan struct {
+		lit *ast.FuncLit
+		key string
+	}
+	var lits []litSpan
+	blanks := 0
+	pkgs := map[string]bool{}
+	maps.Copy(pkgs, siblings)
+	maps.Copy(pkgs, declaredNames(f))
+	aliases := importAliases(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -416,15 +621,30 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
-			if fd.Body == nil {
-				continue
+			fr.method = fd.Recv != nil
+			if fd.Body != nil {
+				fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
 			}
-			locals := localNames(fd)
-			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
-				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
-					return // a local closure or parameter, not the package's function
+		}
+		// A func literal of a package-level var is a function of its own (litKeys):
+		// what IT calls answers for the guards IT had, not what a sibling calls.
+		if gd, ok := d.(*ast.GenDecl); ok {
+			keys := litKeys(gd)
+			addLit := func(lit *ast.FuncLit) {
+				fr := get(keys[lit], packageLevel)
+				if blankKey(keys[lit]) && fr.ord == 0 {
+					blanks++
+					fr.ord = blanks
 				}
-				fr.calls = append(fr.calls, calleeName(c.Fun))
+				fr.calls = append(fr.calls, bodyCalls(&ast.FuncDecl{Type: lit.Type, Body: lit.Body}, pkgs, aliases)...)
+				lits = append(lits, litSpan{lit, keys[lit]})
+			}
+			ast.Inspect(gd, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.FuncLit); ok {
+					addLit(lit)
+					return false
+				}
+				return true
 			})
 		}
 	}
@@ -437,8 +657,14 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			continue // a guard that cannot fire refuses nothing
 		}
 		fr, in := out[packageLevel], ""
+		for _, l := range lits {
+			// By offset, not line: two literals on one line are two functions.
+			if ifs.Pos() >= l.lit.Pos() && ifs.Pos() < l.lit.End() {
+				fr = out[l.key]
+			}
+		}
 		for _, fd := range decls {
-			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
+			if ifs.Pos() >= fd.Pos() && ifs.Pos() < fd.End() {
 				fr = get(funcKey(fd), fd.Name.Name)
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
@@ -488,8 +714,12 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			for _, c := range byName[name] {
-				if seen[c] {
+			// A selector call (".m") names a method of the package's own types, never
+			// one of its plain functions (os.Getenv is not func Getenv); a bare call
+			// names a plain function, never a method.
+			bare, selector := strings.CutPrefix(name, ".")
+			for _, c := range byName[bare] {
+				if seen[c] || selector != c.method {
 					continue
 				}
 				seen[c] = true
@@ -553,29 +783,105 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	return gone
 }
 
+// blankKey says whether a function key is that of a literal of a blank var
+// (`var _ = register(func...)`), named by what it says (litKeys), so an edit of it
+// renames it.
+func blankKey(key string) bool { return strings.HasPrefix(key, packageLevel+" _<") }
+
+// pairBlank pairs the blank-var literals of a file's base that the head no longer
+// has under their key (they were edited, so they were renamed) with the head's new
+// ones, the likeliest first: what shares most refusal conditions. A pair is judged
+// like a function that kept its name, with its callees, which is what a named
+// function gets; a literal left unpaired is a function that is gone.
+//
+// A literal is paired only within a gap, between the same literals both sides still
+// have under their key (the anchors), and by SOURCE ORDER: the i-th edited literal
+// of a gap with the i-th new one. What a literal holds never picks its partner (a
+// new registration that happens to hold the guard must not take the place of the
+// edited one that lost it, nor a guard hop to a sibling); when a gap holds as many
+// edited literals as new ones they are paired, otherwise none is, and removedFrom
+// then refuses, as a literal moved past an anchor cannot be told from one deleted
+// while another is added (a guard it handed to an existing helper is then a removal
+// a trailer lifts).
+func pairBlank(base, head map[string]*fnRefusals) map[string]string {
+	// gaps lists, per gap, the keys of a side's literals the other side does not have
+	// under that key, in source order.
+	gaps := func(side, other map[string]*fnRefusals) map[int][]string {
+		var lone []string
+		for k := range side {
+			if blankKey(k) && other[k] == nil {
+				lone = append(lone, k)
+			}
+		}
+		slices.SortFunc(lone, func(a, b string) int { return cmp.Compare(side[a].ord, side[b].ord) })
+		out := map[int][]string{}
+		for _, k := range lone {
+			n := 0
+			for a, fr := range side {
+				if blankKey(a) && other[a] != nil && fr.ord < side[k].ord {
+					n++
+				}
+			}
+			out[n] = append(out[n], k)
+		}
+		return out
+	}
+	was, now := gaps(base, head), gaps(head, base)
+	out := map[string]string{}
+	for g, bs := range was {
+		hs := now[g]
+		if len(hs) != len(bs) {
+			continue
+		}
+		for i, bk := range bs {
+			out[bk] = hs[i]
+		}
+	}
+	return out
+}
+
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
 	byName := map[string][]*fnRefusals{}
+	paired := pairBlank(base[file], head[file])
+	claimed := map[string]bool{}
+	for _, hk := range paired {
+		claimed[hk] = true
+	}
 	var pool []ref // the refusals of functions the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
 			byName[fn.bare] = append(byName[fn.bare], fn)
-			if base[f][key] == nil {
+			if base[f][key] == nil && !(f == file && claimed[key]) {
 				pool = append(pool, fn.refs...)
 			}
+		}
+	}
+	newBlank := false // a blank literal the head has and neither the base nor a pairing accounts for
+	for key := range head[file] {
+		if blankKey(key) && base[file][key] == nil && !claimed[key] {
+			newBlank = true
 		}
 	}
 	var gone []removal
 	for _, key := range slices.Sorted(maps.Keys(base[file])) {
 		was := base[file][key]
 		now := head[file][key]
+		if now == nil && paired[key] != "" {
+			now = head[file][paired[key]]
+		}
 		if now == nil {
 			// The function is gone, renamed, or moved to another file: its
 			// refusals are answered only by the same refusal in a NEW function,
 			// token for token (not sameBody: a function that gained results keeps its
 			// key, so an unrelated new one with an extra zero is not the same guard).
 			for _, b := range was.refs {
-				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
+				if blankKey(key) && newBlank {
+					// A new blank literal this one could not be paired with (it moved
+					// past an anchor, say) may be it, edited: no unrelated new function
+					// answers for it.
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
+				} else if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
 					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
 				}
 			}
@@ -669,15 +975,39 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
+	// Which files the build selects, then the package-level names of THOSE files
+	// (one that does not parse names nothing): a qualifier among them is no import
+	// (see declaredNames). A file the build leaves out declares nothing the package
+	// has, so it never hides an import of a selected file.
+	built := map[string]bool{}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
 			return pkgRead{}, &parseError{n, err}
 		}
+		built[n] = ok
+	}
+	declared := map[string]bool{}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		if !built[n] {
+			continue
+		}
+		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
+			maps.Copy(declared, declaredNames(f))
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		ok := built[n]
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		// It is judged by its own names alone (it may not see the others'): an
+		// unknown qualifier is then an import, which errs toward refusing.
+		siblings := declared
+		if !ok {
+			siblings = nil
+		}
+		funcs, err := funcsIn(dir, path.Base(n), all[n], siblings)
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
@@ -717,6 +1047,32 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
+// splitTrailer reads "<file>:<func>: <reason>" into the key "<file>:<func>" and the
+// reason, both empty for a line without a reason. The key is split at its second
+// colon, as ever, except that a colon inside a double-quoted string of the function
+// part does not count: a map key is `h["a:b"]` or `h["a: b"]`, and the reason is
+// whatever follows the first colon outside quotes (so a reason holding ": " is kept).
+func splitTrailer(s string) (key, reason string) {
+	// Without a colon rest is empty, the scan below finds no key, and nothing is returned.
+	file, rest, _ := strings.Cut(s, ":")
+	quoted := false
+	for i := 0; i < len(rest); i++ {
+		switch {
+		case rest[i] == '\\' && quoted:
+			i++
+		case rest[i] == '"':
+			quoted = !quoted
+		case rest[i] == ':' && !quoted:
+			key = strings.TrimSpace(file) + ":" + strings.TrimSpace(rest[:i])
+			if reason = strings.TrimSpace(rest[i+1:]); reason == "" {
+				return "", ""
+			}
+			return key, reason
+		}
+	}
+	return "", ""
+}
+
 // removalTrailers reads the Refusal-Removed trailers of the pushed commits:
 // "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
 // trailer without a reason answers nothing. Of two commits that answer for one
@@ -728,15 +1084,14 @@ func removalTrailers(root, base string) (map[string]string, error) {
 	}
 	why := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
+		key, reason := splitTrailer(line)
+		if key == "" {
 			continue
 		}
 		// git log lists the newest commit first, and its word is the last one: a
 		// reason a later commit corrects must not be answered by the stale one.
-		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
 		if _, said := why[key]; !said {
-			why[key] = strings.TrimSpace(parts[2])
+			why[key] = reason
 		}
 	}
 	return why, nil
@@ -759,9 +1114,8 @@ func strayTrailers(root, base string) (map[string]bool, error) {
 			if !ok || !strings.EqualFold(strings.TrimSpace(head), trailerKey) {
 				continue
 			}
-			parts := strings.SplitN(rest, ":", 3)
-			if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
-				stray[strings.TrimSpace(parts[0])+":"+strings.TrimSpace(parts[1])] = true
+			if key, _ := splitTrailer(strings.TrimSpace(rest)); key != "" {
+				stray[key] = true
 			}
 		}
 	}
