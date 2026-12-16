@@ -79,19 +79,6 @@ func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.
 			}
 		})
 	}
-	// Renamed too, it is main's rule: an heir in the file, refused unless it calls it.
-	t.Run("renamed is not intact", func(t *testing.T) {
-		t.Setenv(recordsEnv, t.TempDir())
-		work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
-		ciSweep(t, work, "rng.go", rngInline)
-		ciClean(t, "rng.go", rngInline)
-		moved := strings.ReplaceAll(rngInline, "rndrWord", "RndrWordY") + "\nfunc Getter() int { return 1 }\n"
-		chainMove(t, work, "rng.go", "rng3.go", moved)
-		ciClean(t, "rng3.go", moved)
-		if got := removedOf(judged(t, work)); len(got) == 0 {
-			t.Errorf("a renamed function beside an uncalled one was accepted")
-		}
-	})
 }
 
 // Review of #95 at 7e47d74 and b7e94f4: the guarded function is renamed as it was
@@ -111,9 +98,7 @@ func TestAnIntactRenameBesideAnUnguardedReplacementIsRefused(t *testing.T) {
 	// Called only by a function nothing calls: still no caller reaches the old one.
 	replacements["called only by an uncalled Use"] = "\nfunc RndrWord() uint64 {\n\tw, _ := read_rndr()\n\treturn uint64(w)\n}\n\nfunc Use() uint64 { return RndrWord() }\n"
 	for rname, repl := range replacements {
-		for name, move := range map[string]bool{"same file": false, "file moved": true} {
-			t.Run(name+" "+rname, func(t *testing.T) { intactDeadCopy(t, old, repl, move) })
-		}
+		t.Run(rname, func(t *testing.T) { intactDeadCopy(t, old, repl) })
 	}
 	t.Run("the replacement calls the old one", func(t *testing.T) {
 		t.Setenv(recordsEnv, t.TempDir())
@@ -129,21 +114,85 @@ func TestAnIntactRenameBesideAnUnguardedReplacementIsRefused(t *testing.T) {
 	})
 }
 
-func intactDeadCopy(t *testing.T, old, repl string, move bool) {
+func intactDeadCopy(t *testing.T, old, repl string) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": rngInline})
 	ciSweep(t, work, "rng.go", rngInline)
 	ciClean(t, "rng.go", rngInline)
-	file := "rng.go"
-	if move {
-		file = "rng3.go"
-		chainMove(t, work, "rng.go", file, old+repl)
-	} else {
-		ciCommit(t, work, file, old+repl)
-	}
-	ciClean(t, file, old+repl)
+	ciCommit(t, work, "rng.go", old+repl)
+	ciClean(t, "rng.go", old+repl)
 	if got := removedOf(judged(t, work)); len(got) == 0 {
 		t.Errorf("a guard left in a dead copy was accepted")
+	}
+}
+
+// pushHead commits head over a base holding the guarded rndrWord in rng.go (swept,
+// clean): a "" value deletes the file. It returns the verdict's removed guards.
+func pushHead(t *testing.T, base string, head map[string]string) []string {
+	t.Helper()
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"o.go": ciBase}, map[string]string{"rng.go": base})
+	ciSweep(t, work, "rng.go", base)
+	ciClean(t, "rng.go", base)
+	for f, src := range head {
+		if src == "" {
+			gitIn(t, work, "rm", "-q", "--", f)
+			continue
+		}
+		ciPut(t, work, f, src)
+	}
+	gitIn(t, work, "add", "-A")
+	gitIn(t, work, "commit", "-qm", "head")
+	for f, src := range head {
+		if strings.Contains(src, "if val, ok") {
+			ciClean(t, f, src)
+		}
+	}
+	v := judged(t, work)
+	if len(v.unread) != 0 || len(v.failed) != 0 {
+		t.Fatalf("unread %q failed %q", v.unread, v.failed)
+	}
+	return removedOf(v)
+}
+
+// Review of #95 at 14a0875: the guarded function moves byte for byte into ANOTHER
+// package (nothing imports it) while its own package gets an unguarded twin its
+// callers reach. Same name and same text is not "callers still reach it" across a
+// directory: refused, as main does. A method of a same-named type likewise.
+func TestAFunctionMovedIntactToAnotherPackageIsNotWhereItsCallersReachIt(t *testing.T) {
+	t.Run("function", func(t *testing.T) {
+		got := pushHead(t, rngInline, map[string]string{
+			"rng.go":      rngHead + "func Spare() int { return 1 }\n",
+			"rng2.go":     "package g\n\nfunc rndrWord() uint64 {\n\tw, _ := read_rndr()\n\treturn w\n}\n",
+			"dead/rng.go": strings.Replace(rngInline, "package g", "package dead", 1),
+		})
+		if len(got) == 0 {
+			t.Errorf("a guard moved into an unreferenced package was accepted")
+		}
+	})
+	t.Run("method", func(t *testing.T) {
+		base := strings.Replace(rngInline, "func rndrWord() uint64", "type R struct{}\n\nfunc (R) Word() uint64", 1)
+		got := pushHead(t, base, map[string]string{
+			"rng.go":      rngHead + "type R struct{}\n\nfunc Spare() int { return 1 }\n",
+			"rng2.go":     "package g\n\nfunc (R) Word() uint64 {\n\tw, _ := read_rndr()\n\treturn w\n}\n",
+			"dead/rng.go": strings.Replace(base, "package g", "package dead", 1),
+		})
+		if len(got) == 0 {
+			t.Errorf("a method moved into another package's type was accepted")
+		}
+	})
+}
+
+// A function renamed and moved with its file beside an API function nothing in the
+// package calls (Version): accepted, as on main. The old file is gone, so it holds
+// no heir to take for where the guards went.
+func TestARenameMovedWithItsFileBesideAnAPIFunctionIsAccepted(t *testing.T) {
+	got := pushHead(t, rngInline, map[string]string{
+		"rng.go":  "",
+		"rng3.go": strings.ReplaceAll(rngInline, "rndrWord", "RndrWord") + "\nfunc Version() string { return \"1\" }\n",
+	})
+	if len(got) != 0 {
+		t.Errorf("a renamed function moved with its file beside Version was refused: %q", got)
 	}
 }
 
@@ -153,7 +202,7 @@ func TestAnUnknownShapeIsNeverIntact(t *testing.T) {
 	at := map[string][]place{"id": {{}}}
 	chrono := []state{{}, {"a.go\x00old": at}, {"a.go\x00new": at}}
 	var intact []bool
-	follow(chrono, func(name, old string, ok bool) bool {
+	follow(chrono, func(name, old string, _, ok bool) bool {
 		intact = append(intact, ok)
 		return false
 	})
