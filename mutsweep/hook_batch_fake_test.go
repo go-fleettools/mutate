@@ -44,6 +44,13 @@ func TestGitBlobsRefusesAnOutputThatIsNotWhatWasAsked(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeGit(t, c.out)
+			// A guard removed makes gitBlobs index past its output and panic: say it
+			// as a failed assertion, not a crash of the whole test binary.
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("gitBlobs panicked on %q: %v, want an error containing %q", c.out, r, c.want)
+				}
+			}()
 			got, err := gitBlobs(t.TempDir(), c.ids)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("gitBlobs = %q, %v, want an error containing %q", got, err, c.want)
