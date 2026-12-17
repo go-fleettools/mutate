@@ -48,11 +48,11 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 		return root, "", err
 	}
 	if _, err := gitOut(root, "cat-file", "-e", tip+"^{commit}"); err != nil {
-		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, tip[:7], remote)
+		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, shortOid(tip), remote)
 	}
 	out, err := gitOut(root, "merge-base", "HEAD", tip)
 	if err != nil {
-		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", tip[:7], err)
+		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
 	return root, strings.TrimSpace(string(out)), nil
 }
@@ -128,6 +128,16 @@ func parseTip(out string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("the remote has no HEAD to compare with (an empty remote, or a HEAD on a branch it does not hold)")
+}
+
+// shortOid is the first seven characters of an object name, for a message. It
+// never slices past the end: a refusal that panics on a short or empty name is no
+// refusal, and hides which guard fired.
+func shortOid(s string) string {
+	if len(s) > 7 {
+		return s[:7]
+	}
+	return s
 }
 
 // isOid is a full-length SHA-1 or SHA-256 object name in lower-case hexadecimal.

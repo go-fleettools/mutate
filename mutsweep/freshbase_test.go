@@ -295,3 +295,17 @@ func TestDefaultPushRemoteFollowsGitsOwnOrder(t *testing.T) {
 		t.Errorf("detached, nothing configured: %q, want origin", got)
 	}
 }
+
+func TestShortOidNeverSlicesPastTheEnd(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"abc", "abc"},
+		{"abcdefg", "abcdefg"},
+		{"abcdefgh", "abcdefg"},
+		{strings.Repeat("a", 40), "aaaaaaa"},
+	} {
+		if got := shortOid(tc.in); got != tc.want {
+			t.Errorf("shortOid(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
