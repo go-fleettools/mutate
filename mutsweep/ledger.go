@@ -21,9 +21,9 @@ package main
 //     another branch's guard) removes nothing. ONE exception, and only for the
 //     dropped commits: an entry a sweep CAUGHT cleanly (every result at its line a
 //     caught, under an exit set with no runner status in it) is not counted from a
-//     dropped commit that no remote ref reaches, which is work never published. A
-//     commit of base..HEAD, and a dropped commit a remote ref reaches, count it as
-//     any entry.
+//     dropped commit the push log (pushlog.go) proves never pushed, which is work
+//     never published. A commit of base..HEAD, and a dropped commit the log cannot
+//     vouch for, count it as any entry.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -82,8 +82,16 @@ package main
 //     test, a sweep that catches, and an `amend` that drops both, is not refused
 //     (mutate#103, first review). Bounded to what was never pushed and never in
 //     base..HEAD; the owner accepts it, or the push-time re-check of the catch is
-//     the follow-up. "Published" is a remote-TRACKING ref that reaches the commit:
-//     one never fetched or pushed from this clone is not seen.
+//     the follow-up. "Never pushed" rests on POSITIVE evidence (pushlog.go), never
+//     on the absence of a remote-tracking ref (a single-branch clone, a push by
+//     URL, `branch -dr` and `fetch --prune` leave none): the push log that the gate
+//     keeps in the git directory exists, was begun (by the first clean catch filed
+//     or push let through) no later than the commit was made, and no tip it holds
+//     reaches the commit. A commit made before the log began, and a log that is
+//     missing or unreadable, are published. A push that did not pass the gate is not
+//     in the log, so such a push after the log began is not seen.
+//   - a clean catch is keyed on the function it was caught in as well as the guard's
+//     condition and body: the same guard in another function is not exempted.
 //   - a verdict is trusted only from a record that carries its exit sets and holds
 //     no runner status among its caught ones (record.suspectCaught); an entry a
 //     version-0 record or a suspect set filed counts as any other.
@@ -173,6 +181,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-fleettools/mutate/internal/exitset"
@@ -390,6 +399,12 @@ func fileInLedger(root, branch string, add, held []ledgerEntry) error {
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
 		return err
+	}
+	// A clean catch is only ever exempted by a push log begun before the commit it
+	// exempts (pushlog.go): beginning one here is what lets a later commit be a draft.
+	// A log that cannot be written is no evidence, and published is what that means.
+	if len(held) > 0 {
+		_ = appendPushLog(common, nil)
 	}
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }
@@ -1747,18 +1762,21 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return nil, err
 	}
-	asked, soft := map[string]bool{}, map[string]bool{}
+	asked, branchAsked, soft := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, entries := range l.Branches {
 		for _, e := range entries {
-			asked[e.Cond+"\x00"+e.Body] = true
+			id := e.Cond + "\x00" + e.Body
+			asked[id], branchAsked[id] = true, true
 		}
 	}
-	// A content only a sweep CAUGHT cleanly asked about is asked too, but a dropped
-	// commit that no remote ref reaches, and only that, is no copy of it (published).
+	// A content only a sweep CAUGHT cleanly asked about is asked too, but in the
+	// function it was caught in, and only a dropped commit that was never pushed
+	// (published) is no copy of it: the same guard in another function was not swept.
 	for _, entries := range l.Caught {
 		for _, e := range entries {
 			id := e.Cond + "\x00" + e.Body
-			soft[id] = soft[id] || !asked[id]
+			in := e.File + "\x00" + e.Fn + "\x00" + id // the key of a state: file, function, content
+			soft[in] = soft[in] || !branchAsked[id]
 			asked[id] = true
 		}
 	}
@@ -1836,11 +1854,32 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
-	// published says whether a remote ref reaches the commit: it was pushed once.
-	// A git that cannot answer says yes, so the entry counts: the refusal stands.
+	// published says whether the commit may have been pushed. It is NO only on
+	// positive evidence (pushlog.go): the push log exists, was begun no later than
+	// the commit was made, and no tip it holds reaches the commit; and no remote ref
+	// of this clone does either. A log or a git that cannot answer says yes, so the
+	// entry counts: the refusal stands.
+	common, cerr := commonDir(root)
+	var since int64
+	var tips []string
+	if cerr == nil {
+		since, tips, cerr = readPushLog(common)
+	}
 	published := func(c string) bool {
+		if cerr != nil {
+			return true
+		}
+		made, err := t.git("show", "-s", "--format=%ct", c)
+		if when, perr := strconv.ParseInt(strings.TrimSpace(string(made)), 10, 64); err != nil || perr != nil || when <= since {
+			return true
+		}
 		out, err := t.git("for-each-ref", "--count=1", "--contains", c, "refs/remotes")
-		return err != nil || len(bytes.TrimSpace(out)) > 0
+		if err != nil || len(bytes.TrimSpace(out)) > 0 {
+			return true
+		}
+		// What `c` has that no logged tip has: nothing when a tip reaches it.
+		out, err = t.git(slices.Concat([]string{"rev-list", "--max-count=1", c, "--not"}, tips, []string{"--"})...)
+		return err != nil || len(bytes.TrimSpace(out)) == 0
 	}
 	dropped, err := t.drops(loose)
 	if err != nil {
@@ -1877,7 +1916,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			var most state
 			lacks, when := 0, 0
 			for i, st := range held {
-				if soft[id] && i >= len(commits) {
+				if soft[fn+"\x00"+id] && i >= len(commits) { // fn is file NUL function
 					if !published(loose[i-len(commits)]) {
 						continue
 					}

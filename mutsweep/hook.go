@@ -861,6 +861,11 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	// The push is let through: log its tips, the evidence that a commit was pushed
+	// (pushlog.go). A log that cannot be written leaves the commits published.
+	for _, ps := range pushes {
+		_ = recordPush(ps.dir)
+	}
 	var msg []string
 	if len(waived) > 0 {
 		msg = append(msg, "mutsweep gate WAIVED by "+skipEnv+"=1 — pushed unswept: "+strings.Join(waived, ", "))

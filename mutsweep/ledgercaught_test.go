@@ -30,6 +30,7 @@ func sweptNewAs(t *testing.T, vs ...verdict) string {
 // (amended away here) that no remote ref reaches.
 func TestACaughtGuardInACommitAmendedAwayBeforeAnyPushRemovesNothing(t *testing.T) {
 	work := sweptNewAs(t, caught)
+	logBegunLongAgo(t, work)
 	commitNew(t, work, newUnguarded, "--amend")
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {
 		t.Errorf("removed %q unread %q", removedOf(v), v.unread)
@@ -38,6 +39,7 @@ func TestACaughtGuardInACommitAmendedAwayBeforeAnyPushRemovesNothing(t *testing.
 
 func TestAWholeFileOfCaughtGuardsAmendedAwayBeforeAnyPushRemovesNothing(t *testing.T) {
 	work := sweptNewAs(t, caught)
+	logBegunLongAgo(t, work)
 	gitIn(t, work, "rm", "-q", "n.go")
 	gitIn(t, work, "commit", "--amend", "--allow-empty", "-m", "drop it")
 	if v := judged(t, work); len(v.removed) != 0 || len(v.unread) != 0 {

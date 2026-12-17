@@ -807,13 +807,21 @@ are no part of it.
   remove nothing.
 * One exception, for **dropped** commits only: an entry every result of whose
   sweep was a clean catch (`caught`, under an exit set with no runner status in
-  it) is not counted from a dropped commit that no remote ref reaches, which is
-  work never published. A commit of base..HEAD, a dropped commit a remote-tracking
-  ref reaches, an entry that survived, hung, panicked or was unread, an entry of an
+  it) is not counted from a dropped commit that was never pushed, and the entry is
+  keyed on its function as well as its content. "Never pushed" rests on positive
+  evidence, never on the absence of a tracking ref: a push log in the git dir
+  (`mutsweep-pushes`), begun by the first clean catch filed or the first push the
+  gate let through, holds every branch tip it let through. A commit is a draft only
+  if the log exists, was begun no later than the commit was made, and neither a
+  logged tip nor a remote-tracking ref reaches it. A missing or unreadable log, a
+  commit older than the log, and a read error all count as published. A commit of
+  base..HEAD, an entry that survived, hung, panicked or was unread, an entry of an
   older mutsweep, and one a sweep filed under `-caught-exit` with a runner status
   (64-78, 126 and above) all count as before. Limit: the test that caught the
   guard is not asked about again, so guard and test amended away together before
-  any push are not refused.
+  any push are not refused. A push that did not pass through the gate (a plain
+  `git push` in a terminal) is not in the log: such a commit, made after the log
+  began, is taken for a draft.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
