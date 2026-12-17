@@ -6,8 +6,9 @@ package main
 // a case to it.
 //
 //  1. A guard IS its content (its normalised condition and the tokens of its body,
-//     ref.id) IN ITS FUNCTION: the file and the function that hold it (state). Line,
-//     branch name and the commit an entry was filed at are never part of it. A copy
+//     ref.id) IN ITS FUNCTION: the file and the function that hold it (state). Line
+//     is never part of it; the branch name and the commit a sweep ran at are part of
+//     the VERDICT a sweep filed (3b), never of the entry that counts. A copy
 //     of the content in another function, or in a file the build leaves out, is
 //     another guard or none: it never stands for this one.
 //  2. base is the merge base with the remote's default branch; the push is the
@@ -19,6 +20,22 @@ package main
 //     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
 //     reach a commit, are never asked. Anything else (a draft never committed,
 //     another branch's guard) removes nothing.
+//     3b. A copy that ONLY a dropped (never pushed) commit held counts only when the
+//     last DELETION sweep of that guard, at that body, on THIS branch, found it not
+//     caught (survived, hung, caught only by a PANIC, "not a mutant", unread). A
+//     guard no sweep judged, or one a sweep found caught, and then amended away, was
+//     a draft that proved nothing: it removes nothing. A sweep of another branch or
+//     worktree, a boundary sweep and a sweep on a detached HEAD speak for nothing here.
+//     Neither does a sweep made at a commit the dropped one is not on a line with
+//     (a branch deleted and recreated under its name), and a commit a remote-tracking
+//     ref reaches, or that the gate recorded as sent by a `gitpush` (ledger.Pushed:
+//     refs are deleted with the remote branch), was PUSHED: it is judged as at main,
+//     never by 3b. A verdict is filed caught only if no test file differs from HEAD
+//     at the sweep: a test no commit held is no proof.
+//     A verdict that is missing or not known is not caught (fail closed),
+//     and a guard the merge base holds is judged by the base, never by 3b. If the
+//     draft deleted the guard AND the test that caught it, the verdict still reads
+//     caught, and nothing is refused: neither base nor head holds the guard.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -72,6 +89,30 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
+//   - 3b trusts the last deletion sweep's verdict per (branch, file, function,
+//     condition, body), filed with the commit it was swept at; an entry filed before verdicts were kept has none and stays
+//     refused, as does one swept under another branch name (branch -m) or on a
+//     detached HEAD: a fresh sweep settles it. The ledger is read, changed and
+//     written under an exclusive lock (changeLedger), so no verdict is lost to two
+//     sweeps at once. A caught verdict is filed only if the sweep judged EVERY copy
+//     of that content in that function (a partial sweep never lifts a copy it did
+//     not judge); a doubt is always filed. A verdict at an ANCESTOR or descendant
+//     commit stands: a caught verdict at C still lifts a later draft that re-adds
+//     the same guard in the same function after the test that caught it was deleted
+//     in a pushed commit. The dirty-tree rule looks at tracked files, and at
+//     untracked or ignored .go and testdata files: an untracked go.work, a fixture
+//     outside testdata, an embedded file or another module's go.mod are not seen. A
+//     verdict of the same content in another function stands when none of this
+//     function's exists, and a doubt among them stands. Deleting a guard together with the test that caught it is not seen
+//     here (the sweep said caught); that is for the deleted-test gates.
+//   - "sent" is what the gate saw leave through `gitpush` (Pushed), plus what a ref
+//     still shows. A push by another program (a plain `git push`, an IDE) whose ref
+//     is then deleted, and a push whose commit the same command made (refused unless
+//     waived), are in neither. The record is read, changed and written under the same
+//     lock as the verdicts. It holds the commits of HEAD AND of every local branch
+//     upstream lacks (--branches), so a draft on another branch is "sent" when
+//     this one is pushed, and 3b never lifts it: that errs towards refusing. More
+//     than maxSent (20000) such commits is a refusal no waiver lifts.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
 //     commit; the checked-out branch's; and that of each local branch standing on
@@ -134,8 +175,10 @@ package main
 //   - a guard whose condition AND body both changed is another guard: the old one
 //     is a removal, answered by a Refusal-Removed trailer.
 //   - a push of more than maxRange commits is UNREAD while the ledger holds entries.
-//   - two sessions sweeping the same repository at the same instant can lose one's
-//     entries (read, add, rename).
+//   - two sessions sweeping the same repository at the same instant take turns on
+//     the lock (30 seconds at most, then an error that refuses); a process killed
+//     while holding it releases it with its descriptor. Only the platforms with
+//     flock or LockFileEx can write the ledger.
 //   - a ledger that cannot be READ is not a pass: it is a refusal of its own. A
 //     marker in the git common directory holds the hash of the ledger written, so a
 //     ledger that was deleted or altered is UNREAD. Deleting the MARKER too (or the
@@ -159,6 +202,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // ledgerEntry is one refusal a sweep asked about. Cond and Body are what it is;
@@ -177,6 +221,46 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
+	// Verdicts is what the LAST DELETION sweep of a branch found for a guard, by the
+	// branch, the guard's file, function, condition and body (verdictKey). It is the
+	// link between an entry and its sweep, as "verdict@commit" (verdictValue): a draft guard only a dropped commit held
+	// is refused when that verdict is not "caught" (invariant 3b). An entry with no
+	// verdict here was filed before verdicts were, by hand, by a boundary sweep, on a
+	// detached HEAD, or under another branch name: it is not caught.
+	Verdicts map[string]string `json:"verdicts,omitempty"`
+	// Pushed is every commit the gate let a `gitpush` send (recordPushed), sorted: the
+	// POSITIVE record of what left this clone. A remote-tracking ref says it too, until
+	// `git push --delete` or `git fetch --prune` removes the ref with its reflog, and a
+	// push under another name never had the branch's own ref: so "never pushed" (the
+	// condition of invariant 3b) is a commit absent from THIS list as well as from the
+	// refs, never an absence of refs alone.
+	Pushed []string `json:"pushed,omitempty"`
+}
+
+// verdictKey names one ledger entry's guard for ledger.Verdicts, as swept on branch.
+// A branch's sweep never speaks for another's: the tree it ran on is its own.
+func verdictKey(branch, file, fn, cond, body string) string {
+	return branch + "\x00" + file + "\x00" + fn + "\x00" + cond + "\x00" + body
+}
+
+// heldBySweep says whether a sweep's verdict is one that shows a guard live: the
+// suite went red by an assertion. Survived, hung, caught only by a panic, unread and
+// "not a mutant" (no test ran against it) are not, and neither is a verdict that is
+// missing or not one this version knows.
+func heldBySweep(v string) bool {
+	return v == string(caught)
+}
+
+// verdictValue is what ledger.Verdicts files: the verdict and the commit the branch
+// was at when it was swept, so that a branch of the same name that never held that
+// commit (deleted and recreated, reset elsewhere) does not inherit it.
+func verdictValue(v, commit string) string { return v + "@" + commit }
+
+// heldAt says whether a filed value shows a guard live for a commit that comparable
+// accepts the swept commit of. A value with no commit (any older shape) is not held.
+func heldAt(val string, comparable func(commit string) bool) bool {
+	v, commit, ok := strings.Cut(val, "@")
+	return ok && commit != "" && heldBySweep(v) && comparable(commit)
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -325,10 +409,47 @@ func underADirectory(dir string) bool {
 // addToLedger files the refusals a sweep asked about, under the name of the branch
 // it ran on.
 func addToLedger(root, branch string, add []ledgerEntry) error {
+	return addJudged(root, branch, add, nil)
+}
+
+// addJudged is addToLedger that also files what the sweep found for each entry
+// (verdictKey); a later sweep of the same guard replaces the verdict.
+func addJudged(root, branch string, add []ledgerEntry, verdicts map[string]string) error {
+	return changeLedger(root, func(l *ledger) {
+		if l.Branches == nil {
+			l.Branches = map[string][]ledgerEntry{}
+		}
+		for _, e := range add {
+			if !slices.Contains(l.Branches[branch], e) {
+				l.Branches[branch] = append(l.Branches[branch], e)
+			}
+		}
+		if len(verdicts) > 0 && l.Verdicts == nil {
+			l.Verdicts = map[string]string{}
+		}
+		maps.Copy(l.Verdicts, verdicts)
+	})
+}
+
+// changeLedger reads the ledger of the repository at root, lets change alter it, and
+// writes it back with its marker. A ledger that cannot be read is an error, never an
+// empty one.
+//
+// ⛔ The read, the change, the rename and the marker are ONE step under an exclusive
+// lock in the common directory, which every worktree shares: two writers that
+// interleaved left the marker out of step with the ledger, and every push after that
+// was refused as altered, with no waiver. A lock not had within ledgerLockWait is an
+// error, never a write without it.
+func changeLedger(root string, change func(*ledger)) error {
 	common, err := commonDir(root)
 	if err != nil {
 		return err
 	}
+	release, err := lockLedger(common)
+	if err != nil {
+		return err
+	}
+	defer release()
 	dir, name, err := ledgerAt(common)
 	if err != nil {
 		return err
@@ -337,14 +458,7 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 	if err != nil {
 		return err
 	}
-	if l.Branches == nil {
-		l.Branches = map[string][]ledgerEntry{}
-	}
-	for _, e := range add {
-		if !slices.Contains(l.Branches[branch], e) {
-			l.Branches[branch] = append(l.Branches[branch], e)
-		}
-	}
+	change(&l)
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
 		return err
@@ -352,11 +466,92 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }
 
+// ledgerLockWait bounds the wait for the ledger lock, replaceable by a test.
+var ledgerLockWait = 30 * time.Second
+
+// ledgerLockPoll is the pause between two attempts at the lock.
+var ledgerLockPoll = 5 * time.Millisecond
+
+// tryLockFn is tryLock, replaceable by a test.
+var tryLockFn = tryLock
+
+// lockLedger takes the exclusive lock of the ledger of the repository whose git
+// common directory is common, waiting at most ledgerLockWait. The returned func
+// releases it.
+func lockLedger(common string) (func(), error) {
+	p := filepath.Join(common, "mutsweep-ledger.lock")
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("branch ledger lock %s: %w", p, err)
+	}
+	deadline := time.Now().Add(ledgerLockWait)
+	for {
+		ok, err := tryLockFn(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("branch ledger lock %s: %w", p, err)
+		}
+		if ok {
+			return func() { unlock(f); _ = f.Close() }, nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = f.Close()
+			return nil, fmt.Errorf("branch ledger lock %s: held by another writer for over %s", p, ledgerLockWait)
+		}
+		time.Sleep(ledgerLockPoll)
+	}
+}
+
+// maxSent bounds the commits one push files as sent: a clone with more commits on its
+// local branches than upstream has is refused, not recorded in part.
+var maxSent = 20000
+
+// recordPushed files, in the ledger, every commit that a `gitpush` from dir may send:
+// those of HEAD and of every local branch that the remote's default branch does not
+// reach. It is read BEFORE the push (the hook runs first), so a push that fails files
+// a commit it did not send, which is fail-closed; the commit a same-command commit
+// makes does not exist yet (the gate refuses that command). Why a record and not the
+// refs: a ref and its reflog are what git deletes with the remote branch, and a push
+// to another name never had the branch's own. A record that cannot be read or written
+// is an error, and the gate refuses on it.
+func recordPushed(dir string) error {
+	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	root := strings.TrimSpace(string(top))
+	args := []string{"rev-list", "-n", fmt.Sprint(maxSent + 1), "HEAD", "--branches"}
+	if tip, err := defaultTip(root); err == nil {
+		args = append(args, "--not", tip)
+	}
+	out, err := gitOut(root, args...)
+	if err != nil {
+		return err
+	}
+	sent := strings.Fields(string(out))
+	if len(sent) > maxSent {
+		return fmt.Errorf("its local branches hold over %d commits that upstream lacks, too many to record as sent", maxSent)
+	}
+	return changeLedger(root, func(l *ledger) {
+		l.Pushed = append(l.Pushed, sent...)
+		slices.Sort(l.Pushed)
+		l.Pushed = slices.Compact(l.Pushed)
+	})
+}
+
 // noteBranch files what a sweep of the file at p asked about, in the ledger of p's
 // repository: every refusal asked, whatever is checked out. Where there is no
 // origin to take a base from, the gate judges no push either, so there is nothing
 // to file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
+	return noteBranchAs(p, src, swept, true)
+}
+
+// noteBranchAs is noteBranch for a sweep that did (deletion) or did not delete each
+// refusal. Only a deletion's verdict says whether the guard's removal is caught; a
+// boundary sweep files the entries and no verdict, so it can neither lift a doubt
+// nor stand in for the answer.
+func noteBranchAs(p string, src []byte, swept []result, deletion bool) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
 	if err != nil {
@@ -372,19 +567,66 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	// What each line's sweep found; of several results for one line the one that is
+	// not held by a sweep stands, so a doubt is never hidden by a later caught.
+	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = true
+		if was, seen := asked[r.line]; !seen || heldBySweep(string(was)) {
+			asked[r.line] = r.verdict
+		}
 	}
 	var add []ledgerEntry
+	found := map[string]string{}
+	copies, judged := map[string]int{}, map[string]int{} // guards of the file per key; those this sweep judged
+	// ⛔ A detached HEAD names no branch to speak for: its verdicts are filed nowhere.
+	branch := branchOf(root)
+	deletion = deletion && branch != ""
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
+			k := verdictKey(branch, file, key, r.cond, r.body)
+			copies[k]++
+			if v, ok := asked[r.line]; ok {
+				judged[k]++
 				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+				// Two copies of one guard in a function are one key: a doubt about either stands.
+				if !deletion {
+					continue
+				}
+				if was, seen := found[k]; !seen || heldBySweep(was) {
+					found[k] = string(v)
+				}
 			}
 		}
 	}
-	return addToLedger(root, branchOf(root), add)
+	// ⛔ A verdict is filed at the commit HEAD, but a sweep runs on the working tree:
+	// a test no commit ever held can turn a survivor into caught, and be thrown away
+	// before the guard is amended out. The guard is bound by its own content (the
+	// key); the tests are not, so a test file that differs from HEAD (changed, new,
+	// deleted or ignored) makes the verdict UNREAD, which lifts nothing. A fresh sweep
+	// after the tests are committed settles it. A status git cannot read is no better.
+	// The same holds of production code, a test helper or go.mod: an uncommitted
+	// change to any tracked file, or an untracked or ignored .go file or testdata
+	// file, can turn a survivor into caught and be thrown away. Only the swept file
+	// itself is exempt (the draft under sweep is usually uncommitted; its guards are
+	// bound by their own content, the key).
+	skip := ":(exclude,literal)" + file
+	tracked, serr := gitOut(root, "status", "--porcelain", "-z", "--untracked-files=no", "--", ".", skip)
+	extra, xerr := gitOut(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", ":(glob)**/*.go", ":(glob)**/testdata/**", skip)
+	uncommitted := serr != nil || xerr != nil || len(tracked) > 0 || len(extra) > 0
+	// ⛔ A caught verdict of a key stands for ALL its copies: where this sweep judged
+	// only some of them (-only, -diff), a copy it caught says nothing of the others,
+	// so it replaces no earlier verdict. A doubt (not caught) is always filed.
+	filed := make(map[string]string, len(found))
+	for k, v := range found {
+		if uncommitted {
+			v = string(unread)
+		}
+		if heldBySweep(v) && judged[k] < copies[k] {
+			continue
+		}
+		filed[k] = verdictValue(v, commit)
+	}
+	return addJudged(root, branch, add, filed)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -829,10 +1071,11 @@ func (t *trees) pushed(rev string, moves [][2]string, base, fn, id string) (int,
 // maxTips distinct commits), not only the ref's current value: a force-push after a
 // squash-reset moves the ref off the draft, whose entry stays. A ref belongs to this
 // branch only when it is exactly <configured remote>/<branch>: a remote named `o/p`
-// is never the tip of `p/feature`. Known limit, fail-closed: `git fetch --prune` or
-// a deleted remote branch deletes the ref and its reflog, so a pruned branch excuses
-// nothing (the author's Refusal-Removed trailer lifts it), and an entry older than
-// maxTips is not read.
+// is never the tip of `p/feature`. Known limit, fail-closed for the excuse: `git
+// fetch --prune` or a deleted remote branch deletes the ref and its reflog, so a
+// pruned branch excuses nothing (the author's Refusal-Removed trailer lifts it), and
+// an entry older than maxTips is not read. The same blindness must NOT lift 3b, whose
+// "never pushed" is the record of the gate (Pushed), not the absence of refs.
 //
 // A tip that fails any of them gives no excuse. Another branch's tip never counts.
 func (t *trees) remoteTips() ([]*remoteTip, error) {
@@ -1107,6 +1350,25 @@ func (t *trees) pushedGone(rev string, moves [][2]string, fn, id string) (int, e
 		}
 	}
 	return least, nil
+}
+
+// onATip says whether a remote-tracking tip of this branch, now or by its reflog,
+// holds the commit rev: it was pushed, whatever the refs say today.
+func (t *trees) onATip(rev string) (bool, error) {
+	tips, err := t.remoteTips()
+	if err != nil {
+		return false, err
+	}
+	for _, tip := range tips {
+		held, err := tip.has(t, rev)
+		if err != nil {
+			return false, err
+		}
+		if held {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // total is how many copies of the content id the whole tree holds.
@@ -1678,9 +1940,19 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		return nil, err
 	}
 	asked := map[string]bool{}
+	// The guards a draft held, by the function that held them and by content alone:
+	// the keys of l.Verdicts that a sweep of them filed (invariant 3b).
+	byFn, byID := map[string]bool{}, map[string][]string{}
+	// Only a sweep of THIS branch speaks for its drafts: another branch's, or a
+	// worktree's, ran on a tree this push never held. A detached HEAD has none.
+	cur := branchOf(root)
 	for _, entries := range l.Branches {
 		for _, e := range entries {
-			asked[e.Cond+"\x00"+e.Body] = true
+			id := e.Cond + "\x00" + e.Body
+			asked[id] = true
+			k := verdictKey(cur, e.File, e.Fn, e.Cond, e.Body)
+			byFn[k] = true
+			byID[id] = append(byID[id], k)
 		}
 	}
 	if len(asked) == 0 {
@@ -1702,11 +1974,62 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
+	// notHeld says whether a sweep of the guard id in fn found it not caught, or left
+	// no verdict that says so: the answer for a guard only the dropped commit d held.
+	// The sweeps of that function decide; where none asked about it there, those of
+	// the same content elsewhere do, and a single doubt among them stands. fn is the
+	// state's function, file NUL name: the verdictKey of this branch minus its name
+	// and its guard's content, so that the filing and the lookup agree. A verdict
+	// counts only if the commit it was swept at is on a line with d (an ancestor or a
+	// descendant): a branch recreated under the name never held that commit.
+	related := map[[2]string]bool{}
+	notHeld := func(fn, id, d string) bool {
+		on := func(commit string) bool {
+			k := [2]string{commit, d}
+			if ok, seen := related[k]; seen {
+				return ok
+			}
+			ok := commit == d
+			for _, pair := range [][2]string{{commit, d}, {d, commit}} {
+				if ok {
+					break
+				}
+				_, err := t.git("merge-base", "--is-ancestor", pair[0], pair[1])
+				ok = err == nil
+			}
+			related[k] = ok
+			return ok
+		}
+		keys := byID[id]
+		if k := cur + "\x00" + fn + "\x00" + id; byFn[k] {
+			keys = []string{k}
+		}
+		return slices.ContainsFunc(keys, func(k string) bool { return !heldAt(l.Verdicts[k], on) })
+	}
 	// ⛔ Asked even of a push with no commit yet: a branch reset to its base still
 	// held what its reflog says.
 	loose, err := t.droppedCommits(base)
 	if err != nil {
 		return unread(err)
+	}
+	// ⛔ A dropped commit that a remote-tracking ref reaches was pushed: invariant 3b
+	// is for a draft that never left this clone, and a pushed guard stays refused.
+	unpushed := map[string]bool{}
+	// ⛔ AND by no commit the gate recorded as sent (l.Pushed): the refs are deleted
+	// with the remote branch (`push --delete`, `fetch --prune`) and a push under
+	// another name never had the branch's own, so their silence is no proof.
+	sent := make(map[string]bool, len(l.Pushed))
+	for _, c := range l.Pushed {
+		sent[c] = true
+	}
+	for chunk := range slices.Chunk(loose, lsChunk) {
+		out, err := t.git(append(append([]string{"rev-list", "--ignore-missing"}, chunk...), "--not", "--remotes")...)
+		if err != nil {
+			return unread(err)
+		}
+		for _, c := range strings.Fields(string(out)) {
+			unpushed[c] = !sent[c]
+		}
 	}
 	for chunk := range slices.Chunk(loose, lsChunk) {
 		// The dropped commits name files the push may no longer name: those they
@@ -1799,21 +2122,42 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					}
 				}
 				n := len(top) - max(here, len(was[fn][id]))
-				if n > lacks && i >= len(commits) {
-					// A dropped commit made before a rebase started from the base of ITS
-					// day: what upstream held there, or took in and deleted since, is no
-					// removal of this push. Asked only of a commit that lacks something.
-					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
+				if n > lacks {
+					// A commit made before a rebase or a merge of the base started from the
+					// base of ITS day: what upstream held there, or took in and deleted or
+					// moved since, is no removal of this push -- of a commit of the push as
+					// of a dropped one. Asked only of a commit that lacks something.
+					rev := ""
+					if i < len(commits) {
+						rev = commits[i] // a commit of the push, made before a merge of the base
+					} else {
+						rev = loose[i-len(commits)]
+					}
+					up, err := t.upstream(rev, base, fn, id)
 					if err != nil {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
-					// What a pushed commit removed was judged by that push.
-					gone, err := t.pushed(loose[i-len(commits)], moves, base, fn, id)
-					if err != nil {
-						return unread(err)
+					if i >= len(commits) {
+						// What a pushed commit removed was judged by that push.
+						gone, err := t.pushed(rev, moves, base, fn, id)
+						if err != nil {
+							return unread(err)
+						}
+						n -= gone
+						if unpushed[rev] && !notHeld(fn, id, rev) {
+							// ⛔ A copy only a commit the push dropped held, that no remote ref
+							// reaches (now, or by its reflog), and that no sweep found live
+							// (invariant 3b), is a draft nothing showed to be dead.
+							was, err := t.onATip(rev)
+							if err != nil {
+								return unread(err)
+							}
+							if !was {
+								n = 0
+							}
+						}
 					}
-					n -= gone
 				}
 				if n > lacks {
 					most, lacks, when = st, n, i

@@ -127,7 +127,9 @@ func TestSec57AReadOverItsWorkIsUnread(t *testing.T) {
 	// hundred files, of h.go and the two of n.go; the two reflogs and the listing
 	// of what they name.
 	// Then the call graph: one read of each file of the head state (the hundred, n.go, h.go).
-	maxWork = 4*2 + lsChunk + 3 + 3 + lsChunk + 2
+	// And the merge base of the commit that lacks the guard with upstream's tip: a
+	// commit of the push answers to what upstream held at its start, as a dropped one.
+	maxWork = 4*2 + lsChunk + 3 + 3 + lsChunk + 2 + 1
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 	maxWork--
 	v := judged(t, work)
