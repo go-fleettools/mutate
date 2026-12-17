@@ -763,17 +763,27 @@ correct code. A gate that must always be waived teaches waiving.
 * it reads the command's text, not a shell: a push inside a quoted string or an
   `eval` is not seen.
 
-**When it cannot read** — a payload it cannot parse, a repository with no
-`origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
-the user through the hook's `systemMessage`. An allowance that is not announced
-would be the gate-that-does-nothing again.
+**When it cannot read a payload** — one it cannot parse, so there is no push to
+name — it **allows, and says so** to the user through the hook's `systemMessage`.
+An allowance that is not announced would be the gate-that-does-nothing again.
+**When it sees a push but cannot find a base for it** — no remote to read, a
+remote that is not configured, a line whose destination it does not model (see
+below) — it **refuses, as unread**.
 
 **The base is read from the remote, fresh.** What a push adds is judged against
 the merge base of `HEAD` with the commit the default branch (`HEAD`) of the remote
 the push GOES TO is at *now* (the remote word of the `gitpush` line; with none,
 git's own choice: `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`,
-then `origin`), read with `git ls-remote`, not with the local `origin/HEAD`, and
-never from `origin` when the push goes to a fork. The local ref is only the memory of the last fetch: a branch rebuilt on a newer main has a
+then `origin`), read with `git ls-remote` at the URL **git itself** gives for a
+push (`git remote get-url --push`: `pushurl`, then `url`, with `insteadOf` /
+`pushInsteadOf`), not with the local `origin/HEAD`, and never from `origin` when
+the push goes to a fork. The line is read only where it can be read the way git
+reads it: a plain option (`-u`, `-f`, `--force-with-lease`, `--no-verify`,
+`--tags`, bundles of those) is passed; an option that takes a value as a word
+(`-o`, `--push-option`, `--receive-pack`, `--exec`, `--recurse-submodules <x>`),
+`--repo`, `--` and any option the gate does not model are **refused**, as is a
+URL where a configured remote is expected and a remote with several push URLs.
+The local ref is only the memory of the last fetch: a branch rebuilt on a newer main has a
 merge base with that memory that is older than its true one, and the commits main
 already holds would be charged to the push. When the base cannot be established
 the push is **refused as unread** (never guessed, never allowed): the remote cannot

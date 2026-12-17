@@ -243,30 +243,6 @@ func TestAnotherRemoteThatCannotBeReadRefusesEvenWhenOriginCan(t *testing.T) {
 	}
 }
 
-func TestRemoteOfReadsTheRemoteWordOfAGitpushLine(t *testing.T) {
-	for _, tc := range []struct {
-		line, want string
-	}{
-		{"gitpush", ""},
-		{"gitpush origin", "origin"},
-		{"gitpush -u fork feature", "fork"},
-		{"gitpush --force-with-lease fork feature", "fork"},
-		{"gitpush -o ci.skip fork feature", "fork"},
-		{"gitpush --push-option ci.skip fork x", "fork"},
-		{"gitpush --receive-pack /bin/x fork x", "fork"},
-		{"gitpush --exec /bin/x fork x", "fork"},
-		{"gitpush --repo=up x", "up"},
-		{"gitpush --repo up x", "up"},
-		{"gitpush --repo", ""},
-		{"gitpush https://example.test/r.git main", "https://example.test/r.git"},
-		{"gitpush -o", ""},
-	} {
-		if got := remoteOf(strings.Fields(tc.line)); got != tc.want {
-			t.Errorf("%q: remote %q, want %q", tc.line, got, tc.want)
-		}
-	}
-}
-
 func TestDefaultPushRemoteFollowsGitsOwnOrder(t *testing.T) {
 	work := newPushRepo(t)
 	gitIn(t, work, "checkout", "-q", "feature")

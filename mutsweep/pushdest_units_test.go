@@ -1,0 +1,42 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRemoteOfReadsOnlyTheFormsItResolves(t *testing.T) {
+	for _, tc := range []struct {
+		line, want, errHas string
+	}{
+		{"gitpush", "", ""},
+		{"gitpush origin", "origin", ""},
+		{"gitpush -u fork feature", "fork", ""},
+		{"gitpush -fu fork feature", "fork", ""},
+		{"gitpush --set-upstream --no-verify --dry-run fork x", "fork", ""},
+		{"gitpush --force-with-lease fork feature", "fork", ""},
+		{"gitpush --force-with-lease=feature:abc fork feature", "fork", ""},
+		{"gitpush --recurse-submodules=check fork feature", "fork", ""},
+		{"gitpush --follow-tags --tags --atomic fork", "fork", ""},
+		{"gitpush -o ci.skip fork feature", "", "-o"},
+		{"gitpush --push-option ci.skip fork x", "", "--push-option"},
+		{"gitpush --receive-pack /bin/x fork x", "", "--receive-pack"},
+		{"gitpush --exec /bin/x fork x", "", "--exec"},
+		{"gitpush --repo=up x", "", "--repo=up"},
+		{"gitpush --repo up x", "", "--repo"},
+		{"gitpush -uo up origin", "", "-uo"},
+		{"gitpush --recurse-submodules check origin", "", "--recurse-submodules"},
+		{"gitpush --", "", "--"},
+	} {
+		got, err := remoteOf(strings.Fields(tc.line))
+		if tc.errHas == "" {
+			if err != nil || got != tc.want {
+				t.Errorf("%q: remote %q err %v, want %q", tc.line, got, err, tc.want)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.errHas) || got != "" {
+			t.Errorf("%q: remote %q err %v, want a refusal naming %q", tc.line, got, err, tc.errHas)
+		}
+	}
+}

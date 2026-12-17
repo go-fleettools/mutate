@@ -80,38 +80,102 @@ func defaultPushRemote(root string) string {
 // read from the remote itself. The timeouts keep a dead network from hanging the
 // hook: a refusal that says so is better than a push that waits for ever.
 func remoteDefaultTip(root, remote string) (string, error) {
+	url, err := pushURLOf(root, remote)
+	if err != nil {
+		return "", fmt.Errorf("the remote's default branch cannot be read (%s: %v), so the base of the push cannot be told", remote, err)
+	}
 	out, err := gitOut(root, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=20",
-		"ls-remote", "--", remote, "HEAD")
+		"ls-remote", "--", url, "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("the remote's default branch cannot be read (%s), so the base of the push cannot be told: %v", remote, err)
 	}
 	return parseTip(string(out))
 }
 
+// pushURLOf is the URL git pushes to for the configured remote name, asked of git
+// (`git remote get-url --push`: remote.<name>.pushurl, else its url, with the
+// insteadOf and pushInsteadOf rewrites applied), never read from the command text
+// and never the FETCH url, which `ls-remote <name>` would read. A push goes to
+// every push URL a remote has, so several are not one destination: refused. A word
+// that is not a configured remote is a URL git rewrites by settings this gate does
+// not follow: refused too.
+func pushURLOf(root, remote string) (string, error) {
+	out, err := gitOut(root, "remote", "get-url", "--push", "--all", "--", remote)
+	if err != nil {
+		return "", fmt.Errorf("%q is not a configured remote (name one of `git remote`, not a URL): %v", remote, err)
+	}
+	urls := strings.Fields(string(out))
+	if len(urls) != 1 {
+		return "", fmt.Errorf("%q has %d push URLs, and a push goes to each of them: the base of one destination cannot be told", remote, len(urls))
+	}
+	return urls[0], nil
+}
+
+// plainFlags are the gitpush options that take no value and do not change where
+// the push goes: the only ones remoteOf reads past. Anything else is refused,
+// because an option this gate does not model is one it may read WRONG.
+var plainFlags = map[string]bool{
+	"--set-upstream": true, "--force": true, "--dry-run": true, "--verbose": true,
+	"--quiet": true, "--tags": true, "--follow-tags": true, "--no-verify": true,
+	"--verify": true, "--atomic": true, "--no-atomic": true, "--delete": true,
+	"--all": true, "--mirror": true, "--prune": true, "--porcelain": true,
+	"--progress": true, "--no-progress": true, "--thin": true, "--no-thin": true,
+	"--force-with-lease": true, "--force-if-includes": true, "--signed": true,
+}
+
+// attachedFlags are the options whose value is attached (`--opt=value`), so they
+// consume no word of their own.
+var attachedFlags = []string{"--force-with-lease=", "--recurse-submodules=", "--signed="}
+
+// plainShorts are the short flags that may be bundled (`-fu`); -o, which takes the
+// next word, is not among them.
+const plainShorts = "ufnqvd"
+
 // remoteOf is the remote a gitpush command line names: the first word that is not
-// an option, skipping the value of the options that take one. `--repo=<r>` and
-// `--repo <r>` name it too and win. Empty when the line names none.
-func remoteOf(f []string) string {
-	remote, repo := "", ""
+// an option. Empty when the line names none (git's own default then). ⛔ The line
+// is read only where it can be read the way git does: an option that takes a value
+// as a separate word (-o, --push-option, --receive-pack, --exec, --recurse-submodules),
+// one that names the repository (--repo, which the positional remote overrides),
+// a bundle holding such a letter, and `--` are all REFUSED, not modelled. A guess
+// about which word is the remote lets a line point the gate at a decoy repository
+// while git pushes elsewhere.
+func remoteOf(f []string) (string, error) {
+	remote := ""
 	for i := 1; i < len(f); i++ {
 		w := f[i]
 		switch {
-		case strings.HasPrefix(w, "--repo="):
-			repo = strings.TrimPrefix(w, "--repo=")
-		case w == "--repo" && i+1 < len(f):
-			i++
-			repo = f[i]
-		case w == "-o" || w == "--push-option" || w == "--receive-pack" || w == "--exec":
-			i++
-		case strings.HasPrefix(w, "-"):
-		case remote == "":
-			remote = w
+		case !strings.HasPrefix(w, "-") || w == "-":
+			if remote == "" {
+				remote = w
+			}
+		case plainFlags[w] || attachedOption(w) || plainBundle(w):
+		default:
+			return "", fmt.Errorf("the gitpush option %q is one the gate does not model, so where the push goes cannot be told: name the remote and use plain options (-u, -f, --force-with-lease, --no-verify, --tags, ...)", w)
 		}
 	}
-	if repo != "" {
-		return repo
+	return remote, nil
+}
+
+func attachedOption(w string) bool {
+	for _, p := range attachedFlags {
+		if strings.HasPrefix(w, p) {
+			return true
+		}
 	}
-	return remote
+	return false
+}
+
+// plainBundle is `-` and at least one letter, all of them from plainShorts.
+func plainBundle(w string) bool {
+	if len(w) < 2 || strings.HasPrefix(w, "--") {
+		return false
+	}
+	for _, c := range w[1:] {
+		if !strings.ContainsRune(plainShorts, c) {
+			return false
+		}
+	}
+	return true
 }
 
 // parseTip reads the `git ls-remote origin HEAD` answer: one `<oid>\tHEAD` line.
