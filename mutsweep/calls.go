@@ -183,12 +183,15 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 		return fmt.Errorf("package %s is not type-checked: %s", pkgName, why)
 	}
 	conf := types.Config{Importer: noImports{}, Error: func(error) {}, FakeImportC: true, DisableUnusedImportCheck: true}
+	// Both package variables are read here, once, before the goroutine starts: the
+	// checker that outlives its budget must not read them again.
+	run, budget := runChecker, checkBudget
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		runChecker(&conf, pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
+		run(&conf, pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
 	}()
-	timer := time.NewTimer(checkBudget)
+	timer := time.NewTimer(budget)
 	defer timer.Stop()
 	select {
 	case r := <-done:
@@ -197,7 +200,7 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 		}
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("package %s: the type checker took over %v and was stopped", pkgName, checkBudget)
+		return fmt.Errorf("package %s: the type checker took over %v and was stopped", pkgName, budget)
 	}
 }
 

@@ -111,7 +111,10 @@ func TestATypeCheckPastItsBudgetIsAnErrorNotAnEmptyGraph(t *testing.T) {
 	// resolution of the clock: no tick-dependent race between the checker and the timer.
 	release := make(chan struct{})
 	runChecker = func(*types.Config, string, *token.FileSet, []*ast.File, *types.Info) { <-release }
-	t.Cleanup(func() { close(release); checkBudget, runChecker = old, oldRun })
+	ended := make(chan struct{})
+	// The package variables are restored only once the held checker is released and the
+	// call under test has returned, so nothing that outlives the test can read them.
+	t.Cleanup(func() { close(release); <-ended; checkBudget, runChecker = old, oldRun })
 	var b strings.Builder
 	b.WriteString("package g\n\n")
 	for i := range 3 {
@@ -119,6 +122,7 @@ func TestATypeCheckPastItsBudgetIsAnErrorNotAnEmptyGraph(t *testing.T) {
 	}
 	got := make(chan error, 1)
 	go func() {
+		defer close(ended)
 		_, err := callEdges(map[string][]byte{"g/a.go": []byte(b.String())})
 		got <- err
 	}()
