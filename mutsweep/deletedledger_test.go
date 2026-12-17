@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -76,6 +77,21 @@ func TestAnAbsentFileOfTheWorkingTreeIsToldFromAnUnreadableOne(t *testing.T) {
 	}
 	if _, err := tr.callsOf(state{"d/a.go\x00f": nil}, true); err == nil {
 		t.Fatal("a path under a file (ENOTDIR) read as an absent file")
+	}
+}
+
+// A path the system cannot even look up (a name too long, ENAMETOOLONG) is no
+// absence either, though its directory exists: only "does not exist" is one.
+func TestAPathTooLongToLookUpIsNotAnAbsentFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows answers a long name with its own error text")
+	}
+	tr := &trees{root: t.TempDir(), parsed: map[string]state{}}
+	if err := os.Mkdir(filepath.Join(tr.root, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.callsOf(state{"x/" + strings.Repeat("a", 300) + ".go\x00f": nil}, true); err == nil {
+		t.Fatal("a name too long to look up read as an absent file")
 	}
 }
 

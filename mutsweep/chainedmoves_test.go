@@ -267,3 +267,17 @@ func TestHeadNamesFollowsMovesTransitivelyAndStopsOnACycle(t *testing.T) {
 		t.Errorf("headNames over a cycle = %q", got)
 	}
 }
+
+// A function moved byte for byte to another file of its own package, while the file
+// it left stays and holds an uncalled neighbour, is accepted: only its file changed,
+// the neighbour left behind is no heir (the intact short circuit of the sweep).
+func TestAFunctionMovedIntactWhileItsOldFileStaysBesideAnUncalledOneIsAccepted(t *testing.T) {
+	moved := "package g\n\n" + strings.TrimPrefix(rngInline, rngHead)
+	got := pushHead(t, rngInline, map[string]string{
+		"rng.go":  rngHead + "func Spare() int { return 1 }\n",
+		"rng3.go": moved,
+	})
+	if len(got) != 0 {
+		t.Errorf("a function moved intact within its package was refused: %q", got)
+	}
+}
