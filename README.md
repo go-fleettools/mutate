@@ -805,6 +805,15 @@ are no part of it.
   a commit is never asked: a backup branch, a tag or a stash hides nothing. A
   draft no commit held and a guard of another unmerged branch of the same clone
   remove nothing.
+* One exception, for **dropped** commits only: an entry every result of whose
+  sweep was a clean catch (`caught`, under an exit set with no runner status in
+  it) is not counted from a dropped commit that no remote ref reaches, which is
+  work never published. A commit of base..HEAD, a dropped commit a remote-tracking
+  ref reaches, an entry that survived, hung, panicked or was unread, an entry of an
+  older mutsweep, and one a sweep filed under `-caught-exit` with a runner status
+  (64-78, 126 and above) all count as before. Limit: the test that caught the
+  guard is not asked about again, so guard and test amended away together before
+  any push are not refused.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out

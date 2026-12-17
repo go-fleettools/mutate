@@ -18,7 +18,12 @@ package main
 //     amend, a reset or a rebase took out of the push (droppedCommits), each read
 //     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
 //     reach a commit, are never asked. Anything else (a draft never committed,
-//     another branch's guard) removes nothing.
+//     another branch's guard) removes nothing. ONE exception, and only for the
+//     dropped commits: an entry a sweep CAUGHT cleanly (every result at its line a
+//     caught, under an exit set with no runner status in it) is not counted from a
+//     dropped commit that no remote ref reaches, which is work never published. A
+//     commit of base..HEAD, and a dropped commit a remote ref reaches, count it as
+//     any entry.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -72,6 +77,16 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
+//   - a clean catch exempts a guard in a dropped, unpublished commit WITHOUT asking
+//     whether the test that caught it is still there: a commit that adds guard and
+//     test, a sweep that catches, and an `amend` that drops both, is not refused
+//     (mutate#103, first review). Bounded to what was never pushed and never in
+//     base..HEAD; the owner accepts it, or the push-time re-check of the catch is
+//     the follow-up. "Published" is a remote-TRACKING ref that reaches the commit:
+//     one never fetched or pushed from this clone is not seen.
+//   - a verdict is trusted only from a record that carries its exit sets and holds
+//     no runner status among its caught ones (record.suspectCaught); an entry a
+//     version-0 record or a suspect set filed counts as any other.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
 //     commit; the checked-out branch's; and that of each local branch standing on
@@ -159,6 +174,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // ledgerEntry is one refusal a sweep asked about. Cond and Body are what it is;
@@ -177,10 +194,14 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
-	// Caught holds the refusals a sweep CAUGHT cleanly: a guard that exists only on
-	// a branch and was held when swept removes nothing if it is later gone. A
-	// refusal that survived, hung, panicked or was unread is in Branches, as is
-	// every entry filed before verdicts were recorded.
+	// Caught holds the refusals a sweep CAUGHT cleanly, under an exit set that
+	// takes no runner status for a failed test. Its only effect (sweptRemovals): a
+	// copy held only by a commit this push DROPPED (amended, reset or rebased away)
+	// that no remote ref reaches is never-published work and removes nothing. A
+	// copy in a commit of the push, or in a dropped commit a remote ref reaches,
+	// counts as any other entry. A refusal that survived, hung, panicked or was
+	// unread is in Branches, as is every entry filed before verdicts were recorded,
+	// and every one filed by a sweep whose caught exits included a suspect status.
 	Caught map[string][]ledgerEntry `json:"caught,omitempty"`
 }
 
@@ -378,6 +399,24 @@ func fileInLedger(root, branch string, add, held []ledgerEntry) error {
 // origin to take a base from, the gate judges no push either, so there is nothing
 // to file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
+	return noteBranchUnder(p, src, swept, true)
+}
+
+// noteBranchFor is noteBranch for a sweep run under cfg that stored rec: a sweep
+// (or a record) that calls a runner's own statuses (64-78, 126 and above) a failed
+// test has verdicts that are about the runner, so none of its "caught" is a clean
+// catch. An exit set that cannot be read, and a record written before exit sets
+// were recorded, are not trusted either.
+func noteBranchFor(cfg config, rec record, p string, src []byte, swept []result) error {
+	caught, _, err := cfg.exitSets()
+	trusted := err == nil && rec.Version > 0 &&
+		!slices.ContainsFunc(slices.Collect(maps.Keys(caught)), exitset.Suspect) && len(rec.suspectCaught()) == 0
+	return noteBranchUnder(p, src, swept, trusted)
+}
+
+// noteBranchUnder files the sweep; trusted says its caught verdicts may be taken
+// as clean catches.
+func noteBranchUnder(p string, src []byte, swept []result, trusted bool) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
 	if err != nil {
@@ -398,7 +437,7 @@ func noteBranch(p string, src []byte, swept []result) error {
 	held := map[int]bool{} // present = asked
 	for _, r := range swept {
 		before, seen := held[r.line]
-		held[r.line] = (!seen || before) && r.verdict == caught
+		held[r.line] = (!seen || before) && trusted && r.verdict == caught
 	}
 	var add, kept []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
@@ -1708,10 +1747,19 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return nil, err
 	}
-	asked := map[string]bool{}
+	asked, soft := map[string]bool{}, map[string]bool{}
 	for _, entries := range l.Branches {
 		for _, e := range entries {
 			asked[e.Cond+"\x00"+e.Body] = true
+		}
+	}
+	// A content only a sweep CAUGHT cleanly asked about is asked too, but a dropped
+	// commit that no remote ref reaches, and only that, is no copy of it (published).
+	for _, entries := range l.Caught {
+		for _, e := range entries {
+			id := e.Cond + "\x00" + e.Body
+			soft[id] = soft[id] || !asked[id]
+			asked[id] = true
 		}
 	}
 	if len(asked) == 0 {
@@ -1788,6 +1836,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
+	// published says whether a remote ref reaches the commit: it was pushed once.
+	// A git that cannot answer says yes, so the entry counts: the refusal stands.
+	published := func(c string) bool {
+		out, err := t.git("for-each-ref", "--count=1", "--contains", c, "refs/remotes")
+		return err != nil || len(bytes.TrimSpace(out)) > 0
+	}
 	dropped, err := t.drops(loose)
 	if err != nil {
 		return unread(err)
@@ -1823,6 +1877,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			var most state
 			lacks, when := 0, 0
 			for i, st := range held {
+				if soft[id] && i >= len(commits) {
+					if !published(loose[i-len(commits)]) {
+						continue
+					}
+				}
 				top, here := st[fn][id], 0
 				for _, p := range head[fn][id] {
 					if len(top) > 0 && covers(p.on, top[0].on) {
