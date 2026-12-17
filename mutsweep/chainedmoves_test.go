@@ -83,9 +83,10 @@ func TestAFunctionMovedIntactBesideAnUncalledOneIsAnsweredByItsSweep(t *testing.
 
 // Review of #95 at 7e47d74 and b7e94f4: the guarded function is renamed as it was
 // and left dead, while a new function with no guard takes its place, of whatever
-// signature. The guard is held by a function nothing calls: refused, as main does.
-// Moved with its file (rng.go deleted) too; a replacement that calls the old one is
-// no hole.
+// signature. The guard is held by a function nothing calls: refused, as main does,
+// while rng.go stays. The same push with rng.go DELETED and the dead copy moved to
+// another file is accepted, at this head and at main (a known blind spot, filed);
+// no test here covers it. A replacement that calls the old one is no hole.
 func TestAnIntactRenameBesideAnUnguardedReplacementIsRefused(t *testing.T) {
 	old := strings.ReplaceAll(rngInline, "rndrWord", "rndrWordOld")
 	// The replacement's signature does not matter: one token off the old one (a named
@@ -279,5 +280,19 @@ func TestAFunctionMovedIntactWhileItsOldFileStaysBesideAnUncalledOneIsAccepted(t
 	})
 	if len(got) != 0 {
 		t.Errorf("a function moved intact within its package was refused: %q", got)
+	}
+}
+
+// A function the graph does not know has no signature and no shape.
+func TestAnUnknownFunctionHasNeitherSignatureNorShape(t *testing.T) {
+	if got := sigOf(nil); got != "" {
+		t.Errorf("sigOf of nothing = %q", got)
+	}
+	if got := shapeOf(map[string][]place{}); got != "" {
+		t.Errorf("shapeOf of nothing = %q", got)
+	}
+	known := map[string][]place{"f": {{sig: "(x int) int", shape: "(x int) int { return x }"}}}
+	if sigOf(known) != "(x int) int" || shapeOf(known) == "" {
+		t.Errorf("a known function lost its signature or shape: %q %q", sigOf(known), shapeOf(known))
 	}
 }
