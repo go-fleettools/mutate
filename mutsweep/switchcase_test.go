@@ -563,8 +563,9 @@ func TestZeroReturnIsTrueOnlyForABodyOfZeroValuesOfEveryResult(t *testing.T) {
 		{"fewer values than results", "(int, error)", "return f()", false},
 		{"a literal for an interface", "any", "return 0", false},
 		{"a literal for a named type", "T", "return 0", false},
-		{"more than one statement", "error", "n++\n\t\treturn nil", false},
-		{"a return followed by another statement", "error", "return nil\n\t\tn++", false},
+		// The first statement is a return on purpose: without the one-statement rule
+		// this answers true, where a leading `n++` would only panic the whole run.
+		{"more than one statement", "error", "return nil\n\t\tn++", false},
 		{"one value for two results", "(bool, error)", "return false", false},
 		{"two values for one result", "int", "return 0, 0", false},
 		{"a nonzero literal", "int", "return 1", false},
