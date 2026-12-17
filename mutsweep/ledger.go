@@ -25,6 +25,14 @@ package main
 //     condition or the same body, that a sweep of the head's own bytes holds (asked,
 //     nothing survived); or, for an edit of a base guard taken back, by that base
 //     guard in that function. Otherwise it is "refusal removed".
+//     A DRAFT copy (counted beyond what base has) is also answered by its own
+//     verdict: every sweep that asked it, of the very tokens of the tree that held
+//     it (a sum, comments counted, white space not), last found it CAUGHT, in each
+//     branch and by every branch, copy by copy (a line of those tokens), and the
+//     head's function, or the one follow ties to it, is swept whole with nothing
+//     surviving (draftverdict.go). A survivor, a hang, no verdict (a ledger older
+//     than verdicts) or other bytes leave it removed: a guard the sweep could not
+//     kill is no refusal, and replacing it is the hole the ledger exists to close.
 //  5. What cannot be read (ledger, range, tree), and what would take more than
 //     maxWork git processes to read, is UNREAD, and UNREAD is refused.
 //
@@ -170,6 +178,12 @@ type ledgerEntry struct {
 	Body   string `json:"body"`
 	Commit string `json:"commit"` // HEAD when it was swept
 	Base   string `json:"base"`   // the merge base then
+	// What the sweep found for this copy (verdict), at which line, in a file of which
+	// token sum (sum): read only by draftJudged, and absent from a ledger an older
+	// mutsweep wrote, whose copies are then unjudged.
+	Verdict string `json:"verdict,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Sum     string `json:"sum,omitempty"`
 }
 
 // ledger is what the sweeps of one repository have asked about. The branch a sweep
@@ -372,15 +386,16 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = true
+		asked[r.line] = r.verdict
 	}
+	sum := sourceSum(file, src)
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+			if v, ok := asked[r.line]; ok {
+				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base, string(v), r.line, sum})
 			}
 		}
 	}
@@ -1750,6 +1765,46 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		if graph, err = t.callsOf(head, worktree); err != nil {
 			return unread(err)
 		}
+	}
+	// ⛔ A DRAFT copy (the base holds none of it) that a sweep found caught, in the very
+	// bytes of the tree that held it, in a function the head holds swept and caught
+	// whole, is replaced, not removed (draftJudged). Never a published guard: those
+	// are the base's, and removed.go judges them.
+	// Read once: the ledger, and for each tree and function what it asks, so a wide push
+	// pays for them once and not per guard. A ledger with no caught verdict asks nothing.
+	caughtDrafts := draftsCaught(l)
+	anyCaught := false
+	for _, ok := range caughtDrafts {
+		anyCaught = anyCaught || ok
+	}
+	sums := map[string]string{}
+	swept := map[string]bool{}
+	if anyCaught {
+		gone = slices.DeleteFunc(gone, func(g lost) bool {
+			rev := ""
+			if g.when < len(commits) {
+				rev = commits[g.when]
+			} else if g.when-len(commits) < len(loose) {
+				rev = loose[g.when-len(commits)]
+			}
+			at := rev + "\x00" + g.at.file
+			sum, read := sums[at]
+			if !read {
+				if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+g.at.file); err == nil {
+					sum = sourceSum(g.at.file, blob)
+				}
+				sums[at] = sum
+			}
+			if sum == "" || !caughtDrafts[draftKey{g.at.file, g.cond, g.body, sum}] {
+				return false
+			}
+			ok, read := swept[g.fn]
+			if !read {
+				ok = headSwept(head, graph, moves, g.fn, holds)
+				swept[g.fn] = ok
+			}
+			return ok
+		})
 	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))

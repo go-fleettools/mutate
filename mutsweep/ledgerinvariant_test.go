@@ -66,7 +66,7 @@ func ciFiled(t *testing.T, work, file, src string) {
 	var add []ledgerEntry
 	for key, fn := range fns {
 		for _, r := range fn.refs {
-			add = append(add, ledgerEntry{file, key, r.cond, r.body, strings.TrimSpace(string(commit)), base})
+			add = append(add, ledgerEntry{file, key, r.cond, r.body, strings.TrimSpace(string(commit)), base, "", 0, ""})
 		}
 	}
 	if len(add) == 0 {
@@ -446,7 +446,7 @@ func TestAnEntryFiledUnderAnotherNameWithAnUnknownBaseStillCounts(t *testing.T) 
 	}
 	r := fns["One"].refs[0]
 	root := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
-	if err := addToLedger(root, "a-branch-pruned-since", []ledgerEntry{{"elsewhere.go", "Other", r.cond, r.body, "not-hex", "unknown"}}); err != nil {
+	if err := addToLedger(root, "a-branch-pruned-since", []ledgerEntry{{"elsewhere.go", "Other", r.cond, r.body, "not-hex", "unknown", "", 0, ""}}); err != nil {
 		t.Fatal(err)
 	}
 	ciCommit(t, work, "n.go", ciGuarded)
