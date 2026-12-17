@@ -421,6 +421,8 @@ type place struct {
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
+	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -567,7 +569,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, fns[fn].shape, fns[fn].sig})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1171,6 +1173,31 @@ func (t *trees) at(rev string) (state, error) {
 	return out, nil
 }
 
+// missingAt says whether the file f is not there: not in the tree of ref ("" is the
+// working tree). Any other failure is NOT an absence.
+func (t *trees) missingAt(ref, f string) bool {
+	if ref == "" {
+		// Windows answers "does not exist" for a path under a regular file, where
+		// POSIX answers ENOTDIR: so the nearest ancestor that exists must be a
+		// directory, or the path cannot be read and is not an absence.
+		p := filepath.Join(t.root, filepath.FromSlash(f))
+		self := p
+		for range strings.Count(f, "/") + 2 { // the file, each directory above it, the root
+			info, err := os.Lstat(p)
+			if err == nil {
+				return p != self && info.IsDir()
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			p = filepath.Dir(p)
+		}
+		return false
+	}
+	list, err := gitOut(t.root, "ls-tree", "-z", "--name-only", ref, "--", literal(f))
+	return err == nil && len(list) == 0
+}
+
 // worktree is the state of the working tree: the head of a push whose last commit
 // does not exist yet.
 func (t *trees) worktree() (state, error) {
@@ -1252,6 +1279,18 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		}
 		src, err := source{t.root, ref}.read(f)
 		if err != nil {
+			// A key may name a file the head no longer has: follow rekeys the head under
+			// a function's first name, in the file the push deletes. It has no function
+			// to call anything; its guards are what the removal judgment answers for.
+			// Absence is told by asking git (or the file system) once the read has
+			// failed, never by the text of the error; that question counts as a read.
+			// Anything else that went wrong is not an absence: it stays the error.
+			if t.work++; t.work > maxWork {
+				return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+			}
+			if t.missingAt(ref, f) {
+				continue
+			}
 			return nil, err
 		}
 		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
@@ -1318,13 +1357,38 @@ func (g *callGraph) calledSet() map[string]bool {
 // but nothing calls it and old's file holds an heir (see heirs) that is the likelier
 // place old went. The guards are then left to the answer loop, which asks whether
 // the function that lost them calls the one that holds them.
-func (g *callGraph) suspectTie(name, old string) bool {
-	fr := g.fns[name]
-	return fr != nil && !g.calledSet()[name] && len(g.heirs(fileOf(old))) > 0
+//
+// sameSig says name has the parameters and results old had (see follow): a function
+// renamed and moved with its file, even edited, is judged by the file it left alone,
+// as on main, so an API function of its new file (Version, mutate#97) is no heir. A
+// name that holds the guards under another signature is a helper that took them:
+// the heirs of the file they are in now count too (heirsOf).
+func (g *callGraph) suspectTie(name, old string, sameSig bool) bool {
+	if g.fns[name] == nil || g.calledSet()[name] {
+		return false
+	}
+	if sameSig {
+		return len(g.heirs(fileOf(old))) > 0
+	}
+	return len(g.heirsOf(old, name)) > 0
+}
+
+// heirsOf are the heirs of the file old was in, for a function the head no longer has
+// that follow could not tie. A file the push deleted holds none, and the function
+// may have moved several times: the heirs are then those of the file where the
+// guards are now. The call check asks for it, and follow's tie (suspectTie) for a
+// function whose signature changed; one that kept its signature reads the old file
+// alone, as on main (mutate#97).
+func (g *callGraph) heirsOf(old, now string) []string {
+	if h := g.heirs(fileOf(old)); len(h) > 0 || g.on[fileOf(old)] != nil {
+		return h
+	}
+	return g.heirs(fileOf(now))
 }
 
 // heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
-// not tie it.
+// not tie it. It assumes the helper that took the guard sits in the same file as that
+// heir; one in another file leaves the call check unasked (mutate#97).
 func (g *callGraph) heirs(file string) (out []string) {
 	called := g.calledSet()
 	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
@@ -1338,13 +1402,27 @@ func (g *callGraph) heirs(file string) (out []string) {
 // headNames is the names the head holds a function under, for the name the ledger
 // keys it by (its first name): the name itself and each name follow gave it up for,
 // kept where the head's files hold that function. None when the head lost it.
+//
+// follow records the LATEST move first, so a function moved twice is the moves
+// (third, second) then (second, first): the names are chained transitively, to a
+// fixed point, until no move names a new one. A name met twice is not followed
+// twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
-	if g.fns[first] != nil {
-		out = append(out, first)
+	names := []string{first}
+	seen := map[string]bool{first: true}
+	for grew := true; grew; {
+		grew = false
+		for _, m := range moves {
+			if seen[m[1]] && !seen[m[0]] {
+				seen[m[0]] = true
+				names = append(names, m[0])
+				grew = true
+			}
+		}
 	}
-	for _, m := range moves {
-		if m[1] == first && g.fns[m[0]] != nil {
-			out = append(out, m[0])
+	for _, n := range names {
+		if g.fns[n] != nil {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -1370,7 +1448,18 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
-func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]string) {
+//
+// suspect is told whether the function that took the guards is the one that held
+// them, only its file changed: the same name, the same directory (the package: a
+// call reaches only its own) and, from its parameters to its last brace, the same
+// text. Callers still reach it, so it is where its guards went, whatever its
+// neighbours. A rename is never intact: a renamed function beside a
+// new uncalled one cannot be told from a guard left in a dead copy.
+//
+// suspect is also told whether the parameters and results are the same (sameSig),
+// the body apart: a function renamed and edited is that function, not a helper that
+// took its guards.
+func follow(chrono []state, suspect func(name, old string, sameSig, intact bool) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -1386,8 +1475,13 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
 						continue
 					}
-					if suspect != nil && suspect(name, old) {
-						continue
+					if suspect != nil {
+						sameText := shapeOf(next[name]) != "" && shapeOf(next[name]) == shapeOf(was[old])
+						sameSig := sigOf(next[name]) != "" && sigOf(next[name]) == sigOf(was[old])
+						intact := sameText && nameOf(name) == nameOf(old) && path.Dir(fileOf(name)) == path.Dir(fileOf(old))
+						if suspect(name, old, sameSig, intact) {
+							continue
+						}
 					}
 					for _, st := range chrono {
 						st.rekey(name, old)
@@ -1403,6 +1497,24 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 		}
 	}
 	return moves
+}
+
+// shapeOf is the text of the function that holds the places, name apart ("" when
+// it is not known).
+func shapeOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].shape
+	}
+	return ""
+}
+
+// sigOf is the parameters and results of the function that holds the places ("" when
+// it is not known).
+func sigOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].sig
+	}
+	return ""
 }
 
 // rekey files what the function name holds under the name old.
@@ -1631,11 +1743,14 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// held it is renamed and edited, is no rename of that function.
 	var tieGraph *callGraph
 	var tieErr error
-	moves := follow(chrono, func(name, old string) bool {
+	moves := follow(chrono, func(name, old string, sameSig, intact bool) bool {
+		if intact {
+			return false // only its file changed: callers still reach it, no heir is likelier
+		}
 		if tieErr == nil && tieGraph == nil {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}
-		return tieErr == nil && tieGraph.suspectTie(name, old)
+		return tieErr == nil && tieGraph.suspectTie(name, old, sameSig)
 	})
 	if tieErr != nil {
 		return unread(tieErr)
@@ -1790,7 +1905,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// that holds no refusal (the likely heir), the helper answers only if
 						// that function calls it; a file with none is a split, which waits
 						// for the sweep of its parts.
-						from = graph.heirs(fileOf(g.fn))
+						from = graph.heirsOf(g.fn, fn)
 					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
