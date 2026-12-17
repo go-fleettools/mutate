@@ -463,18 +463,14 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	// A guard none of whose mutants compiles is judged by nothing, and an unjudged
 	// guard is not a caught one: it fails the gate like a survivor, named here and
 	// again below (#91).
-	var notJudged []result
-	for _, r := range rs {
-		if r.verdict == noBuild && strings.HasPrefix(r.note, "neither the deletion nor") {
-			notJudged = append(notJudged, r)
-			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
-		}
-	}
-
-	// The two that need reading are listed again, because a line in the middle
+	// The ones that need reading are listed again, because a line in the middle
 	// of several hundred is a line nobody sees.
 	var needed []result
 	for _, r := range rs {
+		if r.verdict == noBuild && strings.HasPrefix(r.note, "neither the deletion nor") {
+			needed = append(needed, r)
+			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
+		}
 		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
 			needed = append(needed, r)
 		}
@@ -501,22 +497,16 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(needed) == 0 {
-		if len(notJudged) > 0 {
-			fmt.Fprintln(stderr, "\nNOT JUDGED (no mutation compiles; nothing says whether a test holds the guard):")
-			for _, r := range notJudged {
-				fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", "NOT JUDGED", r.file, r.line, trim(r.cond, 70))
-			}
-			return status(1)
-		}
 		return status(0)
 	}
 	sort.Slice(needed, func(i, j int) bool { return needed[i].verdict < needed[j].verdict })
 	fmt.Fprintln(stderr, "\nwhat nothing holds:")
-	for _, r := range notJudged {
-		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", "NOT JUDGED", r.file, r.line, trim(r.cond, 70))
-	}
 	for _, r := range needed {
-		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
+		label := string(r.verdict)
+		if r.verdict == noBuild {
+			label = "NOT JUDGED"
+		}
+		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", label, r.file, r.line, trim(r.cond, 70))
 		if r.triage != "" {
 			fmt.Fprintf(stderr, "      %s\n", r.triage)
 		}
