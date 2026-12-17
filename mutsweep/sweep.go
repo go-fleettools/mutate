@@ -529,16 +529,21 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	if len(notJudged) > 0 {
 		fmt.Fprintln(stderr, "\nA NOT JUDGED guard has no verdict: no mutation of it compiles, so nothing says")
 		fmt.Fprintln(stderr, "whether a test holds it. Make one of its mutations compile, or ask for a reading.")
-		if len(needed) == len(notJudged) {
-			// Nothing survived: the advice on survivors below does not apply.
-			return status(1)
+		if len(needed) > len(notJudged) {
+			survivorAdvice(stderr)
 		}
+		return status(1)
 	}
+	survivorAdvice(stderr)
+	return status(1)
+}
+
+// survivorAdvice is what a reader of a survivor needs before writing a test.
+func survivorAdvice(stderr io.Writer) {
 	fmt.Fprintln(stderr, "\nA survivor is not yet a defect: it may be a bound doubled one layer down,")
 	fmt.Fprintln(stderr, "a fast path, or the same value by another line. Read each one before")
 	fmt.Fprintln(stderr, "writing a test, and read the END of the function -- most of them are held")
 	fmt.Fprintln(stderr, "by something further in.")
-	return status(1)
 }
 
 // unreadNote is mutate's UNREAD line (which names the status) and the last lines
