@@ -838,6 +838,7 @@ type caseGuard struct {
 	clause *ast.CaseClause
 	cond   string
 	ors    []string
+	sw     token.Pos  // the `switch` keyword
 	exprs  []ast.Expr // the values of the clause; nil for default
 	tagged bool
 	// reached is a clause a `fallthrough` of the clause before it enters: its refusal
@@ -895,7 +896,7 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if branching {
 			continue
 		}
-		cg := caseGuard{clause: cc, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil, reached: reached}
+		cg := caseGuard{clause: cc, sw: sw.Switch, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil, reached: reached}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
 			cg.cond = "true"
@@ -1079,14 +1080,31 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			// zeros in place of its body do not change, so it leaves the switch.
 			return []guard{g}
 		}
+		if zero {
+			// The zeros the clause returns are what the code does, so only routing
+			// control elsewhere is a mutant. A `break` does, but leaves "missing
+			// return" when the switch ends the function. The clause is taken out of
+			// the switch, as its deletion does, and what it used (its values and its
+			// body) is kept in dead code ahead of the switch, so a variable only the
+			// clause read is still used (#91).
+			sw := fset.PositionFor(cg.sw, false).Offset
+			vals := make([]string, len(cg.exprs))
+			for i, e := range cg.exprs {
+				vals[i] = string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset])
+			}
+			bs, be := fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
+			spanEnd := start.Offset + len(text)
+			altFrom, _ := unique(string(src), sw, spanEnd)
+			g.alt = "the clause taken out of the switch, its values and body kept in dead code"
+			g.altFrom = altFrom
+			g.altTo = altFrom[:len(altFrom)-(spanEnd-sw)] + "if false { " + string(src[bs:be]) + "; _ = []any{" + strings.Join(vals, ", ") + "} }; " + string(src[sw:start.Offset])
+			return []guard{g}
+		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
 		decls, ret := "", "return"
 		g.alt = "the zero value of every result in place of its body"
 		var names []string
-		if zero {
-			ret = "break"
-			g.alt = "a break in place of its body"
-		} else if res != nil {
+		if res != nil {
 			for _, fld := range res.List {
 				for k := 0; k < max(1, len(fld.Names)); k++ {
 					name := fmt.Sprintf("mutsweepZero%d", len(names))

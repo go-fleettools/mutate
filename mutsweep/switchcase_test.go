@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -724,14 +725,145 @@ func TestRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gs) != 1 || !strings.Contains(gs[0].altTo, "break") {
-		t.Fatalf("guards %v, want one whose edit is a break", gs)
+	if len(gs) != 1 || strings.Contains(gs[0].altTo, "break") || !strings.Contains(gs[0].altTo, "_ = []any{deny}") {
+		t.Fatalf("guards %v, want one whose edit keeps the value in dead code and no break", gs)
 	}
 	mutateBin := buildMutate(t)
 	sw := sweepClause(t, mutateBin, src, test)
 	ifr := sweepClause(t, mutateBin, twin, test)
 	if sw.verdict != caught || ifr.verdict != caught {
 		t.Errorf("switch %q (%s), if %q (%s): both want caught", sw.verdict, sw.note, ifr.verdict, ifr.note)
+	}
+}
+
+// A zero-return clause of a switch that ENDS the function: a break in its place leaves
+// "missing return", and the deletion leaves a local undeclared-use, so neither compiled
+// and the guard read "not a mutant", unjudged, while its `if` twin was caught
+// (#91 review 4). With a default, without one, and reached by a fallthrough, the edit
+// compiles and the verdict is the twin's; a type switch has no guards at all.
+func TestAZeroClauseOfASwitchThatEndsTheFunctionIsJudgedLikeItsIfTwin(t *testing.T) {
+	const test = `package x
+
+import "testing"
+
+func TestRefuses(t *testing.T) {
+	t.Setenv("DENY_HOST", "evil")
+	if Allowed("evil") {
+		t.Fatal("evil allowed")
+	}
+	if !Allowed("good") {
+		t.Fatal("good refused")
+	}
+}
+`
+	const twin = `package x
+
+import "os"
+
+func Allowed(host string) bool {
+	deny := os.Getenv("DENY_HOST")
+	if host == deny {
+		return false
+	}
+	return true
+}
+`
+	mutateBin := buildMutate(t)
+	ifr := sweepClause(t, mutateBin, twin, test)
+	if ifr.verdict != caught {
+		t.Fatalf("if twin %q (%s), want caught", ifr.verdict, ifr.note)
+	}
+	for name, src := range map[string]string{
+		"with a default": `package x
+
+import "os"
+
+func Allowed(host string) bool {
+	deny := os.Getenv("DENY_HOST")
+	switch host {
+	case deny:
+		return false
+	default:
+		return true
+	}
+}
+`,
+		"reached by a fallthrough": `package x
+
+import "os"
+
+func Allowed(host string) bool {
+	deny := os.Getenv("DENY_HOST")
+	switch host {
+	case "":
+		fallthrough
+	case deny:
+		return false
+	default:
+		return true
+	}
+}
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gs, err := guardsIn("x", "x.go", []byte(src), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(gs) == 0 {
+				t.Fatal("no guard")
+			}
+			if got := sweepClause(t, mutateBin, src, test); got.verdict != caught {
+				t.Errorf("verdict %q (%s), want caught as the twin is", got.verdict, got.note)
+			}
+		})
+	}
+}
+
+// A type switch has no condition to refuse on, so it has no guard to leave unjudged.
+func TestATypeSwitchHasNoCaseGuard(t *testing.T) {
+	const src = `package x
+
+func F(v any) bool {
+	switch v.(type) {
+	case int:
+		return false
+	default:
+		return true
+	}
+}
+`
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gs) != 0 {
+		t.Fatalf("guards %v, want none", gs)
+	}
+}
+
+// A guard none of whose mutations compiles is not a clean zero: the gate names it.
+func TestReportNamesAGuardNoMutationOfWhichCompiles(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}},
+		time.Minute, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "::error::x.go:7 is NOT JUDGED") ||
+		!strings.Contains(errOut.String(), "NOT JUDGED       x.go:7") {
+		t.Fatalf("code %d, stderr %q, want 1, the error and the listing", code, errOut.String())
+	}
+	// Beside a survivor it is listed with it and the status is the same.
+	errOut.Reset()
+	code = report([]result{
+		{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"},
+		{verdict: survived, file: "x.go", line: 9},
+	}, time.Minute, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "NOT JUDGED       x.go:7") {
+		t.Fatalf("code %d, stderr %q, want 1 and both listed", code, errOut.String())
+	}
+	errOut.Reset()
+	report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "other"}}, time.Minute, &out, &errOut)
+	if strings.Contains(errOut.String(), "NOT JUDGED") {
+		t.Fatalf("stderr %q: a plain not-a-mutant must not warn", errOut.String())
 	}
 }
 
