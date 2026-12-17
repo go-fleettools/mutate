@@ -96,6 +96,88 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// refs is the refspec words of the push, white-space joined: what the push
+	// SENDS, which the Mutant-Equivalent trailers are read from (equivalent.go).
+	// Empty: the push sends HEAD.
+	refs string
+}
+
+// pushOptionsWithValue are the gitpush options whose value is the NEXT word.
+var pushOptionsWithValue = map[string]bool{"-o": true, "--push-option": true, "--receive-pack": true, "--exec": true, "--repo": true}
+
+// unparsableRefs is what refspecsOf answers when it cannot tell, from the TEXT of a
+// command, which refspecs git will be handed: pushedTips reads it as "nothing is
+// known to be pushed", so no declaration is read and a survivor stays refused. The
+// character cannot come out of a command line (splitSegments cuts at it).
+const unparsableRefs = "\x00"
+
+// bareOptions are the gitpush options that take no value, so the word after one is
+// a refspec. Any other option without an "=" is one whose arity this reading does
+// not know, and the command is unparsable (`--recurse-submodules check` is read by
+// git one way and by a wrapper another).
+var bareOptions = map[string]bool{
+	"-f": true, "--force": true, "-u": true, "--set-upstream": true, "-n": true, "--dry-run": true,
+	"--tags": true, "--follow-tags": true, "--no-verify": true, "-v": true, "--verbose": true,
+	"-q": true, "--quiet": true, "--atomic": true, "-d": true, "--delete": true, "--prune": true,
+	"--all": true, "--mirror": true, "--force-with-lease": true, "--force-if-includes": true,
+	"--thin": true, "--no-thin": true, "--porcelain": true, "--progress": true, "--no-progress": true,
+}
+
+// widensPush are the options after which the refspec words are not the whole of
+// what is sent (--all, --mirror, --tags, --prune send refs no word names;
+// --follow-tags also sends the annotated tags that point at what is pushed, git-push(1))
+// or are not
+// refs that are sent at all (-d/--delete): the refs the push sends are unknown.
+var widensPush = map[string]bool{"--all": true, "--mirror": true, "--tags": true, "--follow-tags": true, "--prune": true, "-d": true, "--delete": true}
+
+// plainWord says whether a word of the command is only characters a shell hands to
+// the program unchanged and git reads as itself: no quote, comment, redirection,
+// expansion, glob or escape. The text is not run through a shell here, so a word
+// the shell would drop or rewrite must not be believed.
+func plainWord(w string) bool {
+	if w == "" || w[0] == '~' {
+		return false
+	}
+	for _, r := range w {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._/-+:@^~=,", r)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// refspecsOf is the refspec words of a gitpush command's arguments: the words after
+// the first positional one (the remote), options skipped. The command is a TEXT, not
+// what the shell will run, so it is read only when every word of it is plain and
+// every option's arity is known; otherwise it answers unparsableRefs (fail closed).
+func refspecsOf(args []string) string {
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !plainWord(a) {
+			return unparsableRefs
+		}
+		switch {
+		case pushOptionsWithValue[a]:
+			i++
+			if i >= len(args) || !plainWord(args[i]) {
+				return unparsableRefs
+			}
+		case strings.HasPrefix(a, "--") && strings.Contains(a, "="): // --opt=value
+		case widensPush[a]:
+			return unparsableRefs
+		case bareOptions[a]:
+		case strings.HasPrefix(a, "-"): // an option whose arity is unknown
+			return unparsableRefs
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) > 1 {
+		return strings.Join(pos[1:], " ")
+	}
+	return ""
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -155,7 +237,7 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			out = append(out, push{dir: dir, skip: skip, moved: moved, refs: refspecsOf(f[1:])})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -210,13 +292,20 @@ func resolveDir(dir, arg string) string {
 // the environment's: GIT_LITERAL_PATHSPECS turns `:(literal)f` into a file name,
 // and a config injected through GIT_CONFIG_* can swap any behaviour.
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "-C", dir}, args...)...)
+	// The repository's own config decides what a trailer is (git-interpret-trailers(1):
+	// core.commentChar strips lines, trailer.separators says what separates a key), and
+	// git-config(1) says an empty value is not the default, so each is PINNED to the
+	// default a remote's reader has. Grafts (gitrepository-layout(5) info/grafts) give a
+	// commit local parents that a push never sends: read from a graft file that is empty.
+	pre := []string{"--no-replace-objects", "-c", "core.commentChar=#", "-c", "core.commentString=#", "-c", "trailer.separators=:", "-C", dir}
+	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
 		if !gitEnvDropped(name) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	cmd.Env = append(cmd.Env, "GIT_GRAFT_FILE="+os.DevNull)
 	return cmd
 }
 
@@ -226,7 +315,7 @@ func gitEnvDropped(name string) bool {
 	case "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 		"GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_COMMON_DIR",
-		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS":
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_GRAFT_FILE":
 		return true
 	}
 	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
@@ -261,18 +350,25 @@ var maxGitOut = 256 << 20
 
 // verdictOf is what the gate concluded about one pushed repository.
 type verdictOf struct {
-	root      string
-	refused   map[string][]string // repo-relative file -> why
-	only      map[string][]string // repo-relative file -> the -only targets that clear it
-	panics    []string            // allowed, said
-	unjudged  []string            // could not read: allowed, said
-	generated []string            // generated code: skipped, said
-	removed   []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
-	allowed   []string            // removals a Refusal-Removed trailer answers, with the reason: said
-	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
-	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
-	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
-	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	root       string
+	refused    map[string][]string // repo-relative file -> why
+	only       map[string][]string // repo-relative file -> the -only targets that clear it
+	panics     []string            // allowed, said
+	unjudged   []string            // could not read: allowed, said
+	generated  []string            // generated code: skipped, said
+	removed    []removal           // refusals of the base this push deletes, unanswered: refused, whatever the waiver
+	allowed    []string            // removals a Refusal-Removed trailer answers, with the reason: said
+	broken     []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
+	failed     []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
+	unread     []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	stray      []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
+	base       string              // the merge base the push is judged against
+	equiv      *equivalents        // the Mutant-Equivalent declarations of the push (equivalent.go)
+	tips       []string            // the commits the push sends (equivalent.go); nil: HEAD
+	budget     *gitBudget          // the git processes the citations of the whole push may start
+	equivRead  bool                // equiv holds the trailers, read on the first survivor
+	equivNote  []string            // what the refusal of the survivor just judged adds (equivalent.go)
+	equivStale []string            // declarations that matched no survivor: refused, whatever the waiver
 }
 
 // judgedFiles are the Go files of a `git diff --name-only` that the gate reads:
@@ -287,21 +383,25 @@ func judgedFiles(list []byte) []string {
 	return out
 }
 
-// judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+// judge reads what a push from dir would send and decides each file. refs are
+// the refspec words of the push ("" for HEAD).
+func judge(dir, refs string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
 	root, base, err := baseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
 	}
+	v.tips = pushedTips(root, refs)
 	list, err := gitOut(v.root, "diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", "*.go")
 	if err != nil {
 		return v, err
 	}
+	v.base, v.equiv = base, &equivalents{}
 	for _, f := range judgedFiles(list) {
 		judgeFile(&v, base, f)
 	}
+	v.equivStale = v.equivalentStale()
 	judgeRemoved(&v, base, false)
 	return v, nil
 }
@@ -493,10 +593,14 @@ func judgeFile(v *verdictOf, base, f string) {
 		case caughtByPanic:
 			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
 		case survived, hung, unread: // a record never holds UNREAD; one that did is refused
+			if v.equivalent(f, d, name, src, e) {
+				continue // a survivor a Mutant-Equivalent trailer answers, printed
+			}
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
 			if e.Triage != "" {
 				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)
 			}
+			v.refused[f] = append(v.refused[f], v.equivNote...)
 		default:
 			// Default-deny: a verdict this gate does not know (a case variant, a
 			// future one) is not a pass.
@@ -750,7 +854,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
-	var broken, unread, failed, stray []string
+	var broken, unread, failed, stray, equivStale []string
 	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
 	// and a package that cannot be read are answered by a trailer or a fix, never
 	// by the variable, so they are read BEFORE it, on every path. What git could
@@ -771,6 +875,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		stray = append(stray, v.stray...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
+		equivStale = append(equivStale, v.equivStale...)
 	}
 	// ⛔ A push the gate cannot even find a base for (no origin ref, a remote not
 	// named origin) is judged by nothing: refused like any git failure.
@@ -798,7 +903,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judge(ps.dir, ps.refs)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue
@@ -835,7 +940,10 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 				strings.Join(v.panics, ", ")+")")
 		}
 	}
-	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 || len(equivStale) > 0 {
+		if len(equivStale) > 0 {
+			fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — "+strings.Join(equivStale, "\n"))
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 			for _, k := range stray {

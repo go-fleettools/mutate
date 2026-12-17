@@ -907,6 +907,77 @@ reason without rewriting history.
   is a removal;
 * generated files are the generator's.
 
+### `-hook` and a survivor that is provably equivalent: `Mutant-Equivalent`
+
+A SURVIVED guard in a push is refused until a test kills it. A few survivors are
+not a missing test but a mutant equivalent to the original (the deleted guard
+changes no observable behaviour). That is declared in public, per mutant, by a
+trailer in a commit of the pushed range:
+
+    Mutant-Equivalent: <file>:<Func>: <mutation>: <proof with path:line citations>
+
+For example, for a survivor the gate refuses as `survived g.go:10  n > 100`:
+
+    Mutant-Equivalent: g.go:Check: n > 100: the only caller clamps n to 0..100 first, see g.go:40-44 and api/limits.go:12
+
+Like `Refusal-Removed`, it follows git-interpret-trailers(1): it must sit in the
+**last paragraph** of the commit message, and a line above it answers nothing.
+
+* `<file>` is the repo-relative, slash-separated name the gate prints; `<Func>` is
+  `Name`, `Type.Name` for a method, or `(package level)`.
+* `<mutation>` is the guard's condition exactly as the gate prints it after
+  `survived file:line` (white space is folded). Edit the guard and its text, so
+  the mutation text, changes: the declaration then matches nothing, the survivor
+  is refused again, and so is the stale declaration.
+* `<proof>` must hold at least one **citation**: a `path:line` or
+  `path:line-line` token (the path made of letters, digits and `_ @ + . / ~ -`,
+  with a `.` or a `/` in it; the line a positive number, a range not
+  descending; preceded by a space or `( [ , ;` and followed by the end, a space or
+  `) ] , ; . :`). The citation is **checked**, not only shaped: it must be a
+  file at `HEAD` of the pushed tip (a blob, no `..`, not absolute) or a file of a
+  module required in the `go.mod` nearest the declared file (a nested module's
+  own, else a parent's, up to the root; the citation is `<module path>/<file>`,
+  the longest required path that prefixes it), read in the module cache at the
+  exact version that `go.mod` pins (`replace` directives are ignored); in-repo
+  citations stay repo-root relative; the line range must
+  lie inside the file. A missing module, a version that is not the pinned one, a
+  line past the end or a `..` path is refused. At least one citation must hold.
+* `<Func>@<line>` binds the declaration to the guard on that line (the gate
+  prints it): `Mutant-Equivalent: g.go:Check@10: n > 100: ...`. A bound
+  declaration answers only that line; an unbound one answers any line of the
+  function, and a bound one is preferred. The allowed message prints the line:
+  `g.go:10 in Check  if n > 100  -- proof`.
+* Trailers are read only from the commits the push sends (`git log <pushed tips>
+  ^<base>`, the tips taken from the refspecs of the `gitpush`), never from
+  `base..HEAD` when another ref is pushed. Every pushed ref that holds a commit
+  of the judged range must carry the declaration, a ref BELOW HEAD included (it
+  publishes the survivor too). With no refspec word the push is read as sending
+  HEAD only when the configuration says so (no `remote.<name>.push`, and
+  `push.default` unset, `simple`, `current` or `upstream`); `--all`, `--mirror`,
+  `--tags`, `--prune` and `-d` widen the push beyond its words, so they, and
+  more than 32 refspec words, read as "nothing nameable": no declaration answers.
+  `git replace` refs, `.git/info/grafts`, `core.commentChar` and `trailer.*`
+  settings are ignored (pinned on every git call). A push whose declarations cost
+  more than 256 git processes in all (64 for one proof) is refused, never judged in
+  part. A hook killed by the host's timeout blocks nothing: the bound exists so the
+  gate finishes first. The same declaration
+  repeated in two commits counts once. A `Mutant-Equivalent:` line outside the
+  last paragraph answers nothing, and the refusal says so. Control bytes (ESC and
+  the like) of a declaration are printed as `\xNN`.
+* One declaration exempts exactly **one** survivor; two identical survivors in
+  one function need two declarations. Only SURVIVED is exempted, never HUNG or
+  caught-by-PANIC, and `MUTSWEEP_SKIP` is not needed.
+* Every push that uses a declaration **prints** it (file, function, mutation and
+  proof), so the exemption is always visible. The guard stays in the code: this
+  is never a removal, and a later push that deletes it still needs
+  `Refusal-Removed`.
+* A declaration that matches no survivor of the push is **refused**, not warned,
+  and `MUTSWEEP_SKIP` does not reach it: a stale declaration is noise that hides
+  the next real one, and removing it costs one amended message. (The trailers
+  are read when the push has a surviving guard to answer; a push with none never
+  reads them, and exempts nothing.) A declaration
+  whose proof has no citation is refused with the survivor it names.
+
 ## Why it is a program and not a one-liner
 
 A green test says nothing on its own. It says something once you have seen
