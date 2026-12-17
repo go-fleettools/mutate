@@ -860,6 +860,16 @@ func TestReportNamesAGuardNoMutationOfWhichCompiles(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut.String(), "NOT JUDGED       x.go:7") {
 		t.Fatalf("code %d, stderr %q, want 1 and both listed", code, errOut.String())
 	}
+	// With a survivor the advice on survivors follows; with only a NOT JUDGED guard
+	// it does not.
+	if !strings.Contains(errOut.String(), "A NOT JUDGED guard has no verdict") || !strings.Contains(errOut.String(), "A survivor is not yet a defect") {
+		t.Fatalf("stderr %q, want both pieces of advice beside a survivor", errOut.String())
+	}
+	errOut.Reset()
+	report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}}, time.Minute, &out, &errOut)
+	if !strings.Contains(errOut.String(), "A NOT JUDGED guard has no verdict") || strings.Contains(errOut.String(), "A survivor is not yet a defect") {
+		t.Fatalf("stderr %q, want the NOT JUDGED advice alone", errOut.String())
+	}
 	errOut.Reset()
 	report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "other"}}, time.Minute, &out, &errOut)
 	if strings.Contains(errOut.String(), "NOT JUDGED") {

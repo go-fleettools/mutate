@@ -465,10 +465,11 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	// again below (#91).
 	// The ones that need reading are listed again, because a line in the middle
 	// of several hundred is a line nobody sees.
-	var needed []result
+	var needed, notJudged []result
 	for _, r := range rs {
 		if r.verdict == noBuild && strings.HasPrefix(r.note, "neither the deletion nor") {
 			needed = append(needed, r)
+			notJudged = append(notJudged, r)
 			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
 		}
 		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
@@ -523,6 +524,14 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 				"slower rather than stuck. Re-run them alone against a test that names the guard:\n"+
 				"  mutsweep -only %s -timeout %v -- <a command that exercises it>\n",
 				slowest.Round(time.Second), timeout, counts[hung], onlyList(needed), 4*timeout)
+		}
+	}
+	if len(notJudged) > 0 {
+		fmt.Fprintln(stderr, "\nA NOT JUDGED guard has no verdict: no mutation of it compiles, so nothing says")
+		fmt.Fprintln(stderr, "whether a test holds it. Make one of its mutations compile, or ask for a reading.")
+		if len(needed) == len(notJudged) {
+			// Nothing survived: the advice on survivors below does not apply.
+			return status(1)
 		}
 	}
 	fmt.Fprintln(stderr, "\nA survivor is not yet a defect: it may be a bound doubled one layer down,")
