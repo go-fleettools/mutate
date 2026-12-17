@@ -290,7 +290,7 @@ func judgedFiles(list []byte) []string {
 // judge reads what a push from dir would send and decides each file.
 func judge(dir string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	root, base, err := baseOf(dir)
+	root, base, err := hookBaseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -329,7 +329,7 @@ func baseOf(dir string) (root, base string, err error) {
 // remedy is to commit first and push as a command of its own.
 func judgeRemovals(dir string) (verdictOf, error) {
 	v := verdictOf{}
-	root, base, err := baseOf(dir)
+	root, base, err := hookBaseOf(dir)
 	v.root = root
 	if err != nil {
 		return v, err
