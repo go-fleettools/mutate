@@ -526,8 +526,12 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 				slowest.Round(time.Second), timeout, counts[hung], onlyList(needed), 4*timeout)
 		}
 	}
+	if len(needed) == len(notJudged) {
+		advise(stderr, true, false)
+		return status(1)
+	}
 	if len(notJudged) > 0 {
-		advise(stderr, true, len(needed) > len(notJudged))
+		advise(stderr, true, true)
 		return status(1)
 	}
 	advise(stderr, false, true)
