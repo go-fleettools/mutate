@@ -602,7 +602,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := addToLedger(rootOf(t, work), "other", []ledgerEntry{{"x.go", "F", "c", "b", fakeID, base}}); err != nil {
+			if err := addToLedger(rootOf(t, work), "other", []ledgerEntry{{"x.go", "F", "c", "b", fakeID, base, "", 0, ""}}); err != nil {
 				t.Fatal(err)
 			}
 			return work
