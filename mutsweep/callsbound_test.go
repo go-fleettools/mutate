@@ -105,17 +105,31 @@ func TestAResultFuncTypeWithoutResultsStillCounts(t *testing.T) {
 
 // A checker that does not finish within its budget is an error, not an empty graph.
 func TestATypeCheckPastItsBudgetIsAnErrorNotAnEmptyGraph(t *testing.T) {
-	old := checkBudget
-	checkBudget = time.Nanosecond
-	t.Cleanup(func() { checkBudget = old })
-	// A package big enough that the checker cannot finish in a nanosecond.
+	old, oldRun := checkBudget, runChecker
+	checkBudget = time.Millisecond
+	// The checker is held until the test ends, so the budget is spent whatever the
+	// resolution of the clock: no tick-dependent race between the checker and the timer.
+	release := make(chan struct{})
+	runChecker = func(*types.Config, string, *token.FileSet, []*ast.File, *types.Info) { <-release }
+	t.Cleanup(func() { close(release); checkBudget, runChecker = old, oldRun })
 	var b strings.Builder
 	b.WriteString("package g\n\n")
-	for i := range 300 {
-		fmt.Fprintf(&b, "func f%d() { f%d() }\n", i, (i+1)%300)
+	for i := range 3 {
+		fmt.Fprintf(&b, "func f%d() { f%d() }\n", i, (i+1)%3)
 	}
-	if _, err := callEdges(map[string][]byte{"g/a.go": []byte(b.String())}); err == nil {
-		t.Error("a checker past its budget gave a graph")
+	got := make(chan error, 1)
+	go func() {
+		_, err := callEdges(map[string][]byte{"g/a.go": []byte(b.String())})
+		got <- err
+	}()
+	// Without the budget the held checker never returns: that is a failure, not a hang.
+	select {
+	case err := <-got:
+		if err == nil {
+			t.Error("a checker past its budget gave a graph")
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("a checker past its budget was waited for")
 	}
 }
 

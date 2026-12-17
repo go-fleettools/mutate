@@ -169,6 +169,12 @@ func bombed(files []*ast.File) string {
 	return ""
 }
 
+// runChecker is the type checker itself. It is a variable so that a test can hold the
+// checker, which makes the budget spent by construction instead of by a clock tick.
+var runChecker = func(conf *types.Config, pkgName string, fset *token.FileSet, files []*ast.File, info *types.Info) {
+	conf.Check(pkgName, fset, files, info)
+}
+
 // checked runs the type checker on a package under checkBudget. A checker that is
 // not done by then is left to finish unobserved (go/types cannot be cancelled),
 // and what it filled in is not read: the caller refuses.
@@ -180,7 +186,7 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		conf.Check(pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
+		runChecker(&conf, pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
 	}()
 	timer := time.NewTimer(checkBudget)
 	defer timer.Stop()
