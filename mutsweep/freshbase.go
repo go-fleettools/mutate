@@ -22,7 +22,12 @@ import (
 //     against a commit git does not hold answers nothing;
 //   - the repository is shallow: its merge base is the cut, not the fork point;
 //   - HEAD and the tip share no history.
-func hookBaseOf(dir string) (root, base string, err error) {
+//
+// remote is the one the push goes to, as the command names it (a remote name or a
+// URL); empty, it is the one git itself would push to. ⛔ The base is read from
+// THAT remote, never from origin when the push goes elsewhere: a fork's default
+// branch is not origin's.
+func hookBaseOf(dir, remote string) (root, base string, err error) {
 	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", "", err
@@ -35,12 +40,15 @@ func hookBaseOf(dir string) (root, base string, err error) {
 	if strings.TrimSpace(string(shallow)) != "false" {
 		return root, "", fmt.Errorf("%s is a shallow clone: its merge base with the remote is the cut of the history, not the fork point, so what the push adds cannot be told (run `git fetch --unshallow`)", root)
 	}
-	tip, err := remoteDefaultTip(root)
+	if remote == "" {
+		remote = defaultPushRemote(root)
+	}
+	tip, err := remoteDefaultTip(root, remote)
 	if err != nil {
 		return root, "", err
 	}
 	if _, err := gitOut(root, "cat-file", "-e", tip+"^{commit}"); err != nil {
-		return root, "", fmt.Errorf("the remote's default branch is at %s, which this clone does not hold: run `git fetch origin` and push again", tip[:7])
+		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, tip[:7], remote)
 	}
 	out, err := gitOut(root, "merge-base", "HEAD", tip)
 	if err != nil {
@@ -49,16 +57,61 @@ func hookBaseOf(dir string) (root, base string, err error) {
 	return root, strings.TrimSpace(string(out)), nil
 }
 
-// remoteDefaultTip is the commit origin's HEAD (its default branch) is at, read
-// from the remote itself. The timeouts keep a dead network from hanging the hook:
-// a refusal that says so is better than a push that waits for ever.
-func remoteDefaultTip(root string) (string, error) {
+// defaultPushRemote is the remote a `gitpush` with no remote word pushes to, by
+// git's own order: branch.<b>.pushRemote, remote.pushDefault, branch.<b>.remote,
+// then origin. An unset key is a normal answer of `git config`, not a failure.
+func defaultPushRemote(root string) string {
+	keys := []string{"remote.pushDefault"}
+	if b, err := gitOut(root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+		name := strings.TrimSpace(string(b))
+		keys = []string{"branch." + name + ".pushRemote", "remote.pushDefault", "branch." + name + ".remote"}
+	}
+	for _, k := range keys {
+		if out, err := gitOut(root, "config", "--get", k); err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" {
+				return v
+			}
+		}
+	}
+	return "origin"
+}
+
+// remoteDefaultTip is the commit the remote's HEAD (its default branch) is at,
+// read from the remote itself. The timeouts keep a dead network from hanging the
+// hook: a refusal that says so is better than a push that waits for ever.
+func remoteDefaultTip(root, remote string) (string, error) {
 	out, err := gitOut(root, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=20",
-		"ls-remote", "origin", "HEAD")
+		"ls-remote", "--", remote, "HEAD")
 	if err != nil {
-		return "", fmt.Errorf("the remote's default branch cannot be read, so the base of the push cannot be told: %v", err)
+		return "", fmt.Errorf("the remote's default branch cannot be read (%s), so the base of the push cannot be told: %v", remote, err)
 	}
 	return parseTip(string(out))
+}
+
+// remoteOf is the remote a gitpush command line names: the first word that is not
+// an option, skipping the value of the options that take one. `--repo=<r>` and
+// `--repo <r>` name it too and win. Empty when the line names none.
+func remoteOf(f []string) string {
+	remote, repo := "", ""
+	for i := 1; i < len(f); i++ {
+		w := f[i]
+		switch {
+		case strings.HasPrefix(w, "--repo="):
+			repo = strings.TrimPrefix(w, "--repo=")
+		case w == "--repo" && i+1 < len(f):
+			i++
+			repo = f[i]
+		case w == "-o" || w == "--push-option" || w == "--receive-pack" || w == "--exec":
+			i++
+		case strings.HasPrefix(w, "-"):
+		case remote == "":
+			remote = w
+		}
+	}
+	if repo != "" {
+		return repo
+	}
+	return remote
 }
 
 // parseTip reads the `git ls-remote origin HEAD` answer: one `<oid>\tHEAD` line.

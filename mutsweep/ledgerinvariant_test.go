@@ -489,7 +489,7 @@ func TestASweptGuardTheWorkingTreeDeletesIsRefused(t *testing.T) {
 	ciSweep(t, work, "n.go", ciGuarded)
 	ciPut(t, work, "n.go", ciNone)
 	gitIn(t, work, "add", "-A")
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -769,14 +769,16 @@ the user through the hook's `systemMessage`. An allowance that is not announced
 would be the gate-that-does-nothing again.
 
 **The base is read from the remote, fresh.** What a push adds is judged against
-the merge base of `HEAD` with the commit the remote's default branch (`origin`'s
-`HEAD`) is at *now*, read with `git ls-remote`, not with the local `origin/HEAD`,
-which is only the memory of the last fetch: a branch rebuilt on a newer main has a
+the merge base of `HEAD` with the commit the default branch (`HEAD`) of the remote
+the push GOES TO is at *now* (the remote word of the `gitpush` line; with none,
+git's own choice: `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`,
+then `origin`), read with `git ls-remote`, not with the local `origin/HEAD`, and
+never from `origin` when the push goes to a fork. The local ref is only the memory of the last fetch: a branch rebuilt on a newer main has a
 merge base with that memory that is older than its true one, and the commits main
 already holds would be charged to the push. When the base cannot be established
 the push is **refused as unread** (never guessed, never allowed): the remote cannot
 be read (unreachable, empty, no `origin`); its tip is not in this clone (the
-refusal says `git fetch origin`); the clone is shallow (`git fetch --unshallow`);
+refusal says `git fetch <remote>`); the clone is shallow (`git fetch --unshallow`);
 or `HEAD` shares no history with the tip.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with

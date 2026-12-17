@@ -96,6 +96,9 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// remote is the remote the line names (`gitpush -u fork x`: fork), empty when
+	// it names none. The base of the judgment is read from THAT remote.
+	remote string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -155,7 +158,7 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remoteOf(f)})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -288,9 +291,9 @@ func judgedFiles(list []byte) []string {
 }
 
 // judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+func judge(dir, remote string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	root, base, err := hookBaseOf(dir)
+	root, base, err := hookBaseOf(dir, remote)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -327,9 +330,9 @@ func baseOf(dir string) (root, base string, err error) {
 // the working tree (what `git commit -a` would take). The trailers are the ones of
 // base..HEAD, so a trailer written by that same command's commit is not seen: the
 // remedy is to commit first and push as a command of its own.
-func judgeRemovals(dir string) (verdictOf, error) {
+func judgeRemovals(dir, remote string) (verdictOf, error) {
 	v := verdictOf{}
-	root, base, err := hookBaseOf(dir)
+	root, base, err := hookBaseOf(dir, remote)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -779,7 +782,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	for _, ps := range pushes {
 		if ps.moved != "" {
-			if v, err := judgeRemovals(ps.dir); err != nil {
+			if v, err := judgeRemovals(ps.dir, ps.remote); err != nil {
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
@@ -798,7 +801,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judge(ps.dir, ps.remote)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue

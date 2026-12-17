@@ -146,7 +146,7 @@ func TestAnUnreadableHeadIsStillUnread(t *testing.T) {
 		t.Fatal("a corrupt object read as a file")
 	}
 	// ... and through the judge: it names the push unread.
-	v, err := judge(work)
+	v, err := judge(work, "")
 	if err == nil && len(v.unread) == 0 {
 		t.Fatalf("a corrupt object let the push through: %+v", v)
 	}

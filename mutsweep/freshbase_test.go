@@ -176,3 +176,122 @@ func TestAnUnreadableShallowFlagRefusesThePush(t *testing.T) {
 	})
 	refusedWith(t, work, "git could not say")
 }
+
+// forkOf makes a bare second remote from origin's current main, adds it to work as
+// `fork`, and moves the fork's main on by one commit that holds the guard the
+// branch will carry. Origin is not touched. It returns the fork's new tip.
+func forkOf(t *testing.T, work string) string {
+	t.Helper()
+	origin := strings.TrimSpace(gitIn(t, work, "remote", "get-url", "origin"))
+	fork := filepath.Join(t.TempDir(), "fork.git")
+	gitIn(t, filepath.Dir(fork), "clone", "-q", "--bare", origin, fork)
+	gitIn(t, work, "remote", "add", "fork", fork)
+	other := filepath.Join(t.TempDir(), "forkwork")
+	gitIn(t, filepath.Dir(other), "clone", "-q", "-b", "main", fork, other)
+	for name, body := range map[string]string{"g.go": guardedTwo, "g_test.go": heldTest} {
+		if err := os.WriteFile(filepath.Join(other, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitIn(t, other, "add", ".")
+	gitIn(t, other, "commit", "-m", "the fork's own work")
+	gitIn(t, other, "push", "-q", "origin", "main")
+	return strings.TrimSpace(gitIn(t, other, "rev-parse", "HEAD"))
+}
+
+// ⭐ The push goes to a remote that is not origin. The branch sits on the FORK's
+// main, which holds a guard origin's main does not: judged against origin that
+// guard is charged to the push, judged against the remote pushed to it is not.
+func TestAPushToAnotherRemoteIsJudgedAgainstThatRemotesDefaultBranch(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	gitIn(t, work, "checkout", "-q", "main")
+	gitIn(t, work, "branch", "-D", "feature")
+	tip := forkOf(t, work)
+	gitIn(t, work, "fetch", "-q", "fork")
+	gitIn(t, work, "checkout", "-q", "-b", "feature", tip)
+	if err := os.WriteFile(filepath.Join(work, "NOTES.md"), []byte("notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "notes")
+
+	if code, out, errOut := hookOn(t, work, "gitpush -u fork feature"); code != 0 {
+		t.Fatalf("to the fork: exit %d, the guard the fork's main holds was charged to the push\n%s%s", code, out, errOut)
+	}
+	// Control: the same HEAD pushed to origin does add that guard to origin's main.
+	if code, out, errOut := hookOn(t, work, "gitpush -u origin feature"); code != 2 {
+		t.Fatalf("to origin: exit %d, want 2 (the control: against origin the guard is the push's)\n%s%s", code, out, errOut)
+	}
+	// And with no remote word, git's own choice decides.
+	gitIn(t, work, "config", "branch.feature.pushRemote", "fork")
+	if code, out, errOut := hookOn(t, work, "gitpush"); code != 0 {
+		t.Fatalf("branch.feature.pushRemote=fork, no remote word: exit %d\n%s%s", code, out, errOut)
+	}
+}
+
+func TestAnotherRemoteThatCannotBeReadRefusesEvenWhenOriginCan(t *testing.T) {
+	t.Setenv(recordsEnv, t.TempDir())
+	work := newPushRepo(t)
+	gitIn(t, work, "remote", "add", "fork", filepath.Join(t.TempDir(), "gone.git"))
+	code, out, errOut := hookOn(t, work, "gitpush fork feature")
+	if code != 2 {
+		t.Fatalf("exit %d, want 2\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(out+errOut, "cannot be read (fork)") {
+		t.Errorf("the refusal does not name the remote it could not read:\n%s%s", out, errOut)
+	}
+}
+
+func TestRemoteOfReadsTheRemoteWordOfAGitpushLine(t *testing.T) {
+	for _, tc := range []struct {
+		line, want string
+	}{
+		{"gitpush", ""},
+		{"gitpush origin", "origin"},
+		{"gitpush -u fork feature", "fork"},
+		{"gitpush --force-with-lease fork feature", "fork"},
+		{"gitpush -o ci.skip fork feature", "fork"},
+		{"gitpush --push-option ci.skip fork x", "fork"},
+		{"gitpush --receive-pack /bin/x fork x", "fork"},
+		{"gitpush --exec /bin/x fork x", "fork"},
+		{"gitpush --repo=up x", "up"},
+		{"gitpush --repo up x", "up"},
+		{"gitpush --repo", ""},
+		{"gitpush https://example.test/r.git main", "https://example.test/r.git"},
+		{"gitpush -o", ""},
+	} {
+		if got := remoteOf(strings.Fields(tc.line)); got != tc.want {
+			t.Errorf("%q: remote %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultPushRemoteFollowsGitsOwnOrder(t *testing.T) {
+	work := newPushRepo(t)
+	gitIn(t, work, "checkout", "-q", "feature")
+	if got := defaultPushRemote(work); got != "origin" {
+		t.Errorf("nothing configured: %q, want origin", got)
+	}
+	gitIn(t, work, "config", "branch.feature.remote", "up")
+	if got := defaultPushRemote(work); got != "up" {
+		t.Errorf("branch.feature.remote: %q, want up", got)
+	}
+	gitIn(t, work, "config", "remote.pushDefault", "pd")
+	if got := defaultPushRemote(work); got != "pd" {
+		t.Errorf("remote.pushDefault beats branch.remote: %q, want pd", got)
+	}
+	gitIn(t, work, "config", "branch.feature.pushRemote", "pr")
+	if got := defaultPushRemote(work); got != "pr" {
+		t.Errorf("branch.feature.pushRemote beats both: %q, want pr", got)
+	}
+	// A detached HEAD has no branch keys: the global one is read, then origin.
+	gitIn(t, work, "checkout", "-q", "--detach")
+	if got := defaultPushRemote(work); got != "pd" {
+		t.Errorf("detached, remote.pushDefault: %q, want pd", got)
+	}
+	gitIn(t, work, "config", "--unset", "remote.pushDefault")
+	if got := defaultPushRemote(work); got != "origin" {
+		t.Errorf("detached, nothing configured: %q, want origin", got)
+	}
+}
