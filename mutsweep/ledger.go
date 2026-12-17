@@ -177,6 +177,11 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
+	// Caught holds the refusals a sweep CAUGHT cleanly: a guard that exists only on
+	// a branch and was held when swept removes nothing if it is later gone. A
+	// refusal that survived, hung, panicked or was unread is in Branches, as is
+	// every entry filed before verdicts were recorded.
+	Caught map[string][]ledgerEntry `json:"caught,omitempty"`
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -325,6 +330,14 @@ func underADirectory(dir string) bool {
 // addToLedger files the refusals a sweep asked about, under the name of the branch
 // it ran on.
 func addToLedger(root, branch string, add []ledgerEntry) error {
+	return fileInLedger(root, branch, add, nil)
+}
+
+// fileInLedger files the refusals a sweep asked about: those it did not clean
+// catch (add) and those it caught (held). Only the first kind is ever refused as
+// removed from a branch (sweptRemovals); an entry written before verdicts were
+// recorded is in the first kind, so it fails closed.
+func fileInLedger(root, branch string, add, held []ledgerEntry) error {
 	common, err := commonDir(root)
 	if err != nil {
 		return err
@@ -343,6 +356,14 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 	for _, e := range add {
 		if !slices.Contains(l.Branches[branch], e) {
 			l.Branches[branch] = append(l.Branches[branch], e)
+		}
+	}
+	if len(held) > 0 && l.Caught == nil {
+		l.Caught = map[string][]ledgerEntry{}
+	}
+	for _, e := range held {
+		if !slices.Contains(l.Caught[branch], e) {
+			l.Caught[branch] = append(l.Caught[branch], e)
 		}
 	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
@@ -372,19 +393,29 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	// A line is held only when EVERY result at it is a clean catch: no verdict, a
+	// survivor, a hang, a panic or an unread is not.
+	held := map[int]bool{} // present = asked
 	for _, r := range swept {
-		asked[r.line] = true
+		before, seen := held[r.line]
+		held[r.line] = (!seen || before) && r.verdict == caught
 	}
-	var add []ledgerEntry
+	var add, kept []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+			clean, asked := held[r.line]
+			if !asked {
+				continue
+			}
+			e := ledgerEntry{file, key, r.cond, r.body, commit, base}
+			if clean {
+				kept = append(kept, e)
+			} else {
+				add = append(add, e)
 			}
 		}
 	}
-	return addToLedger(root, branchOf(root), add)
+	return fileInLedger(root, branchOf(root), add, kept)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
