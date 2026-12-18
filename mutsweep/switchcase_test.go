@@ -223,7 +223,7 @@ func TestTheRefusingClausesOfASwitchAreGuardsKeyedLikeTheirIf(t *testing.T) {
 		t.Errorf("every value of a clause must be disabled: %q", gs[1].altTo)
 	}
 	for _, i := range []int{2, 3, 4} {
-		if gs[i].altFrom == "" || !strings.Contains(gs[i].altTo, "if false {") || !strings.Contains(gs[i].altTo, "return mutsweepZero0") || gs[i].alt == "" {
+		if gs[i].altFrom == "" || !strings.Contains(gs[i].altTo, "if false {") || !strings.Contains(gs[i].altTo, "; return ") || gs[i].alt == "" {
 			t.Errorf("guard %q has no disabling fallback: %q -> %q", gs[i].cond, gs[i].altFrom, gs[i].altTo)
 		}
 	}
@@ -458,6 +458,13 @@ func Bare(s string) {
 		return
 	}
 }
+
+func Gen[T any](s string) (T, error) {
+	switch s {
+	default:
+		return *new(T), errBad
+	}
+}
 `
 	gs, err := guardsIn("x", "x.go", []byte(src), false)
 	if err != nil {
@@ -468,8 +475,9 @@ func Bare(s string) {
 		alts = append(alts, g.altTo)
 	}
 	for _, want := range []string{
-		"var mutsweepZero0 int; var mutsweepZero1 int; var mutsweepZero2 error; return mutsweepZero0, mutsweepZero1, mutsweepZero2",
-		"var mutsweepZero0 int; var mutsweepZero1 error; return mutsweepZero0, mutsweepZero1",
+		"if false { return 0, 0, errBad }; return 0, 0, nil",
+		"if false { return 0, errBad }; return 0, nil",
+		"var mutsweepZero0 T; return mutsweepZero0, nil",
 	} {
 		found := false
 		for _, a := range alts {
@@ -492,10 +500,10 @@ func Bare(s string) {
 	}
 }
 
-// A default that already returns the zero values is the same code when disabled: no
-// test can catch it. It must not read SURVIVED, and it must not read clean either: it
-// is NOT JUDGED, which the push hook refuses (#91 review 2, a refusal can hide there).
-func TestADefaultThatAlreadyReturnsTheZeroValuesIsNotJudgedAndTheClauseBeforeItIsCaught(t *testing.T) {
+// A default that already returns the zero values is the same code when disabled, and
+// cannot be deleted where the switch ends the function: it is mutated to return a
+// non-nil error, which a test that reaches it catches (#91 review 3, N1).
+func TestADefaultThatAlreadyReturnsTheZeroValuesIsJudgedByANonZeroReturn(t *testing.T) {
 	mutateBin := buildMutate(t)
 	const src = `package x
 
@@ -536,12 +544,12 @@ func TestValid(t *testing.T) {
 	if len(guards) != 2 {
 		t.Fatalf("guards %v, want the case and the default", guards)
 	}
-	// The default carries no edit at all: a break in its place would compile in a
-	// function with code after the switch and be reported as a mutant no test can catch.
-	if guards[1].altTo != "" || guards[0].altTo == "" {
-		t.Errorf("edits: case %q, default %q; only the case has one", guards[0].altTo, guards[1].altTo)
+	// The default's edit is a return of a non-nil error: zeros would be the code itself,
+	// and a break in its place would compile in a function with code after the switch.
+	if !strings.Contains(guards[1].altTo, "return struct{ error }{}") || guards[0].altTo == "" {
+		t.Errorf("edits: case %q, default %q; the default returns a non-nil error", guards[0].altTo, guards[1].altTo)
 	}
-	for i, want := range []verdict{caught, noVerdict} {
+	for i, want := range []verdict{caught, caught} {
 		got := one(config{dir: dir, timeout: 2 * time.Minute, mutate: mutateBin}, guards[i],
 			[]string{"go", "test", "-count", "1", "./..."})
 		if got.verdict != want {

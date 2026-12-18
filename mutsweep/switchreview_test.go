@@ -45,11 +45,38 @@ func TestOk(t *testing.T) {
 `
 )
 
-// Finding 1: sweep -> hook. The default has no mutation that changes it, so the sweep
-// reads it NOT JUDGED (exit 1), and the hook refuses the push on that entry.
+// Finding 1: sweep -> hook. A default that returns nil of an interface that is not
+// `error` has no non-zero value to spell and cannot be deleted, so the sweep reads it
+// NOT JUDGED (exit 1), and the hook refuses the push on that entry. (A bool, a string,
+// a number, an error, a slice, a map or a pointer has one: see switchround3_test.go.)
 func TestANotJudgedGuardIsRefusedByThePushHookAfterTheSweep(t *testing.T) {
+	const head = `package g
+
+type one struct{}
+
+func (one) M() {}
+
+func Ok(n int) interface{ M() } {
+	switch {
+	case n >= -5:
+		return one{}
+	default:
+		return nil
+	}
+}
+`
+	const test = `package g
+
+import "testing"
+
+func TestOk(t *testing.T) {
+	if Ok(1) == nil {
+		t.Fatal("1 refused")
+	}
+}
+`
 	work := removalRepo(t, map[string]string{"g.go": "package g\n"},
-		map[string]string{"g.go": notJudgedHead, "g_test.go": notJudgedTest})
+		map[string]string{"g.go": head, "g_test.go": test})
 	bin := buildMutate(t)
 	var out, errOut strings.Builder
 	if c := run([]string{"-dir", work, "-mutate-bin", bin, "--", "go", "test", "./..."}, &out, &errOut); c != 1 {
@@ -79,8 +106,8 @@ func TestARefusalMovedIntoAZeroDefaultAndWeakenedIsRefused(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("a weakened refusal in a zero default was allowed (exit %d)", code)
 	}
-	if !strings.Contains(why, "NOT JUDGED") && !strings.Contains(why, "DELETES") {
-		t.Errorf("the refusal names neither NOT JUDGED nor a removal:\n%s", why)
+	if !strings.Contains(why, "SURVIVED g.go:") {
+		t.Errorf("the refusal does not name the surviving default:\n%s", why)
 	}
 }
 

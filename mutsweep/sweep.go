@@ -552,7 +552,9 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 func advise(stderr io.Writer, unjudged, survivors bool) {
 	if unjudged {
 		fmt.Fprintln(stderr, "\nA NOT JUDGED guard has no verdict: no mutation of it compiles, so nothing says")
-		fmt.Fprintln(stderr, "whether a test holds it. Make one of its mutations compile, or ask for a reading.")
+		fmt.Fprintln(stderr, "whether a test holds it. Make one of its mutations compile: where a `default` that")
+		fmt.Fprintln(stderr, "returns zero values of types with no spellable non-zero value ends the function, move")
+		fmt.Fprintln(stderr, "that return after the switch, so that deleting the clause still compiles.")
 	}
 	if survivors {
 		fmt.Fprintln(stderr, "\nA survivor is not yet a defect: it may be a bound doubled one layer down,")

@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"go/types"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,6 +136,11 @@ type guard struct {
 	// caseKey is what finds the clause of a switch again from its guard (see
 	// caseGuard.key); "" for the guard of an `if`.
 	caseKey string
+	// swLine is the line of the switch a clause guard belongs to, and dflt says it is
+	// the `default`: its condition is the negation of every other clause's, so the
+	// push changed it when it changed any of them (#91 N3).
+	swLine int
+	dflt   bool
 }
 
 func parse(argv []string, stderr io.Writer) (config, []string, int) {
@@ -1048,6 +1054,120 @@ func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
 	return true
 }
 
+// fnResult is one result of a function: the type as written and as the checker has it
+// (nil where it could not resolve it: a type declared in another file, an import).
+type fnResult struct {
+	expr ast.Expr
+	typ  types.Type
+}
+
+// resultsOf is the results of a function, one per name, read through the type
+// checker over the file alone.
+func resultsOf(fset *token.FileSet, f *ast.File, res *ast.FieldList) []fnResult {
+	if res == nil {
+		return nil
+	}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
+	ok := checked(f.Name.Name, fset, []*ast.File{f}, info) == nil
+	var out []fnResult
+	for _, fld := range res.List {
+		var t types.Type
+		if tv := info.Types[fld.Type]; ok && tv.IsType() && tv.Type.Underlying() != types.Typ[types.Invalid] {
+			t = tv.Type
+		}
+		for range max(1, len(fld.Names)) {
+			out = append(out, fnResult{fld.Type, t})
+		}
+	}
+	return out
+}
+
+// zeroLiteral is a literal that is the zero value of t, "" where none can be spelled
+// (a struct, an array, a type parameter, a type the checker did not resolve).
+func zeroLiteral(t types.Type) string {
+	if t == nil {
+		return ""
+	}
+	if _, generic := t.(*types.TypeParam); generic {
+		return ""
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case u.Info()&types.IsBoolean != 0:
+			return "false"
+		case u.Info()&types.IsString != 0:
+			return `""`
+		case u.Info()&types.IsNumeric != 0:
+			return "0"
+		}
+	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Signature, *types.Interface:
+		return "nil"
+	}
+	return ""
+}
+
+// nonZeroResults is the values of a return of the zero value of every result (ret),
+// with each one that has a spellable non-zero value replaced by it, nil where none has.
+func nonZeroResults(fset *token.FileSet, f *ast.File, src []byte, res *ast.FieldList, ret *ast.ReturnStmt) []string {
+	text := func(n ast.Node) string {
+		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+	}
+	var vals []string
+	changed := false
+	for i, r := range resultsOf(fset, f, res) {
+		v := text(ret.Results[i])
+		if nz := nonZeroLiteral(r, text); nz != "" {
+			v, changed = nz, true
+		}
+		vals = append(vals, v)
+	}
+	if !changed {
+		return nil
+	}
+	return vals
+}
+
+// nonZeroLiteral is a value of the type of r that is not its zero value and that needs
+// no import, "" where none can be spelled: true, a string, 1, a non-nil error, an
+// empty slice or map, a new pointer. A test that reaches the zero default and asserts
+// the result tells it from the zero.
+func nonZeroLiteral(r fnResult, text func(ast.Node) string) string {
+	if r.typ == nil {
+		return ""
+	}
+	// A type parameter's underlying type is its constraint: `any` would take the
+	// empty-interface value below, which a T cannot hold.
+	if _, generic := r.typ.(*types.TypeParam); generic {
+		return ""
+	}
+	switch u := r.typ.Underlying().(type) {
+	case *types.Basic:
+		switch {
+		case u.Info()&types.IsBoolean != 0:
+			return "true"
+		case u.Info()&types.IsString != 0:
+			return `"mutsweep"`
+		case u.Info()&types.IsNumeric != 0:
+			return "1"
+		}
+	case *types.Interface:
+		if u.Empty() {
+			return "struct{}{}"
+		}
+		if types.Identical(r.typ, types.Universe.Lookup("error").Type()) {
+			return "struct{ error }{}"
+		}
+	case *types.Slice, *types.Map:
+		return text(r.expr) + "{}"
+	case *types.Pointer:
+		if star, ok := r.expr.(*ast.StarExpr); ok {
+			return "new(" + text(star.X) + ")"
+		}
+	}
+	return ""
+}
+
 // takenOut is the span (cs, ce) of src and its replacement that take a zero-returning
 // clause out of its switch, keeping what it used in dead code ahead of the switch:
 //   - the switch's init statement is hoisted into a block around both, so a value that
@@ -1116,7 +1236,8 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		text += "\n"
 	}
 	from, to := unique(string(src), start.Offset, start.Offset+len(text))
-	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to, caseKey: cg.key()}
+	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to, caseKey: cg.key(),
+		swLine: fset.PositionFor(cg.stmt.Pos(), false).Line, dflt: cg.clause.List == nil}
 	// The fallback keeps every use the clause makes and DISABLES it, as
 	// `false && (C)` does an `if`: never a negation, which would run the body on the
 	// inputs the guard accepts and let a test that only accepts read as holding it.
@@ -1150,6 +1271,17 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			// Where its deletion does not compile the guard is NOT JUDGED, not "not a
 			// mutant": a refusal moved here and weakened must not pass where the same
 			// weakening in an `if` is refused (#91).
+			//
+			// Where it cannot be deleted the clause returns a NON-zero value of each
+			// result it can spell one of: a test that reaches the default and asserts
+			// its result turns red, one that never reaches it does not.
+			ret := cg.clause.Body[0].(*ast.ReturnStmt)
+			if vals := nonZeroResults(fset, f, src, res, ret); vals != nil {
+				rs, re := fset.Position(ret.Pos()).Offset, fset.Position(ret.End()).Offset
+				g.alt = "a non-zero value of each result in place of the zeros"
+				g.altFrom, _ = unique(string(src), rs, re)
+				g.altTo = g.altFrom[:len(g.altFrom)-(re-rs)] + "return " + strings.Join(vals, ", ")
+			}
 			return []guard{g}
 		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
@@ -1171,12 +1303,17 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			cs, ce, repl = takenOut(fset, f, src, cg, string(src[cs:ce]), vals, start.Offset, start.Offset+len(text))
 			g.alt = "the clause taken out of the switch, its values and body kept in dead code"
 		} else if res != nil {
-			for _, fld := range res.List {
-				for k := 0; k < max(1, len(fld.Names)); k++ {
-					name := fmt.Sprintf("mutsweepZero%d", len(names))
-					names = append(names, name)
-					decls += "var " + name + " " + string(src[fset.Position(fld.Type.Pos()).Offset:fset.Position(fld.Type.End()).Offset]) + "; "
+			// The zero of a result is read from its type where the checker has it,
+			// so a local that shadows the type's name at the clause cannot make
+			// `var z T` name another type (#91); elsewhere the type is spelled.
+			for _, r := range resultsOf(fset, f, res) {
+				if lit := zeroLiteral(r.typ); lit != "" {
+					names = append(names, lit)
+					continue
 				}
+				name := fmt.Sprintf("mutsweepZero%d", len(names))
+				names = append(names, name)
+				decls += "var " + name + " " + string(src[fset.Position(r.expr.Pos()).Offset:fset.Position(r.expr.End()).Offset]) + "; "
 			}
 			ret = "return " + strings.Join(names, ", ")
 			repl = "if false { " + string(src[cs:ce]) + " }; " + decls + ret

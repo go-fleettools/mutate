@@ -603,10 +603,25 @@ verdicts, the same baseline before anything is mutated.
 A refusal is an `if` whose body ends in a `return`, or a `case` / `default`
 clause of an expression switch that does (a short body with no control flow of its
 own; a `default` is keyed by the negation of the other clauses, and a clause a
-`fallthrough` reaches is declined; a type switch or a select has no refusals). A
-clause is deleted, or, when that does not compile, disabled: its values become
-`false && (C)` in a tagless switch, and its body is made unreachable and followed
-by a return of the zero value of every result in a tagged one or a `default`. Three shapes of guard are
+`fallthrough` reaches is a guard like any other; a type switch or a select has no
+refusals). A clause is deleted, or, when that does not compile, disabled: its
+values become `false && (C)` in a tagless switch, and its body is made unreachable
+and followed by a return of the zero value of every result in a tagged one or a
+`default`. A `default` that already returns the zero value of every result, and
+ends the function, cannot be deleted (no return) and zeros would be the code
+itself: it returns a non-zero value of each result instead (`true`, a non-empty
+string, `1`, a non-nil `error`, an empty slice or map, a new pointer), which a
+test that reaches the default and asserts its result turns red. A result type is
+read through the type checker, so a local that shadows its name does not change
+it. A change to any clause of a switch is a change to its `default`: the push
+gate asks that default to be swept too.
+
+A guard that no mutation can be compiled for is **NOT JUDGED**: the sweep exits 1
+and the push gate refuses it, as it does a survivor, because nothing says whether a
+test holds it. It is the case of a terminating `default` returning zeros of a type
+with no spellable non-zero value (`nil` of an interface that is neither empty nor `error`, a
+channel, a function, a struct): move that return after the switch, so that deleting
+the clause compiles. Three shapes of guard are
 outside that, and a lane that says "every guard" over a refusal walk gates only
 some of them (go-numerics/special#75):
 
