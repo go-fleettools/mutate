@@ -96,6 +96,9 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// args is what follows `gitpush`, words joined by a space: what the push names
+	// is the evidence of what was published (pushlog.go).
+	args string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -155,7 +158,7 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " ")})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -670,6 +673,18 @@ func refuseUnreadable(stderr io.Writer, broken []string) {
 	fmt.Fprintln(stderr, "variable that skips this.")
 }
 
+// refuseUnlogged prints the refusal for a push whose commits could not be written
+// to the push log: it would publish what no record says was published.
+func refuseUnlogged(stderr io.Writer, err error) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — the push log could not be written, so the")
+	fmt.Fprintln(stderr, "commits it publishes would leave no record (a later removal of a guard they hold")
+	fmt.Fprintln(stderr, "would be taken for a draft's).")
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "  said  "+err.Error())
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Make the git directory writable (the log is <git-common-dir>/mutsweep-pushes), then push again.")
+}
+
 // refuseFailed prints the refusal for a push whose base git could not be asked
 // about: what it deletes is unknown, and unknown is not a pass.
 func refuseFailed(stderr io.Writer, failed []string) {
@@ -860,6 +875,16 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, s)
 		}
 		return 2
+	}
+	// The push is let through only once what it names is logged, the evidence that a
+	// commit was pushed (pushlog.go): a commit that left with no line in the log
+	// would later read as a draft, and a removal of its guard would be let by. So a
+	// log that cannot be written refuses the push.
+	for _, ps := range pushes {
+		if err := recordPush(ps.dir, strings.Fields(ps.args)); err != nil {
+			refuseUnlogged(stderr, err)
+			return 2
+		}
 	}
 	var msg []string
 	if len(waived) > 0 {

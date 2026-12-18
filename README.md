@@ -805,6 +805,30 @@ are no part of it.
   a commit is never asked: a backup branch, a tag or a stash hides nothing. A
   draft no commit held and a guard of another unmerged branch of the same clone
   remove nothing.
+* One exception, for **dropped** commits only: an entry every result of whose
+  sweep was a clean catch (`caught`, under an exit set with no runner status in
+  it) is not counted from a dropped commit that was never pushed, and the entry is
+  keyed on its function as well as its content. "Never pushed" rests on positive
+  evidence, never on the absence of a tracking ref: a push log in the git dir
+  (`mutsweep-pushes`), begun by the first clean catch filed or the first push the
+  gate let through, holds what each push it let through **names**, read from the
+  arguments of the `gitpush` (HEAD, the local branches, the source of each
+  refspec: a tag or a raw commit id too; every ref for `--all`, `--mirror`,
+  `--tags` or a glob). A word the hook cannot expand or resolve (`$VAR`, `$(...)`,
+  an unknown name) makes everything made before that push count as published, and
+  a push whose log line cannot be written is refused. A commit is a draft only
+  if the log exists, was begun no later than the commit was made, and neither a
+  logged tip nor a remote-tracking ref reaches it. A missing or unreadable log, a
+  commit older than the log, and a read error all count as published. A commit of
+  base..HEAD, an entry that survived, hung, panicked or was unread, an entry of an
+  older mutsweep, and one a sweep filed under `-caught-exit` with a runner status
+  (64-78, 126 and above) all count as before. Limit: the test that caught the
+  guard is not asked about again, so guard and test amended away together before
+  any push are not refused. A push that did not pass through the gate (a plain
+  `git push` in a terminal) is not in the log: such a commit, made after the log
+  began, is taken for a draft. The log is read over at most 2000 distinct tips
+  (more is unread, so published) and a tip git no longer has makes every dropped
+  commit count as published; the exemption turns off, the refusal stands.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
