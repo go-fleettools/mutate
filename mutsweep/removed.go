@@ -662,7 +662,7 @@ func (s source) goTree(dir string) (names, ids []string, err error) {
 				if err != nil {
 					return nil, nil, err
 				}
-				if fi.IsDir() {
+				if fi != nil && fi.IsDir() {
 					continue // a directory named x.go holds no source file
 				}
 				names = append(names, n)
@@ -724,6 +724,9 @@ func (s source) goBlobs(names, ids []string) (map[string][]byte, error) {
 	blobs, err := gitBlobs(s.root, ids)
 	if err != nil {
 		return nil, err
+	}
+	if len(blobs) != len(names) {
+		return nil, fmt.Errorf("git cat-file --batch: %d blobs for %d names", len(blobs), len(names))
 	}
 	for i, n := range names {
 		all[n] = blobs[i]

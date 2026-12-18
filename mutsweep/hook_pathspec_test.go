@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -119,6 +120,38 @@ func TestAWorkingTreeEntryThatCannotBeStattedIsRefused(t *testing.T) {
 	names, _, err := (source{root: root}).goTree(".")
 	if err == nil {
 		t.Fatalf("goTree = %q, nil, want an error for the dangling x.go", names)
+	}
+}
+
+// goBlobs: the working tree is read file by file and git is never asked; from a ref a
+// failed cat-file is that error, not a read of nothing. Each is asserted, so a guard
+// removed fails an assertion instead of crashing the code after it.
+func TestGoBlobsReadsTheWorkingTreeAndPassesAGitErrorOn(t *testing.T) {
+	old := gitBlobs
+	t.Cleanup(func() { gitBlobs = old })
+	calls := 0
+	gitBlobs = func(string, []string) ([][]byte, error) {
+		calls++
+		return nil, errors.New("boom from cat-file")
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := (source{root: root}).goBlobs([]string{"a.go"}, nil)
+	if err != nil || calls != 0 || string(got["a.go"]) != "package a\n" {
+		t.Fatalf("working tree: goBlobs = %q, %v after %d git calls, want a.go read without git", got, err, calls)
+	}
+
+	got, err = (source{root: root, ref: "main"}).goBlobs([]string{"a.go"}, []string{"abc"})
+	if err == nil || err.Error() != "boom from cat-file" || got != nil {
+		t.Fatalf("ref: goBlobs = %q, %v, want the cat-file error and no files", got, err)
+	}
+
+	gitBlobs = func(string, []string) ([][]byte, error) { return nil, nil }
+	if got, err = (source{root: root, ref: "main"}).goBlobs([]string{"a.go"}, []string{"abc"}); err == nil || got != nil {
+		t.Fatalf("ref, no blob for a name: goBlobs = %q, %v, want an error", got, err)
 	}
 }
 
