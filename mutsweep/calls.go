@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -734,3 +735,9 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 
 // fileOf is the file of a function key (file NUL function).
 func fileOf(fn string) string { f, _, _ := strings.Cut(fn, "\x00"); return f }
+
+// samePackage says whether two Go files of the head belong to one package: the same
+// directory, and both test files or neither (an external test package is another).
+func samePackage(a, b string) bool {
+	return path.Dir(a) == path.Dir(b) && strings.HasSuffix(a, "_test.go") == strings.HasSuffix(b, "_test.go")
+}

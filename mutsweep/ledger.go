@@ -1806,6 +1806,27 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			return ok
 		})
 	}
+	// ⛔ A guard the head holds byte-identical (the same condition AND body) in a function
+	// of the same name, in the same package (the same directory, test files apart), at
+	// ANOTHER path, and that a sweep of the head's bytes found caught, is not removed: it
+	// moved across files and asks the same question there. No semantic equivalence is
+	// read: an unswept copy, another package or another name leaves it refused.
+	gone = slices.DeleteFunc(gone, func(g lost) bool {
+		id := g.cond + "\x00" + g.body
+		_, name, _ := strings.Cut(g.fn, "\x00")
+		for fn := range head {
+			if fn == g.fn || fileOf(fn) == fileOf(g.fn) {
+				continue
+			}
+			if _, n, _ := strings.Cut(fn, "\x00"); n != name || !samePackage(fileOf(fn), fileOf(g.fn)) {
+				continue
+			}
+			if slices.ContainsFunc(head[fn][id], holds) {
+				return true
+			}
+		}
+		return false
+	})
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
 	went, same := make([]spot, len(gone)), make([]bool, len(gone))
