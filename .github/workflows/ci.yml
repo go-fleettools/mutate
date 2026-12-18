@@ -71,15 +71,8 @@ jobs:
       # killed mid-test (run 47770633151, 2026-12-07) — a timeout, not a
       # failed assertion. 30m restores headroom; cutting the git calls per
       # test is the real fix and is tracked as a follow-up.
-      #
-      # ⛔ 30m WAS TOO SHORT TOO (PR #101, run 50025874210, 2026-12-17):
-      # `panic: test timed out after 30m0s` with TestSec3A... still running
-      # and no failed assertion. Main's own windows lane already took 1353 s
-      # for ./mutsweep (run 50019176267); a slower runner (exitset 546 s
-      # against 349 s) and the batch-read tests this PR adds pushed it over.
-      # 60m is headroom, not the fix: fewer git processes per test is.
       - name: test
-        run: go test -race -timeout 60m ./...
+        run: go test -race -timeout 30m ./...
 
       # ⛔ NOTHING HERE ASKED ABOUT VULNERABILITIES. This module has no
       # dependencies at all, which is exactly why it went unasked -- and the
