@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -155,7 +154,7 @@ type snapshot map[string][]byte
 func takeSnapshot(cfg config, guards []guard) snapshot {
 	s := snapshot{}
 	for _, g := range guards {
-		p := filepath.Join(cfg.runDir(), g.pathFrom(cfg.runDir()))
+		p := underRunIn(cfg.runDir(), g.pathFrom(cfg.runDir()))
 		if _, done := s[p]; done {
 			continue
 		}
