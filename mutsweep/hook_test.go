@@ -8,8 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+var gitInSpawns int64
 
 // TestMain keeps every sweep in this package away from the real record store.
 //
@@ -27,6 +30,12 @@ func TestMain(m *testing.M) {
 	before := packageDirEntries()
 	code := m.Run()
 	os.RemoveAll(dir)
+	// Exact under any load, unlike a wall time: how many git processes the tests
+	// themselves started to build their fixtures.
+	fmt.Fprintf(os.Stderr, "fixture git processes started by gitIn: %d\n", atomic.LoadInt64(&gitInSpawns))
+	if removalTemplatesRoot != "" {
+		os.RemoveAll(removalTemplatesRoot)
+	}
 	// ⛔ No test may leave a file in the package directory: a ledger or a marker
 	// written relative to the working directory landed there twice.
 	for name := range packageDirEntries() {
@@ -168,6 +177,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false",
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "user.email=test@example.invalid", "-c", "user.name=test", "-C", dir}, args...)
+	atomic.AddInt64(&gitInSpawns, 1)
 	out, err := exec.Command("git", full...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)

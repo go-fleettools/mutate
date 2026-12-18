@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -86,10 +88,59 @@ func TestTotal(t *testing.T) {
 // removalRepo is an origin whose main holds base, and a clone on a branch whose
 // one commit makes head of it (a goneFile value deletes the file). commitArgs are
 // extra arguments of that commit, for a trailer.
+//
+// ⛔ Built ONCE per distinct (base, head, commitArgs) and copied for every test
+// that asks (#93): the build is ten git processes, and on Windows under -race a
+// process costs more than the whole copy of this small repository. The copy is a
+// file-for-file clone of what the build produced, so a test sees the repository it
+// always saw; only the origin's URL, which names the template, is re-pointed.
 func removalRepo(t *testing.T, base, head map[string]string, commitArgs ...string) string {
 	t.Helper()
 	t.Setenv(recordsEnv, t.TempDir())
+	tmpl := removalTemplate(t, base, head, commitArgs)
 	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(tmpl)); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	gitIn(t, work, "remote", "set-url", "origin", filepath.Join(root, "origin.git"))
+	return work
+}
+
+var (
+	removalTemplatesMu   sync.Mutex
+	removalTemplatesRoot string
+	removalTemplates     = map[string]string{}
+)
+
+// removalTemplate returns the directory holding the built repositories for this
+// key, building it on the first ask. Tests of this package run one at a time.
+func removalTemplate(t *testing.T, base, head map[string]string, commitArgs []string) string {
+	t.Helper()
+	removalTemplatesMu.Lock()
+	defer removalTemplatesMu.Unlock()
+	key := fmt.Sprintf("%q|%q|%q", base, head, commitArgs) // fmt prints maps in key order
+	if dir, ok := removalTemplates[key]; ok {
+		return dir
+	}
+	if removalTemplatesRoot == "" {
+		dir, err := os.MkdirTemp("", "mutsweep-templates-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		removalTemplatesRoot = dir
+	}
+	dir, err := os.MkdirTemp(removalTemplatesRoot, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildRemovalRepo(t, dir, base, head, commitArgs)
+	removalTemplates[key] = dir
+	return dir
+}
+
+func buildRemovalRepo(t *testing.T, root string, base, head map[string]string, commitArgs []string) {
+	t.Helper()
 	origin, work := filepath.Join(root, "origin.git"), filepath.Join(root, "work")
 	gitIn(t, root, "init", "--bare", "-b", "main", origin)
 	gitIn(t, root, "init", "-b", "main", work)
@@ -120,7 +171,6 @@ func removalRepo(t *testing.T, base, head map[string]string, commitArgs ...strin
 	apply(head)
 	gitIn(t, work, "add", "-A")
 	gitIn(t, work, append([]string{"commit", "-m", "change"}, commitArgs...)...)
-	return work
 }
 
 func judged(t *testing.T, work string) verdictOf {
