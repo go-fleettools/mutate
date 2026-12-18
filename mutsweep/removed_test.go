@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -9,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 )
 
@@ -87,10 +88,59 @@ func TestTotal(t *testing.T) {
 // removalRepo is an origin whose main holds base, and a clone on a branch whose
 // one commit makes head of it (a goneFile value deletes the file). commitArgs are
 // extra arguments of that commit, for a trailer.
+//
+// ⛔ Built ONCE per distinct (base, head, commitArgs) and copied for every test
+// that asks (#93): the build is ten git processes, and on Windows under -race a
+// process costs more than the whole copy of this small repository. The copy is a
+// file-for-file clone of what the build produced, so a test sees the repository it
+// always saw; only the origin's URL, which names the template, is re-pointed.
 func removalRepo(t *testing.T, base, head map[string]string, commitArgs ...string) string {
 	t.Helper()
 	t.Setenv(recordsEnv, t.TempDir())
+	tmpl := removalTemplate(t, base, head, commitArgs)
 	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS(tmpl)); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(root, "work")
+	gitIn(t, work, "remote", "set-url", "origin", filepath.Join(root, "origin.git"))
+	return work
+}
+
+var (
+	removalTemplatesMu   sync.Mutex
+	removalTemplatesRoot string
+	removalTemplates     = map[string]string{}
+)
+
+// removalTemplate returns the directory holding the built repositories for this
+// key, building it on the first ask. Tests of this package run one at a time.
+func removalTemplate(t *testing.T, base, head map[string]string, commitArgs []string) string {
+	t.Helper()
+	removalTemplatesMu.Lock()
+	defer removalTemplatesMu.Unlock()
+	key := fmt.Sprintf("%q|%q|%q", base, head, commitArgs) // fmt prints maps in key order
+	if dir, ok := removalTemplates[key]; ok {
+		return dir
+	}
+	if removalTemplatesRoot == "" {
+		dir, err := os.MkdirTemp("", "mutsweep-templates-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		removalTemplatesRoot = dir
+	}
+	dir, err := os.MkdirTemp(removalTemplatesRoot, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildRemovalRepo(t, dir, base, head, commitArgs)
+	removalTemplates[key] = dir
+	return dir
+}
+
+func buildRemovalRepo(t *testing.T, root string, base, head map[string]string, commitArgs []string) {
+	t.Helper()
 	origin, work := filepath.Join(root, "origin.git"), filepath.Join(root, "work")
 	gitIn(t, root, "init", "--bare", "-b", "main", origin)
 	gitIn(t, root, "init", "-b", "main", work)
@@ -121,7 +171,6 @@ func removalRepo(t *testing.T, base, head map[string]string, commitArgs ...strin
 	apply(head)
 	gitIn(t, work, "add", "-A")
 	gitIn(t, work, append([]string{"commit", "-m", "change"}, commitArgs...)...)
-	return work
 }
 
 func judged(t *testing.T, work string) verdictOf {
@@ -587,7 +636,7 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	removing := func(t *testing.T) string {
 		return removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
 	}
-	var heads atomic.Int32
+	blobReads := map[string]int{"the base blob": 1, "a sibling blob": 2} // nth batch read that fails
 	for _, tc := range []struct {
 		name string
 		work func(t *testing.T) string
@@ -613,15 +662,15 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 		},
 			// ⛔ UNREAD, which no waiver reaches: the ledger was not read against the push.
 			"NOT JUDGED branch ledger not read against the push: "},
-		{"the base blob", removing, func(a []string) bool { return a[0] == "show" && !strings.HasPrefix(a[1], "HEAD:") },
-			"NOT JUDGED g.go: "},
+		// The package's blobs are read by one cat-file per side (gitBlobs): the base's
+		// first, then HEAD's: blobReads names the first one that fails.
+		{"the base blob", removing, nil, "NOT JUDGED g.go: "},
 		{"the package listing", removing, func(a []string) bool { return a[0] == "ls-tree" },
 			"NOT JUDGED g.go: "},
 		// judgeFile shows HEAD:g.go first; the second is the package's.
 		{"the package listing at HEAD", removing, func(a []string) bool { return a[0] == "ls-tree" && slices.Contains(a, "HEAD") },
 			"NOT JUDGED g.go: "},
-		{"a sibling blob", removing, func(a []string) bool { return a[0] == "show" && a[1] == "HEAD:g.go" && heads.Add(1) == 2 },
-			"NOT JUDGED g.go: "},
+		{"a sibling blob", removing, nil, "NOT JUDGED g.go: "},
 		{"the trailers", removing, func(a []string) bool { return a[0] == "log" },
 			"NOT JUDGED refusals removed: "},
 		// The trailers were read; only the messages' text, for a stray trailer, fails.
@@ -630,8 +679,11 @@ func TestWhatTheRemovalCheckCannotReadIsSaidNotSilent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := tc.work(t)
+			if n := blobReads[tc.name]; n > 0 {
+				failBlobsFrom(t, n, "git said no")
+			}
 			withGit(t, func(args []string) ([]byte, error, bool) {
-				if tc.fail(args) {
+				if tc.fail != nil && tc.fail(args) {
 					return nil, errors.New("git said no"), true
 				}
 				return nil, nil, false
