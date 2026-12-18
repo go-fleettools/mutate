@@ -87,9 +87,25 @@ package main
 //     URL, `branch -dr` and `fetch --prune` leave none): the push log that the gate
 //     keeps in the git directory exists, was begun (by the first clean catch filed
 //     or push let through) no later than the commit was made, and no tip it holds
-//     reaches the commit. A commit made before the log began, and a log that is
-//     missing or unreadable, are published. A push that did not pass the gate is not
-//     in the log, so such a push after the log began is not seen.
+//     reaches the commit. What the log holds is what the push NAMES, read from the
+//     arguments of the `gitpush` in the command (the gate is a PreToolUse hook: it
+//     has the command text, no pre-push stdin): HEAD, the local branches, and the
+//     source of each refspec, a tag or a raw commit id included, resolved. A word
+//     the hook cannot expand or resolve is a `blind` line: everything made before
+//     it is published. A commit made before the log began, and a log that is
+//     missing or unreadable, are published; a log that cannot be WRITTEN refuses
+//     the push. A push that did not pass the gate (a plain `git push` in a
+//     terminal) is not in the log, so such a push after the log began is not seen.
+//   - the log is read whole, over at most 2000 distinct tips: past that it is
+//     UNREAD and every dropped commit counts as published (the exemption turns off,
+//     the refusal stands). It is not trimmed: a rewrite would race a concurrent
+//     append, and a lost tip reads a pushed commit as a draft.
+//   - a tip the log holds whose object git no longer has makes every dropped commit
+//     count as published: ignoring it could read a commit that tip pushed as a
+//     draft. Again the refusal stands.
+//   - Caught is read over every branch of the clone, as Branches is: a clean catch
+//     on one branch exempts the same guard, in the same function, dropped on
+//     another.
 //   - a clean catch is keyed on the function it was caught in as well as the guard's
 //     condition and body: the same guard in another function is not exempted.
 //   - a verdict is trusted only from a record that carries its exit sets and holds
@@ -404,7 +420,7 @@ func fileInLedger(root, branch string, add, held []ledgerEntry) error {
 	// exempts (pushlog.go): beginning one here is what lets a later commit be a draft.
 	// A log that cannot be written is no evidence, and published is what that means.
 	if len(held) > 0 {
-		_ = appendPushLog(common, nil)
+		_ = appendPushLog(common, nil, false)
 	}
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }

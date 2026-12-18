@@ -79,7 +79,7 @@ func TestADraftMadeAfterTheLogBeganAndReachedByNoTipIsNotPublished(t *testing.T)
 func TestACommitALoggedTipReachesIsPublishedWhateverTheRefsSay(t *testing.T) {
 	work := sweptNewAs(t, caught)
 	logBegunLongAgo(t, work)
-	if err := recordPush(work); err != nil {
+	if err := recordPush(work, nil); err != nil {
 		t.Fatal(err)
 	}
 	commitNew(t, work, newUnguarded, "--amend")
@@ -153,10 +153,10 @@ func TestACaughtGuardDoesNotExemptAnIdenticalGuardOfAnotherFunction(t *testing.T
 func TestPushLogRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
-	if err := appendPushLog(dir, []string{a, b, a}); err != nil {
+	if err := appendPushLog(dir, []string{a, b, a}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendPushLog(dir, []string{b}); err != nil {
+	if err := appendPushLog(dir, []string{b}, false); err != nil {
 		t.Fatal(err)
 	}
 	since, tips, err := readPushLog(dir)
@@ -167,7 +167,7 @@ func TestPushLogRoundTrip(t *testing.T) {
 	if _, _, err := readPushLog(filepath.Join(dir, "none")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing log: %v", err)
 	}
-	if err := appendPushLog(filepath.Join(dir, "none"), nil); !errors.Is(err, fs.ErrNotExist) {
+	if err := appendPushLog(filepath.Join(dir, "none"), nil, false); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("an unwritable log: %v", err)
 	}
 }
@@ -217,12 +217,12 @@ func TestRecordPushOfAnythingButARepositoryIsAnError(t *testing.T) {
 	// The refusal is the one the common-directory lookup gave, not a later one.
 	notRepo := t.TempDir()
 	_, want := commonDir(notRepo)
-	if err := recordPush(notRepo); err == nil || want == nil || err.Error() != want.Error() {
+	if err := recordPush(notRepo, nil); err == nil || want == nil || err.Error() != want.Error() {
 		t.Errorf("a directory that is no repository: %v, want %v", err, want)
 	}
 	empty := t.TempDir()
 	gitIn(t, empty, "init", "-b", "main")
-	if err := recordPush(empty); err == nil {
+	if err := recordPush(empty, nil); err == nil {
 		t.Error("recorded a push of an unborn HEAD")
 	}
 }
