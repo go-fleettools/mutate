@@ -79,7 +79,7 @@ func TestADraftMadeAfterTheLogBeganAndReachedByNoTipIsNotPublished(t *testing.T)
 func TestACommitALoggedTipReachesIsPublishedWhateverTheRefsSay(t *testing.T) {
 	work := sweptNewAs(t, caught)
 	logBegunLongAgo(t, work)
-	if err := recordPush(work, nil); err != nil {
+	if err := recordPush(work, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	commitNew(t, work, newUnguarded, "--amend")
@@ -217,12 +217,12 @@ func TestRecordPushOfAnythingButARepositoryIsAnError(t *testing.T) {
 	// The refusal is the one the common-directory lookup gave, not a later one.
 	notRepo := t.TempDir()
 	_, want := commonDir(notRepo)
-	if err := recordPush(notRepo, nil); err == nil || want == nil || err.Error() != want.Error() {
+	if err := recordPush(notRepo, nil, false); err == nil || want == nil || err.Error() != want.Error() {
 		t.Errorf("a directory that is no repository: %v, want %v", err, want)
 	}
 	empty := t.TempDir()
 	gitIn(t, empty, "init", "-b", "main")
-	if err := recordPush(empty, nil); err == nil {
+	if err := recordPush(empty, nil, false); err == nil {
 		t.Error("recorded a push of an unborn HEAD")
 	}
 }

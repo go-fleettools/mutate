@@ -816,7 +816,12 @@ are no part of it.
   refspec: a tag or a raw commit id too; every ref for `--all`, `--mirror`,
   `--tags` or a glob). A word the hook cannot expand or resolve (`$VAR`, `$(...)`,
   an unknown name) makes everything made before that push count as published, and
-  a push whose log line cannot be written is refused. A commit is a draft only
+  a push whose log line cannot be written is refused. A push naming no refspec
+  (it sends what `remote.<name>.push`, `mirror` or `push.default` say) logs every
+  ref; a git command earlier in the same line that moves a ref (`git tag -f`,
+  `git branch -f`, `git update-ref`, `git fetch`) makes the push blind; shell
+  redirections (`</dev/null`, `2>&1`) are not arguments; the log is begun
+  atomically. A commit is a draft only
   if the log exists, was begun no later than the commit was made, and neither a
   logged tip nor a remote-tracking ref reaches it. A missing or unreadable log, a
   commit older than the log, and a read error all count as published. A commit of

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,9 +26,14 @@ import (
 //	since <unix time the log was begun>
 //	tip <commit id>      (what a push the gate let by names: HEAD, every local
 //	                      branch, the source of each refspec; every ref for --all,
-//	                      --mirror, --tags or a glob)
+//	                      --mirror, --tags or a glob; every ref when none is named,
+//	                      as git's configuration then decides what is sent)
 //	blind <unix time>    (a push naming something the hook could not expand or
-//	                      resolve: everything made before it counts as published)
+//	                      resolve, or a ref moved earlier in the same line:
+//	                      everything made before it counts as published)
+//
+// The log is created atomically (beginPushLog), so it never exists without its
+// `since` line.
 //
 // A `since` line may repeat (two sessions that both found no log began it): the
 // latest counts. The gate is a PreToolUse hook that reads the command text, so
@@ -47,17 +54,19 @@ var tipID = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 // beginning it first when it holds nothing. blind adds a `blind` line: a push whose
 // commits could not be named.
 func appendPushLog(common string, tips []string, blind bool) error {
-	_, serr := os.Stat(pushLogAt(common))
-	f, err := os.OpenFile(pushLogAt(common), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if _, err := os.Stat(pushLogAt(common)); err != nil {
+		// none yet: begin it. The log is never seen without its start line.
+		if err := beginPushLog(common); err != nil {
+			return fmt.Errorf("begin the push log: %w", err)
+		}
+	}
+	f, err := os.OpenFile(pushLogAt(common), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	var b strings.Builder
 	now := time.Now().Unix()
-	if serr != nil { // none yet. Two sessions that both find none each write a start line: read as the later
-		fmt.Fprintf(&b, "since %d\n", now)
-	}
 	if blind {
 		fmt.Fprintf(&b, "blind %d\n", now)
 	}
@@ -65,6 +74,30 @@ func appendPushLog(common string, tips []string, blind bool) error {
 		fmt.Fprintf(&b, "tip %s\n", tip)
 	}
 	_, err = f.WriteString(b.String())
+	return err
+}
+
+// beginPushLog creates the log holding its start line, atomically: the line is
+// written to a file of its own, which is then LINKED to the log's name, so the log
+// exists with its start line or not at all. A session that finds the name taken by
+// another's link is done (the later start line of two is not needed: the log is
+// begun). Creating the log empty and writing the line after left a window in which
+// another session appended tips first, or a failed write left an empty log, and
+// readPushLog then refused it for good (mutate#103, fourth review).
+func beginPushLog(common string) error {
+	tmp, err := os.CreateTemp(common, "mutsweep-pushes-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := fmt.Fprintf(tmp, "since %d\n", time.Now().Unix())
+	err = errors.Join(werr, tmp.Close())
+	if err == nil {
+		err = os.Link(tmp.Name(), pushLogAt(common))
+		if errors.Is(err, fs.ErrExist) {
+			err = nil
+		}
+	}
 	return err
 }
 
@@ -111,11 +144,33 @@ func readPushLog(common string) (since int64, tips []string, err error) {
 // value. A value taken for a refspec only fails to resolve, which is the safe side.
 var optionsWithAValue = map[string]bool{"-o": true, "--push-option": true, "--receive-pack": true, "--exec": true, "--repo": true}
 
+// redirection is a shell redirection word: an operator (`>`, `>>`, `<`, `2>&1`,
+// `&>`, …) with its target glued on (`</dev/null`) or not (`>` then a file).
+var redirection = regexp.MustCompile(`^[0-9]*(<<?|>>?|>&|<&|&>>?)(.*)$`)
+
+// dropRedirections removes the redirections from the words of a command: they are
+// the shell's, not arguments of the push (`gitpush origin feature </dev/null` names
+// one branch). An operator alone takes the next word as its target.
+func dropRedirections(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		m := redirection.FindStringSubmatch(args[i])
+		switch {
+		case m == nil:
+			out = append(out, args[i])
+		case m[2] == "":
+			i++
+		}
+	}
+	return out
+}
+
 // pushSrcs reads the arguments of a `gitpush`: the names of what it pushes (the
 // source side of each refspec), whether it pushes every ref (--all, --mirror,
 // --tags, a glob), and whether a word has shell syntax the hook cannot expand
 // ($VAR, $(…), a backtick, a quote, a brace), so what it names is unknown.
 func pushSrcs(args []string) (srcs []string, all, blind bool) {
+	args = dropRedirections(args)
 	remote := false
 	for i := 0; i < len(args); i++ {
 		w := args[i]
@@ -157,12 +212,21 @@ func pushSrcs(args []string) (srcs []string, all, blind bool) {
 // is not always HEAD and a tag or a raw id leaves no branch and, from a
 // single-branch clone or by URL, no tracking ref either. A word that cannot be
 // resolved or read is logged as `blind`.
-func recordPush(dir string, args []string) error {
+//
+// A push that names no refspec sends what git's configuration says
+// (`remote.<name>.push`, `remote.<name>.mirror`, `push.default`): the hook does not
+// resolve that, so it logs every ref, which is the safe side. refsMoved is a git
+// command earlier in the same line that moves refs (`git tag -f`, `git fetch`, …),
+// run AFTER the hook read the refs: what a name points at is then unknown, so the
+// push is logged as blind.
+func recordPush(dir string, args []string, refsMoved bool) error {
 	common, err := commonDir(dir)
 	if err != nil {
 		return err
 	}
 	srcs, all, blind := pushSrcs(args)
+	blind = blind || refsMoved
+	all = all || len(srcs) == 0
 	revs := []string{"rev-parse", "HEAD", "--branches"}
 	if all {
 		revs = append(revs, "--all")

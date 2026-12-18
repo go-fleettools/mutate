@@ -92,7 +92,14 @@ package main
 //     has the command text, no pre-push stdin): HEAD, the local branches, and the
 //     source of each refspec, a tag or a raw commit id included, resolved. A word
 //     the hook cannot expand or resolve is a `blind` line: everything made before
-//     it is published. A commit made before the log began, and a log that is
+//     it is published. A push naming no refspec sends what git's configuration says
+//     (`remote.<name>.push`, `mirror`, `push.default`), which the hook does not
+//     resolve: it logs every ref. A git command earlier in the same line that moves
+//     a ref (`git tag -f`, `git branch -f`, `git update-ref`, `git fetch`) makes the
+//     push blind, since the hook read the refs before the line ran. Shell
+//     redirections (`</dev/null`, `2>&1`) are not arguments and are dropped. The log
+//     is begun atomically (a file written whole, then linked to its name). A commit
+//     made before the log began, and a log that is
 //     missing or unreadable, are published; a log that cannot be WRITTEN refuses
 //     the push. A push that did not pass the gate (a plain `git push` in a
 //     terminal) is not in the log, so such a push after the log began is not seen.

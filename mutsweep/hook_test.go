@@ -92,6 +92,7 @@ func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {
 		}
 		for i := range got {
 			got[i].args = "" // what follows gitpush has its own test (pushargs_test.go)
+			got[i].refsMoved = false
 			if got[i] != tc.want[i] {
 				t.Errorf("%q: push %d = %+v, want %+v", tc.cmd, i, got[i], tc.want[i])
 			}

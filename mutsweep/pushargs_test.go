@@ -57,7 +57,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 	gitIn(t, work, "tag", "v0")
 	old := strings.TrimSpace(gitIn(t, work, "rev-parse", "v0"))
 	commitNew(t, work, newUnguarded, "--amend")
-	if err := recordPush(work, []string{"origin", "v0"}); err != nil {
+	if err := recordPush(work, []string{"origin", "v0"}, false); err != nil {
 		t.Fatal(err)
 	}
 	since, tips, err := readPushLog(common)
@@ -65,7 +65,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 		t.Errorf("a tag: since %d tips %q err %v, want since 1 and %s", since, tips, err, old)
 	}
 	// A name git cannot resolve: blind.
-	if err := recordPush(work, []string{"origin", "nosuchref"}); err != nil {
+	if err := recordPush(work, []string{"origin", "nosuchref"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if since, _, err = readPushLog(common); err != nil || since <= 1 {
@@ -75,7 +75,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 	if err := os.WriteFile(pushLogAt(common), []byte("since 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordPush(work, []string{"origin", "+--all:x"}); err != nil {
+	if err := recordPush(work, []string{"origin", "+--all:x"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if since, _, err = readPushLog(common); err != nil || since <= 1 {
@@ -85,7 +85,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 	if err := os.WriteFile(pushLogAt(common), []byte("since 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordPush(work, []string{"origin", "$X:refs/heads/x"}); err != nil {
+	if err := recordPush(work, []string{"origin", "$X:refs/heads/x"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if since, _, err = readPushLog(common); err != nil || since <= 1 {
@@ -95,7 +95,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 	if err := os.WriteFile(pushLogAt(common), []byte("since 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordPush(work, []string{"origin", "feature"}); err != nil {
+	if err := recordPush(work, []string{"origin", "feature"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if since, _, err = readPushLog(common); err != nil || since != 1 {
@@ -105,7 +105,7 @@ func TestRecordPushLogsWhatTheArgumentsName(t *testing.T) {
 	if err := os.WriteFile(pushLogAt(common), []byte("since 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordPush(work, []string{"--tags", "origin"}); err != nil {
+	if err := recordPush(work, []string{"--tags", "origin"}, false); err != nil {
 		t.Fatal(err)
 	}
 	_, tips, err = readPushLog(common)
