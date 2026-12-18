@@ -79,6 +79,7 @@ func TestAFastForwardOfFourCommitsReadsThePackageOncePerSide(t *testing.T) {
 		}
 		var shows, catFiles, procs int
 		realBlobs := gitBlobs
+		t.Cleanup(func() { gitBlobs = realBlobs })
 		gitBlobs = func(dir string, ids []string) ([][]byte, error) {
 			catFiles++
 			return realBlobs(dir, ids)
@@ -91,7 +92,6 @@ func TestAFastForwardOfFourCommitsReadsThePackageOncePerSide(t *testing.T) {
 			return nil, nil, false
 		})
 		v := judged(t, work)
-		gitBlobs = realBlobs
 		if got := len(v.removed); got != 4 {
 			t.Fatalf("%d files: %d refusals removed, want the 4 the commits drop: %v", n, got, removedOf(v))
 		}

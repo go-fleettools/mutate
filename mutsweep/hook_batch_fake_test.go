@@ -3,25 +3,9 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
-
-// fakeGit puts a `git` first on PATH that reads its input and prints out, exit 0:
-// a git that answers 0 but says less (or something else) than was asked.
-func fakeGit(t *testing.T, out string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("a shell script stands in for git")
-	}
-	dir := t.TempDir()
-	script := "#!/bin/sh\ncat >/dev/null\nprintf '%b' '" + out + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
 
 // ⛔ gitBlobs trusts nothing git prints: fewer answers than ids, a size that is not
 // a number, is negative, or reaches past the output are each an error (a refusal of
@@ -34,13 +18,18 @@ func TestGitBlobsRefusesAnOutputThatIsNotWhatWasAsked(t *testing.T) {
 		ids             []string
 	}{
 		{"no output at all", "", "output ends before", []string{id}},
-		{"the second answer is missing", id + " blob 2\\nab\\n", "output ends before", []string{id, id2}},
-		{"a size past the output", id + " blob 99\\nab\\n", "does not fit its output", []string{id}},
-		{"a size that is the whole output", id + " blob 2\\nab", "does not fit its output", []string{id}},
-		{"a size that is not a number", id + " blob x\\nab\\n", "does not fit its output", []string{id}},
-		{"a negative size", id + " blob -1\\nab\\n", "does not fit its output", []string{id}},
-		{"another object", id2 + " blob 2\\nab\\n", "object " + id, []string{id}},
-		{"a tree", id + " tree 2\\nab\\n", "object " + id, []string{id}},
+		{"the second answer is missing", id + " blob 2\nab\n", "output ends before", []string{id, id2}},
+		{"a size past the output", id + " blob 99\nab\n", "does not fit its output", []string{id}},
+		{"a size that is the whole output", id + " blob 2\nab", "does not fit its output", []string{id}},
+		{"a size that is not a number", id + " blob x\nab\n", "does not fit its output", []string{id}},
+		{"a negative size", id + " blob -1\nab\n", "does not fit its output", []string{id}},
+		{"another object", id2 + " blob 2\nab\n", "object " + id, []string{id}},
+		{"a tree", id + " tree 2\nab\n", "object " + id, []string{id}},
+		// The byte after a blob must be git's newline: a wrong size on the LAST blob
+		// would otherwise return a truncated file without an error.
+		{"no newline after the last blob", id + " blob 2\nabX", "not followed by a newline", []string{id}},
+		{"a size one short, the last blob", id + " blob 1\nab\n", "not followed by a newline", []string{id}},
+		{"bytes after the last object", id + " blob 2\nab\nextra", "after the last object", []string{id}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeGit(t, c.out)
@@ -58,10 +47,18 @@ func TestGitBlobsRefusesAnOutputThatIsNotWhatWasAsked(t *testing.T) {
 		})
 	}
 	t.Run("the exact answer is read", func(t *testing.T) {
-		fakeGit(t, id+" blob 2\\nab\\n"+id2+" blob 0\\n\\n")
+		fakeGit(t, id+" blob 2\nab\n"+id2+" blob 0\n\n")
 		got, err := gitBlobs(t.TempDir(), []string{id, id2})
 		if err != nil || len(got) != 2 || string(got[0]) != "ab" || len(got[1]) != 0 {
 			t.Fatalf("gitBlobs = %q, %v, want ab and an empty blob", got, err)
+		}
+		// Each blob owns its capacity: an append to one never reaches the next.
+		if cap(got[0]) != len(got[0]) {
+			t.Errorf("cap(blob 0) = %d, want %d: it aliases the shared buffer", cap(got[0]), len(got[0]))
+		}
+		_ = append(got[0], 'Z', 'Z', 'Z')
+		if len(got[1]) != 0 {
+			t.Errorf("an append to blob 0 changed blob 1: %q", got[1])
 		}
 	})
 }

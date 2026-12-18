@@ -22,6 +22,9 @@ var gitInSpawns int64
 // bytes are nobody's, but a test that writes into the machine it runs on is a
 // test that depends on it.
 func TestMain(m *testing.M) {
+	if out, ok := os.LookupEnv(fakeGitEnv); ok {
+		runFakeGit(out) // this binary, copied to PATH as `git` by fakeGit
+	}
 	dir, err := os.MkdirTemp("", "mutsweep-records-")
 	if err != nil {
 		panic(err)

@@ -612,7 +612,7 @@ func (s source) names(dir string) ([]string, error) {
 		// `failed`, which a waiver passes, where a removal is refused whatever the waiver).
 		args := []string{"ls-tree", "-z", "--name-only", s.ref}
 		if dir != "." {
-			args = append(args, dir+"/")
+			args = append(args, "--", literal(dir+"/")) // literal: `:` and `:(top)x` are magic otherwise
 		}
 		list, err := gitOut(s.root, args...)
 		var out []string
@@ -658,6 +658,13 @@ func (s source) goTree(dir string) (names, ids []string, err error) {
 		}
 		for _, n := range all {
 			if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") {
+				fi, err := os.Stat(filepath.Join(s.root, filepath.FromSlash(n)))
+				if err != nil {
+					return nil, nil, err
+				}
+				if fi.IsDir() {
+					continue // a directory named x.go holds no source file
+				}
 				names = append(names, n)
 			}
 		}
@@ -665,21 +672,31 @@ func (s source) goTree(dir string) (names, ids []string, err error) {
 	}
 	// -z: a name is what git printed up to its NUL, so a path holding white space or
 	// a newline is read whole. "<mode> SP <type> SP <id> TAB <path>" (git-ls-tree(1)).
+	// ⛔ The directory is a LITERAL pathspec after `--`: a directory named `:` or
+	// `:(top)x` is magic otherwise, lists another tree, and a guard removed under it is
+	// never seen.
 	args := []string{"ls-tree", "-z", s.ref}
 	if dir != "." {
-		args = append(args, dir+"/")
+		args = append(args, "--", literal(dir+"/"))
 	}
 	list, err := gitOut(s.root, args...)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, ent := range strings.Split(string(list), "\x00") {
-		meta, name, ok := strings.Cut(ent, "\t")
-		if !ok {
-			continue
+	ents := strings.Split(string(list), "\x00")
+	for i, ent := range ents {
+		if ent == "" && i == len(ents)-1 {
+			continue // the empty element after the last NUL, and only that
 		}
+		meta, name, ok := strings.Cut(ent, "\t")
 		f := strings.Fields(meta)
-		if len(f) != 3 || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if !ok || len(f) != 3 {
+			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not \"<mode> <type> <id>\\t<path>\"", ent)
+		}
+		if path.Dir(name) != dir {
+			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not in %q", name, dir)
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		if f[1] != "blob" {
@@ -762,8 +779,15 @@ var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
 		if err != nil || size < 0 || size >= len(data) {
 			return nil, fmt.Errorf("git cat-file --batch: object %s: size %q does not fit its output", id, f[2])
 		}
-		out = append(out, data[:size])
+		if data[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file --batch: object %s: %d bytes are not followed by a newline", id, size)
+		}
+		// data[:size:size]: a blob must not keep the capacity that runs into the next one.
+		out = append(out, data[:size:size])
 		data = data[size+1:] // the blob, then git's newline
+	}
+	if len(data) != 0 {
+		return nil, fmt.Errorf("git cat-file --batch: %d bytes after the last object", len(data))
 	}
 	return out, nil
 }
