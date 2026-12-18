@@ -60,6 +60,8 @@ func TestRefMoverSeesTheGitCommandsThatMoveARef(t *testing.T) {
 		{"git status", false},
 		{"git -C", false},
 		{"ls tag", false},
+		{"ls fetch", false},
+		{"echo git fetch", false},
 		{"", false},
 	} {
 		if got := refMover(strings.Fields(c.cmd)); got != c.want {
@@ -115,6 +117,27 @@ func TestAppendPushLogSaysItCouldNotBeginTheLog(t *testing.T) {
 	err := appendPushLog(filepath.Join(t.TempDir(), "missing"), nil, false)
 	if err == nil || !strings.Contains(err.Error(), "begin the push log") || !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a directory that is not there: %v", err)
+	}
+}
+
+// Which error comes back is the assertion: the write of the start line fails, and
+// the link is never tried.
+func TestBeginPushLogReturnsTheWriteThatFailed(t *testing.T) {
+	err := beginPushLog(filepath.Join(t.TempDir(), "missing"))
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Op != "open" {
+		t.Errorf("a directory that is not there: %v", err)
+	}
+}
+
+func TestAppendPushLogSaysItCouldNotOpenTheLog(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(pushLogAt(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := appendPushLog(dir, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "open the push log") {
+		t.Errorf("a log that is a directory: %v", err)
 	}
 }
 

@@ -9,8 +9,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// beginSeq numbers the start-line files of this process.
+var beginSeq atomic.Uint64
 
 // The push log is the evidence that a commit was NEVER pushed. "Never pushed" is a
 // claim about something that did not happen, and the absence of a remote-tracking
@@ -62,7 +66,7 @@ func appendPushLog(common string, tips []string, blind bool) error {
 	}
 	f, err := os.OpenFile(pushLogAt(common), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		return err
+		return fmt.Errorf("open the push log: %w", err)
 	}
 	defer f.Close()
 	var b strings.Builder
@@ -85,15 +89,12 @@ func appendPushLog(common string, tips []string, blind bool) error {
 // another session appended tips first, or a failed write left an empty log, and
 // readPushLog then refused it for good (mutate#103, fourth review).
 func beginPushLog(common string) error {
-	tmp, err := os.CreateTemp(common, "mutsweep-pushes-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, werr := fmt.Fprintf(tmp, "since %d\n", time.Now().Unix())
-	err = errors.Join(werr, tmp.Close())
+	// the name is this process's and this call's: no two sessions share one.
+	tmp := filepath.Join(common, fmt.Sprintf("mutsweep-pushes-%d-%d.tmp", os.Getpid(), beginSeq.Add(1)))
+	defer os.Remove(tmp)
+	err := os.WriteFile(tmp, fmt.Appendf(nil, "since %d\n", time.Now().Unix()), 0o644)
 	if err == nil {
-		err = os.Link(tmp.Name(), pushLogAt(common))
+		err = os.Link(tmp, pushLogAt(common))
 		if errors.Is(err, fs.ErrExist) {
 			err = nil
 		}
