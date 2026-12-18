@@ -35,13 +35,15 @@ func decoyOf(t *testing.T, work string) string {
 func stripRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv(recordsEnv, t.TempDir())
-	work := newPushRepo(t)
-	gitIn(t, work, "checkout", "-q", "-b", "strip", "main")
-	if err := os.WriteFile(filepath.Join(work, "g.go"), []byte(strippedGuard), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitIn(t, work, "commit", "-q", "-am", "strip the guard")
-	return work
+	return filepath.Join(copiedRepo(t, "striprepo", func(t *testing.T, root string) {
+		buildPushRepo(t, root)
+		work := filepath.Join(root, "work")
+		gitIn(t, work, "checkout", "-q", "-b", "strip", "main")
+		if err := os.WriteFile(filepath.Join(work, "g.go"), []byte(strippedGuard), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, work, "commit", "-q", "-am", "strip the guard")
+	}), "work")
 }
 
 func refusesRemoval(t *testing.T, work, line string) string {

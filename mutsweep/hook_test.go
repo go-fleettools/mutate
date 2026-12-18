@@ -27,6 +27,9 @@ func TestMain(m *testing.M) {
 	before := packageDirEntries()
 	code := m.Run()
 	os.RemoveAll(dir)
+	if repoTemplatesRoot != "" {
+		os.RemoveAll(repoTemplatesRoot)
+	}
 	// ⛔ No test may leave a file in the package directory: a ledger or a marker
 	// written relative to the working directory landed there twice.
 	for name := range packageDirEntries() {
@@ -226,9 +229,13 @@ func TestCheck(t *testing.T) {
 // feature branch adding a second one, committed: the state just before a push.
 func newPushRepo(t *testing.T) (work string) {
 	t.Helper()
-	root := t.TempDir()
+	return filepath.Join(copiedRepo(t, "pushrepo", buildPushRepo), "work")
+}
+
+func buildPushRepo(t *testing.T, root string) {
+	t.Helper()
 	origin := filepath.Join(root, "origin.git")
-	work = filepath.Join(root, "work")
+	work := filepath.Join(root, "work")
 	gitIn(t, root, "init", "--bare", "-b", "main", origin)
 	gitIn(t, root, "init", "-b", "main", work)
 	write := func(name, body string) {
@@ -247,7 +254,6 @@ func newPushRepo(t *testing.T) (work string) {
 	write("g.go", guardedTwo)
 	write("g_test.go", heldTest)
 	gitIn(t, work, "commit", "-am", "a second guard, held too")
-	return work
 }
 
 func hookOn(t *testing.T, work, command string) (int, string, string) {
