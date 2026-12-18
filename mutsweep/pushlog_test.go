@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,11 +163,34 @@ func TestPushLogRoundTrip(t *testing.T) {
 	if err != nil || since <= 0 || len(tips) != 2 || tips[0] != a || tips[1] != b {
 		t.Errorf("since %d tips %q err %v", since, tips, err)
 	}
-	if _, _, err := readPushLog(filepath.Join(dir, "none")); err == nil {
-		t.Error("a missing log was read")
+	// The error is the one the file system gave, not one made up further down.
+	if _, _, err := readPushLog(filepath.Join(dir, "none")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing log: %v", err)
 	}
-	if err := appendPushLog(filepath.Join(dir, "none"), nil); err == nil {
-		t.Error("an unwritable log was written")
+	if err := appendPushLog(filepath.Join(dir, "none"), nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an unwritable log: %v", err)
+	}
+}
+
+// Each shape of damage is refused as what it is.
+func TestPushLogDamageIsRefused(t *testing.T) {
+	good := "tip " + strings.Repeat("a", 40) + "\n"
+	for name, c := range map[string]struct{ log, why string }{
+		"a bare number is no start time": {"5\n", "does not begin"},
+		"no header":                      {good, "does not begin"},
+		"junk line":                      {"since 1\njunk\n", "not a tip"},
+		"non-hex tip":                    {"since 1\ntip " + strings.Repeat("z", 40) + "\n", "not a tip"},
+		"short tip":                      {"since 1\ntip abc\n", "not a tip"},
+		"long tip":                       {"since 1\ntip " + strings.Repeat("a", 65) + "\n", "not a tip"},
+		"bad time":                       {"since x\n", "invalid syntax"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(pushLogAt(dir), []byte(c.log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := readPushLog(dir); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: err %v, want one holding %q", name, err, c.why)
+		}
 	}
 }
 
@@ -189,8 +214,11 @@ func TestPushLogOverTheBoundIsUnread(t *testing.T) {
 }
 
 func TestRecordPushOfAnythingButARepositoryIsAnError(t *testing.T) {
-	if err := recordPush(t.TempDir()); err == nil {
-		t.Error("recorded a push of a directory that is no repository")
+	// The refusal is the one the common-directory lookup gave, not a later one.
+	notRepo := t.TempDir()
+	_, want := commonDir(notRepo)
+	if err := recordPush(notRepo); err == nil || want == nil || err.Error() != want.Error() {
+		t.Errorf("a directory that is no repository: %v, want %v", err, want)
 	}
 	empty := t.TempDir()
 	gitIn(t, empty, "init", "-b", "main")
