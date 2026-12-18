@@ -232,7 +232,7 @@ func calleeName(fun ast.Expr) string {
 }
 
 // norm is an expression as guardsOfIf renders a condition.
-func norm(fset *token.FileSet, e ast.Expr) string {
+func norm(fset *token.FileSet, e ast.Node) string {
 	var b strings.Builder
 	printer.Fprint(&b, fset, e)
 	return strings.Join(strings.Fields(b.String()), " ")
@@ -426,7 +426,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		}
 		if sw, ok := n.(*ast.SwitchStmt); ok {
 			for _, cg := range caseGuards(fset, sw) {
-				caseAt[fmt.Sprint(fset.PositionFor(cg.clause.Pos(), false).Line, "\x00", cg.cond)] = cg
+				caseAt[cg.key()] = cg
 			}
 		}
 		return true
@@ -453,8 +453,12 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found; a guard that is no `if` is a clause (#90).
-		key := fmt.Sprint(g.line, "\x00", g.cond)
-		ifs := ifAt[key]
+		// A clause and an `if` on one line with the same text must not share an entry:
+		// the guard says which it is.
+		var ifs *ast.IfStmt
+		if g.caseKey == "" {
+			ifs = ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
+		}
 		// node is what the guard is: its position says which function holds it, and
 		// it is never a nil *ast.IfStmt, which has no Pos to ask.
 		var node ast.Node
@@ -467,7 +471,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			node, body, ors = ifs, ifs.Body, orsOf(fset, ifs.Cond)
 		} else {
 			clause = "case"
-			cg := caseAt[key]
+			cg := caseAt[g.caseKey]
 			if cg.neverFires() {
 				continue
 			}

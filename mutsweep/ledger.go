@@ -1238,7 +1238,7 @@ func holder() func(place) bool {
 			cache[p.key] = f
 		}
 		return f.err == nil && f.ok && f.rec.covers(p.line, p.total) && !slices.ContainsFunc(f.rec.Needed, func(e entry) bool {
-			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung || e.Verdict == noVerdict)
 		})
 	}
 }

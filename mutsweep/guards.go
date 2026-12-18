@@ -128,6 +128,13 @@ type guard struct {
 	// kind is "" for the refusals every sweep visits, and for the sites of
 	// -sites all (#21) one of loop, branch, return=true, return=false.
 	kind string
+	// mustJudge: when its only mutation does not compile the guard is NOT JUDGED,
+	// not "not a mutant": a refusal of the switch's `default` that returns the zero
+	// value of every result (#91).
+	mustJudge bool
+	// caseKey is what finds the clause of a switch again from its guard (see
+	// caseGuard.key); "" for the guard of an `if`.
+	caseKey string
 }
 
 func parse(argv []string, stderr io.Writer) (config, []string, int) {
@@ -845,6 +852,15 @@ type caseGuard struct {
 	// is taken on its own values AND on those of the clause that falls into it, so
 	// its values cannot be switched off to disable it, only its body.
 	reached bool
+	stmt    *ast.SwitchStmt
+	line    int    // where the clause starts
+	init    string // the switch's init statement, "" when it has none
+}
+
+// key names the clause for funcsOf: where it starts, what it asks and the init
+// statement of its switch, so two switches that differ only by it are two guards.
+func (cg caseGuard) key() string {
+	return fmt.Sprint(cg.line, "\x00", cg.cond, "\x00", cg.init)
 }
 
 // caseGuards is the refusing clauses of sw.
@@ -896,7 +912,11 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if branching {
 			continue
 		}
-		cg := caseGuard{clause: cc, sw: sw.Switch, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil, reached: reached}
+		cg := caseGuard{clause: cc, sw: sw.Switch, ors: conds(cc), exprs: cc.List, tagged: sw.Tag != nil, reached: reached,
+			stmt: sw, line: fset.PositionFor(cc.Pos(), false).Line}
+		if sw.Init != nil {
+			cg.init = norm(fset, sw.Init)
+		}
 		cg.cond = strings.Join(cg.ors, " || ")
 		if cc.List == nil {
 			cg.cond = "true"
@@ -1028,6 +1048,54 @@ func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
 	return true
 }
 
+// takenOut is the span (cs, ce) of src and its replacement that take a zero-returning
+// clause out of its switch, keeping what it used in dead code ahead of the switch:
+//   - the switch's init statement is hoisted into a block around both, so a value that
+//     uses a variable it declares stays in scope, and `_ =` keeps the variable used;
+//   - a label stays on the switch, so a `break L` still has its target;
+//   - a clause that is the last one, reached by a `fallthrough`, loses that
+//     statement from the clause before it, which could not end the switch.
+//
+// start and end are the clause's offsets (end past its newline).
+func takenOut(fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, body string, vals []string, start, end int) (cs, ce int, repl string) {
+	off := func(p token.Pos) int { return fset.PositionFor(p, false).Offset }
+	sw := cg.stmt
+	cs, ce = off(sw.Pos()), end
+	swOff, lbrace := cs, off(sw.Body.Lbrace)
+	ast.Inspect(f, func(n ast.Node) bool {
+		if l, ok := n.(*ast.LabeledStmt); ok && l.Stmt == sw {
+			cs = off(l.Pos())
+		}
+		return true
+	})
+	clauses := sw.Body.List
+	inner := string(src[lbrace+1 : start])
+	if last := len(clauses) - 1; last > 0 && clauses[last] == cg.clause && fallsThrough(clauses[last-1].(*ast.CaseClause)) {
+		prev := clauses[last-1].(*ast.CaseClause)
+		ft := prev.Body[len(prev.Body)-1]
+		inner = string(src[lbrace+1:off(ft.Pos())]) + string(src[off(ft.End()):start])
+	}
+	dead := "if false { " + body + "; _ = []any{" + strings.Join(vals, ", ") + "} }; "
+	if sw.Init == nil {
+		return cs, ce, dead + string(src[cs:swOff]) + string(src[swOff:lbrace+1]) + inner
+	}
+	keep := ""
+	if as, ok := sw.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE {
+		for _, l := range as.Lhs {
+			if id, isIdent := l.(*ast.Ident); isIdent && id.Name != "_" {
+				keep += "_ = " + id.Name + "; "
+			}
+		}
+	}
+	head := "switch "
+	if sw.Tag != nil {
+		head += string(src[off(sw.Tag.Pos()):off(sw.Tag.End())]) + " "
+	}
+	ce = off(sw.End())
+	return cs, ce, "{ " + string(src[off(sw.Init.Pos()):off(sw.Init.End())]) + "; " + keep + dead +
+		string(src[cs:swOff]) + head + "{" + inner + string(src[end:ce]) + " }"
+}
+
 // guardsOfCase is the mutations of one refusing clause: the clause dropped, or, when
 // that does not compile, the clause disabled: the values of a tagless one become
 // `false && (C)`, the body of a tagged one or a default is made unreachable and
@@ -1048,7 +1116,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		text += "\n"
 	}
 	from, to := unique(string(src), start.Offset, start.Offset+len(text))
-	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to}
+	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to, caseKey: cg.key()}
 	// The fallback keeps every use the clause makes and DISABLES it, as
 	// `false && (C)` does an `if`: never a negation, which would run the body on the
 	// inputs the guard accepts and let a test that only accepts read as holding it.
@@ -1072,12 +1140,16 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		// mutant", which fails nothing.
 		res := resultsAt(f, cg.clause.Pos())
 		zero := zeroReturn(cg.clause, res)
+		g.mustJudge = zero && cg.clause.List == nil // such a default is NOT JUDGED when it cannot be deleted
 		if zero && cg.clause.List == nil {
 			// A default that already returns the zero value of every result: the
 			// fallback would behave as the code does, a mutant no test can
 			// catch. It is no mutant where it cannot be deleted either. A clause
 			// with values is not this: its values route control elsewhere, which
 			// zeros in place of its body do not change, so it leaves the switch.
+			// Where its deletion does not compile the guard is NOT JUDGED, not "not a
+			// mutant": a refusal moved here and weakened must not pass where the same
+			// weakening in an `if` is refused (#91).
 			return []guard{g}
 		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
@@ -1096,9 +1168,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			for i, e := range cg.exprs {
 				vals[i] = string(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset])
 			}
-			body := string(src[cs:ce])
-			cs, ce = fset.PositionFor(cg.sw, false).Offset, start.Offset+len(text)
-			repl = "if false { " + body + "; _ = []any{" + strings.Join(vals, ", ") + "} }; " + string(src[cs:start.Offset])
+			cs, ce, repl = takenOut(fset, f, src, cg, string(src[cs:ce]), vals, start.Offset, start.Offset+len(text))
 			g.alt = "the clause taken out of the switch, its values and body kept in dead code"
 		} else if res != nil {
 			for _, fld := range res.List {

@@ -27,8 +27,12 @@ const (
 	caught   verdict = "caught"   // the suite went red: the guard is held
 	survived verdict = "SURVIVED" // the suite stayed green: nothing holds it
 	noBuild  verdict = "not a mutant"
-	unrun    verdict = "NOT RUN" // mutate itself could not be started
-	hung     verdict = "HUNG"    // no answer in time: held, but only by a timeout
+	// noVerdict: no mutation of the guard compiles, so nothing says whether a test
+	// holds it. A verdict of its own, never a prefix of a note: the record files it
+	// as needing a reading and the push gate refuses it like a survivor (#91).
+	noVerdict verdict = "NOT JUDGED"
+	unrun     verdict = "NOT RUN" // mutate itself could not be started
+	hung      verdict = "HUNG"    // no answer in time: held, but only by a timeout
 	// unread: the command exited with a status that is not a test failure (a
 	// remote runner's host unreachable, a signal, an unknown code). Neither caught
 	// nor survived; the sweep is incomplete, exits 5 and files no record.
@@ -280,6 +284,11 @@ func perLine(s string) string {
 // every use and makes the body unreachable.
 func one(cfg config, g guard, cmd []string) result {
 	r := oneMutation(cfg, g, cmd)
+	if r.verdict == noBuild && r.compileFail && g.altFrom == "" && g.mustJudge {
+		// A guard with no second mutation whose only one does not compile.
+		r.verdict, r.note = noVerdict, "the only mutation of it does not compile: "+r.note
+		return r
+	}
 	if r.verdict != noBuild || !r.compileFail || g.altFrom == "" {
 		return r
 	}
@@ -292,6 +301,7 @@ func one(cfg config, g guard, cmd []string) result {
 		name = "false && (C)"
 	}
 	if r2.verdict == noBuild {
+		r2.verdict = noVerdict
 		r2.note = "neither the deletion nor " + name + " compiles: " + r2.note
 	} else {
 		r2.note = "by " + name + ", deleting it does not compile; " + r2.note
@@ -456,6 +466,9 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung, %d unread\n",
 		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung], counts[unread])
+	if n := counts[noVerdict]; n > 0 {
+		fmt.Fprintf(stdout, "%d NOT JUDGED: no mutation of them compiles\n", n)
+	}
 	if n := counts[unrun]; n > 0 {
 		fmt.Fprintf(stderr, "::error::%d of them never ran: the mutate command could not be started\n", n)
 	}
@@ -467,7 +480,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	// of several hundred is a line nobody sees.
 	var needed, notJudged []result
 	for _, r := range rs {
-		if r.verdict == noBuild && strings.HasPrefix(r.note, "neither the deletion nor") {
+		if r.verdict == noVerdict {
 			needed = append(needed, r)
 			notJudged = append(notJudged, r)
 			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
@@ -503,11 +516,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	sort.Slice(needed, func(i, j int) bool { return needed[i].verdict < needed[j].verdict })
 	fmt.Fprintln(stderr, "\nwhat nothing holds:")
 	for _, r := range needed {
-		label := string(r.verdict)
-		if r.verdict == noBuild {
-			label = "NOT JUDGED"
-		}
-		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", label, r.file, r.line, trim(r.cond, 70))
+		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
 		if r.triage != "" {
 			fmt.Fprintf(stderr, "      %s\n", r.triage)
 		}

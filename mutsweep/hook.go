@@ -492,7 +492,7 @@ func judgeFile(v *verdictOf, base, f string) {
 		switch e.Verdict {
 		case caughtByPanic:
 			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
-		case survived, hung, unread: // a record never holds UNREAD; one that did is refused
+		case survived, hung, unread, noVerdict: // a record never holds UNREAD; one that did is refused
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
 			if e.Triage != "" {
 				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)

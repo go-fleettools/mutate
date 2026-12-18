@@ -493,9 +493,9 @@ func Bare(s string) {
 }
 
 // A default that already returns the zero values is the same code when disabled: no
-// test can catch it, so it is no mutant, and a fully tested function does not read
-// SURVIVED (#90 review).
-func TestADefaultThatAlreadyReturnsTheZeroValuesIsNoMutantAndTheClauseBeforeItIsCaught(t *testing.T) {
+// test can catch it. It must not read SURVIVED, and it must not read clean either: it
+// is NOT JUDGED, which the push hook refuses (#91 review 2, a refusal can hide there).
+func TestADefaultThatAlreadyReturnsTheZeroValuesIsNotJudgedAndTheClauseBeforeItIsCaught(t *testing.T) {
 	mutateBin := buildMutate(t)
 	const src = `package x
 
@@ -541,7 +541,7 @@ func TestValid(t *testing.T) {
 	if guards[1].altTo != "" || guards[0].altTo == "" {
 		t.Errorf("edits: case %q, default %q; only the case has one", guards[0].altTo, guards[1].altTo)
 	}
-	for i, want := range []verdict{caught, noBuild} {
+	for i, want := range []verdict{caught, noVerdict} {
 		got := one(config{dir: dir, timeout: 2 * time.Minute, mutate: mutateBin}, guards[i],
 			[]string{"go", "test", "-count", "1", "./..."})
 		if got.verdict != want {
@@ -845,7 +845,7 @@ func F(v any) bool {
 // A guard none of whose mutations compiles is not a clean zero: the gate names it.
 func TestReportNamesAGuardNoMutationOfWhichCompiles(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}},
+	code := report([]result{{verdict: noVerdict, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}},
 		time.Minute, &out, &errOut)
 	if code != 1 || !strings.Contains(errOut.String(), "::error::x.go:7 is NOT JUDGED") ||
 		!strings.Contains(errOut.String(), "NOT JUDGED       x.go:7") {
@@ -854,7 +854,7 @@ func TestReportNamesAGuardNoMutationOfWhichCompiles(t *testing.T) {
 	// Beside a survivor it is listed with it and the status is the same.
 	errOut.Reset()
 	code = report([]result{
-		{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"},
+		{verdict: noVerdict, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"},
 		{verdict: survived, file: "x.go", line: 9},
 	}, time.Minute, &out, &errOut)
 	if code != 1 || !strings.Contains(errOut.String(), "NOT JUDGED       x.go:7") {
@@ -866,7 +866,7 @@ func TestReportNamesAGuardNoMutationOfWhichCompiles(t *testing.T) {
 		t.Fatalf("stderr %q, want both pieces of advice beside a survivor", errOut.String())
 	}
 	errOut.Reset()
-	report([]result{{verdict: noBuild, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}}, time.Minute, &out, &errOut)
+	report([]result{{verdict: noVerdict, file: "x.go", line: 7, note: "neither the deletion nor false && (C) compiles: boom"}}, time.Minute, &out, &errOut)
 	if !strings.Contains(errOut.String(), "A NOT JUDGED guard has no verdict") || strings.Contains(errOut.String(), "A survivor is not yet a defect") {
 		t.Fatalf("stderr %q, want the NOT JUDGED advice alone", errOut.String())
 	}
