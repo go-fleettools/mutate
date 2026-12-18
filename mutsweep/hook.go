@@ -96,6 +96,10 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// unread, when set, says this is NOT a push the hook found but a command it
+	// could not read that names gitpush: refused like a push it could not judge,
+	// and waived only by the variable. The gate fails closed on what it cannot parse.
+	unread string
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -136,40 +140,9 @@ func headMover(f []string) string {
 // string or an `eval` is not seen, and is therefore ALLOWED. That is the
 // direction this hook fails in whenever it cannot read.
 func pushesIn(command, cwd string) []push {
-	dir := cwd
-	moved := ""
-	var out []push
-	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
-		skip := false
-		for len(f) > 0 && isAssignment(f[0]) {
-			if f[0] == skipEnv+"=1" {
-				skip = true
-			}
-			f = f[1:]
-		}
-		if len(f) == 0 {
-			continue
-		}
-		switch {
-		case f[0] == "cd" && len(f) > 1:
-			dir = resolveDir(dir, f[1])
-		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved})
-		default:
-			if m := headMover(f); m != "" && moved == "" {
-				moved = "git " + m
-			}
-		}
-	}
-	return out
-}
-
-// splitSegments cuts a command at its control operators. The two-character
-// operators go first, so `||` is not read as two pipes.
-func splitSegments(command string) []string {
-	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
-	return strings.Split(r.Replace(command), "\x00")
+	r := &reader{dir: cwd}
+	r.read(command, 0, false)
+	return r.out
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -778,6 +751,19 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
 	for _, ps := range pushes {
+		if ps.unread != "" {
+			// ⛔ Fail closed: a command the reading cannot follow that names gitpush
+			// is refused, not allowed. Only the public waiver passes it.
+			if ps.skip {
+				waived = append(waived, "(a command the gate could not read, not judged: "+ps.unread+")")
+				continue
+			}
+			refusal = append(refusal, "in "+ps.dir+":",
+				"  this command names gitpush in a form the gate cannot read: "+ps.unread+".",
+				"  A push it cannot see is a push nobody judged.",
+				"", "Run the push as a command of its own, plainly:", "  gitpush …")
+			continue
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir); err != nil {
 				unjudgeable(ps, err)
