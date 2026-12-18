@@ -791,7 +791,9 @@ already holds would be charged to the push. When the base cannot be established
 the push is **refused as unread** (never guessed, never allowed): the remote cannot
 be read (unreachable, empty, no `origin`); its tip is not in this clone (the
 refusal says `git fetch <remote>`); the clone is shallow (`git fetch --unshallow`);
-or `HEAD` shares no history with the tip.
+`HEAD` shares no history with the tip; or `HEAD` and the tip have several merge
+bases (a criss-cross history, where git would silently pick one and a guard main
+added and the branch deleted could go unseen): merge or rebase onto the tip.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
 the files that went out unswept. A waiver is made in public or not at all.

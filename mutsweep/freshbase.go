@@ -21,7 +21,10 @@ import (
 //   - the remote's tip is not in this clone (a fetch is missing): merge-base
 //     against a commit git does not hold answers nothing;
 //   - the repository is shallow: its merge base is the cut, not the fork point;
-//   - HEAD and the tip share no history.
+//   - HEAD and the tip share no history;
+//   - HEAD and the tip have SEVERAL merge bases (a criss-cross history): git
+//     prints one of them, and a guard main added that the branch deletes can be
+//     absent from that base and from HEAD alike, so the deletion would not show.
 //
 // remote is the one the push goes to, as the command names it (a remote name or a
 // URL); empty, it is the one git itself would push to. ⛔ The base is read from
@@ -50,11 +53,15 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 	if _, err := gitOut(root, "cat-file", "-e", tip+"^{commit}"); err != nil {
 		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, shortOid(tip), remote)
 	}
-	out, err := gitOut(root, "merge-base", "HEAD", tip)
+	out, err := gitOut(root, "merge-base", "--all", "HEAD", tip)
 	if err != nil {
 		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
-	return root, strings.TrimSpace(string(out)), nil
+	bases := strings.Fields(string(out))
+	if len(bases) != 1 {
+		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have %d merge bases (a criss-cross history), and git would silently pick one: a guard that main added and this branch deletes can be absent from the picked base and from HEAD alike, so the base of the push cannot be told (merge the remote's default branch into the branch, or rebase onto it, and push again)", shortOid(tip), len(bases))
+	}
+	return root, bases[0], nil
 }
 
 // defaultPushRemote is the remote a `gitpush` with no remote word pushes to, by
