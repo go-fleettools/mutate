@@ -5,6 +5,24 @@ import (
 	"testing"
 )
 
+func TestPlainBundleNeedsALetterAndOnlyPlainOnes(t *testing.T) {
+	for w, want := range map[string]bool{
+		"-":    false, // no letter: the empty bundle must not count as plain
+		"--":   false,
+		"--u":  false,
+		"-u":   true,
+		"-fu":  true,
+		"-uo":  false,
+		"-o":   false,
+		"-x":   false,
+		"-ufx": false,
+	} {
+		if got := plainBundle(w); got != want {
+			t.Errorf("plainBundle(%q) = %v, want %v", w, got, want)
+		}
+	}
+}
+
 func TestRemoteOfReadsOnlyTheFormsItResolves(t *testing.T) {
 	for _, tc := range []struct {
 		line, want, errHas string
