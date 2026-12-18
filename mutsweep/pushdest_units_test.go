@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+// remoteOfNoPanic reads a line, and turns a panic into a FAILED ASSERTION naming
+// the line: a missing bound must read as a wrong answer, not as a crash.
+func remoteOfNoPanic(t *testing.T, line string) (got string, err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%q: remoteOf panicked: %v", line, r)
+			got, err = "?", nil
+		}
+	}()
+	return remoteOf(strings.Fields(line))
+}
+
 func TestPlainBundleNeedsALetterAndOnlyPlainOnes(t *testing.T) {
 	for w, want := range map[string]bool{
 		"-":    false, // no letter: the empty bundle must not count as plain
@@ -53,7 +66,7 @@ func TestRemoteOfReadsOnlyTheFormsItResolves(t *testing.T) {
 		{"gitpush --recurse-submodules check origin", "", "--recurse-submodules"},
 		{"gitpush --", "", "--"},
 	} {
-		got, err := remoteOf(strings.Fields(tc.line))
+		got, err := remoteOfNoPanic(t, tc.line)
 		if tc.errHas == "" {
 			if err != nil || got != tc.want {
 				t.Errorf("%q: remote %q err %v, want %q", tc.line, got, err, tc.want)
