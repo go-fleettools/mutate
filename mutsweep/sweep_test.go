@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -468,7 +469,7 @@ func TestARestoreOfLastResortThatCannotWriteSaysSo(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	err := ensureRestored(path, []byte("package x\n"), nil)
+	err := ensureRestored(path, []byte("package x\n"), []byte("if n <= 0 { // mutated\n"), 0o600, nil)
 	if err == nil {
 		t.Fatal("a restore that could not be written reported nothing")
 	}
@@ -693,5 +694,49 @@ func TestTheSlowestAnswerIgnoresTheHangs(t *testing.T) {
 	}
 	if close {
 		t.Error("two seconds of a minute was called close")
+	}
+}
+
+// ⛔ AN EDIT MADE BY SOMEONE ELSE DURING THE SWEEP IS NOT THE MUTANT, and writing
+// the saved original over it erased it without a word. The file stays as the
+// other writer left it, the original is kept beside it, and the failure names the
+// file; a copy already there is never overwritten.
+func TestARestoreNeverErasesAnEditMadeDuringTheSweep(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.go")
+	const theirs = "package x // edited by someone else\n"
+	if err := os.WriteFile(path, []byte(theirs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := ensureRestored(path, []byte("package x\n"), []byte("package x // mutant\n"), 0o600, nil)
+	var rf *restoreFailure
+	if !errors.As(err, &rf) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("err = %v, want a restoreFailure naming %s", err, path)
+	}
+	if got, _ := os.ReadFile(path); string(got) != theirs {
+		t.Errorf("the file holds %q: the other writer's edit was erased", got)
+	}
+	side := path + ".mutsweep-orig"
+	if got, _ := os.ReadFile(side); string(got) != "package x\n" {
+		t.Errorf("the original beside it holds %q", got)
+	}
+	if !strings.Contains(err.Error(), side) {
+		t.Errorf("err = %q does not say where the original is", err)
+	}
+	// The same save made by mutate (same bytes) is not a second failure to explain;
+	// a DIFFERENT original over an existing copy goes to a unique name, named in
+	// the failure, and the earlier copy survives.
+	err = ensureRestored(path, []byte("package y\n"), []byte("package x // mutant\n"), 0o600, nil)
+	if !errors.As(err, &rf) || !strings.Contains(err.Error(), side+".1") {
+		t.Fatalf("err = %v, want a refusal that names %s.1", err, side)
+	}
+	if got, _ := os.ReadFile(side + ".1"); string(got) != "package y\n" {
+		t.Errorf("the unique copy holds %q", got)
+	}
+	if got, _ := os.ReadFile(side); string(got) != "package x\n" {
+		t.Errorf("the earlier copy was overwritten: %q", got)
+	}
+	if got, _ := os.ReadFile(path); string(got) != theirs {
+		t.Errorf("the file holds %q after a refused save", got)
 	}
 }

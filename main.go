@@ -40,6 +40,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -104,7 +105,7 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	// and ^C during a slow `go test` is exactly when it would.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	go func() { <-sig; m.restore(); os.Exit(130) }()
+	go stopOn(sig, m)
 
 	if err := m.apply(); err != nil {
 		// 3, not 2: 2 is "this mutation is the wrong shape", a statement about
@@ -185,6 +186,21 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
+// osExit is os.Exit behind a name, so a test can stop here without ending itself.
+var osExit = os.Exit
+
+// stopOn restores and exits when a signal arrives. 130 is the conventional status
+// of an interrupt, and it must not hide a restore that was refused or failed: that
+// one is exitRestore, the status that says the file is not as it was.
+func stopOn(sig <-chan os.Signal, m *mutation) {
+	<-sig
+	code := 130
+	if m.restore() != nil {
+		code = exitRestore
+	}
+	osExit(code)
+}
+
 // sourcePerm is only ever used for a file that is not there, which cannot
 // happen on this path: newMutation has already read it. atomicwrite keeps the
 // mode the file has.
@@ -200,13 +216,12 @@ func verdict(wantPass bool) string {
 // mutation holds the original bytes, so a restore cannot depend on being
 // able to reverse the edit.
 //
-// ⚠ It does NOT hold the mode. The restore's job is to leave no trace and a
-// changed permission bit is a trace, but the mode is a property of the FILE:
-// atomicwrite reads it off the target and hands it back, because a rename
-// installs a new inode that would otherwise carry the temporary file's 0o600.
-// Recording it here meant a second os.Stat whose error path a successful read
-// of the same file makes unreachable — mutsweep said SURVIVED, and it was
-// right.
+// ⚠ The mode of the restored file is NOT held here: atomicwrite reads it off the
+// target and hands it back, because a rename installs a new inode that would
+// otherwise carry the temporary file's 0o600. What IS held (perm) is the mode the
+// original was READ from, for one use only: the copy kept beside a file someone
+// else changed is never wider than it, and by then the file at path is not the
+// one that was read.
 // ⛔ IT HOLDS THE WRITER IT COMPLAINS TO. A failed restore leaves a deliberate
 // defect in a source file, so it is said as loudly as possible — and a message
 // sent straight to os.Stderr is one no test can read, which is how that line
@@ -214,7 +229,10 @@ func verdict(wantPass bool) string {
 type mutation struct {
 	path, from, to, name string
 	original             []byte
+	perm                 fs.FileMode // the mode the original was read from, kept for the copy beside it
+	mutant               []byte      // the last bytes this process wrote to path
 	applied              bool
+	restoreErr           error // the first restore's outcome, returned by every later call
 	stderr               io.Writer
 	// ⛔ ONE LOCK ACROSS EVERY WRITE. The signal handler restores on its own
 	// goroutine and then exits; the main goroutine restores when the command
@@ -230,6 +248,14 @@ type mutation struct {
 }
 
 func newMutation(path, from, to, name string, stderr io.Writer) (*mutation, error) {
+	// A symlinked source is mutated AT THE FILE IT POINTS TO, and the link is left
+	// alone. Resolved once, here: the restore's bounded read refuses a link, so
+	// one planted at this name later is still refused.
+	path = atomicwrite.Resolve(path)
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -248,7 +274,7 @@ func newMutation(path, from, to, name string, stderr io.Writer) (*mutation, erro
 		// one being described, and the report would name the small one.
 		return nil, fmt.Errorf("%s: the text to replace appears %d times — make it unique", path, n)
 	}
-	return &mutation{path: path, from: from, to: to, name: name, original: b, stderr: stderr, write: writeFile}, nil
+	return &mutation{path: path, from: from, to: to, name: name, original: b, perm: fi.Mode().Perm(), stderr: stderr, write: writeFile}, nil
 }
 
 // writeFile is how a mutation and its restore reach the disk. A variable so a test
@@ -273,6 +299,7 @@ func (m *mutation) apply() error {
 	if err := m.write(m.path, []byte(out), sourcePerm); err != nil {
 		return err
 	}
+	m.mutant = []byte(out)
 	m.applied = true
 	return nil
 }
@@ -366,9 +393,34 @@ func (m *mutation) restore() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.applied {
-		return nil
+		// ⛔ A LATER CALL ANSWERS WITH THE FIRST ONE'S ERROR. The signal handler
+		// can take the lock after the main goroutine's restore was refused; it
+		// finds applied false and used to return nil, so a refused restore left
+		// the process exiting 130 ("interrupted, file back") instead of 4.
+		return m.restoreErr
 	}
 	m.applied = false
+	m.restoreErr = m.restoreLocked()
+	return m.restoreErr
+}
+
+// restoreLocked is the one restore; the caller holds the lock and has cleared applied.
+func (m *mutation) restoreLocked() error {
+	// ⛔ ONLY OVER WHAT THIS PROCESS WROTE. The file can be edited by someone
+	// else while the command runs (an editor, another session, a formatter), and
+	// writing the saved original back would silently erase that edit. If the
+	// file no longer holds the mutant, the original is kept BESIDE it and the
+	// file is left as the other writer made it. That file MAY STILL HOLD THE
+	// MUTATION: an edit made on top of the mutant (a formatter, a reloaded
+	// editor) carries the defect along, so the message says so.
+	// Read bounded and only a regular file: a FIFO or symlink put at the path
+	// would block here holding the lock, or answer with another file's bytes.
+	if now, err := atomicwrite.ReadBounded(m.path, max(len(m.mutant), len(m.original))); err != nil || !bytes.Equal(now, m.mutant) {
+		if err == nil && bytes.Equal(now, m.original) {
+			return nil // someone put it back already
+		}
+		return m.keepApart(err)
+	}
 	if err := m.write(m.path, m.original, sourcePerm); err != nil {
 		// Said as loudly as possible: the tree now holds a deliberate
 		// defect and the next commit would carry it.
@@ -377,6 +429,26 @@ func (m *mutation) restore() error {
 		return err
 	}
 	return nil
+}
+
+// errChangedUnderneath is a restore refused because the file was changed by
+// another writer while the mutation was applied.
+var errChangedUnderneath = errors.New("the file was changed while the mutation was applied")
+
+// keepApart saves the original beside the file, never over an existing copy,
+// and says so. The caller holds the lock.
+func (m *mutation) keepApart(readErr error) error {
+	why := "it no longer holds the mutation this process wrote"
+	if readErr != nil {
+		why = "it cannot be read: " + readErr.Error()
+	}
+	side, err := atomicwrite.SaveBeside(m.path, m.original, m.perm)
+	if err != nil {
+		fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED (it may still hold the mutation), and the original could NOT be saved: %v\n", m.path, why, err)
+		return errors.Join(errChangedUnderneath, err)
+	}
+	fmt.Fprintf(m.stderr, "mutate: %s CHANGED WHILE MUTATED (%s): NOT RESTORED, and it MAY STILL HOLD THE MUTATION. Its original bytes are in %s\n", m.path, why, side)
+	return errChangedUnderneath
 }
 
 // compilerSays are phrases the Go toolchain prints when a package will not
