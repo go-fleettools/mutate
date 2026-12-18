@@ -1,6 +1,7 @@
 package exitset
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -270,24 +271,29 @@ func TestAStreamedKillAfterALongLineIsNotCaught(t *testing.T) {
 		"SIGQUIT: quit\nPC=0x1 m=0 sigcode=0\n\ngoroutine 1 [running]:\nFAIL\tx\t1.012s\nFAIL\n",
 	}
 	lens := []int{100, 65521, 65522, 65536, 65559, 98289}
-	for _, end := range ends {
+	// Every (end, chunk, line length) case is independent and CPU-bound: they run
+	// in parallel subtests, each asserting exactly what the sequential loop did.
+	for ei, end := range ends {
 		for _, chunk := range []int{32768, 20000} {
 			for _, l := range lens {
-				whole := strings.Repeat(".", l) + end
-				want := ShowsFailure([]byte(whole))
-				for cut := len(end); cut >= 0; cut -= 7 {
-					c := &Capped{Head: 1 << 20, Tail: 1 << 20}
-					body := whole[:len(whole)-cut]
-					for len(body) > 0 {
-						k := min(chunk, len(body))
-						c.Write([]byte(body[:k]))
-						body = body[k:]
+				t.Run(fmt.Sprintf("end%d/chunk%d/line%d", ei, chunk, l), func(t *testing.T) {
+					t.Parallel()
+					whole := strings.Repeat(".", l) + end
+					want := ShowsFailure([]byte(whole))
+					for cut := len(end); cut >= 0; cut -= 7 {
+						c := &Capped{Head: 1 << 20, Tail: 1 << 20}
+						body := whole[:len(whole)-cut]
+						for len(body) > 0 {
+							k := min(chunk, len(body))
+							c.Write([]byte(body[:k]))
+							body = body[k:]
+						}
+						c.Write([]byte(whole[len(whole)-cut:]))
+						if got := c.ShowsFailure(); got && !want {
+							t.Fatalf("%.15q: line %d, chunk %d, cut %d: streamed reads as failed, whole stream does not", end, l, chunk, cut)
+						}
 					}
-					c.Write([]byte(whole[len(whole)-cut:]))
-					if got := c.ShowsFailure(); got && !want {
-						t.Fatalf("%.15q: line %d, chunk %d, cut %d: streamed reads as failed, whole stream does not", end, l, chunk, cut)
-					}
-				}
+				})
 			}
 		}
 	}
