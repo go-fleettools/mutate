@@ -135,15 +135,28 @@ const plainShorts = "ufnqvd"
 // an option. Empty when the line names none (git's own default then). ⛔ The line
 // is read only where it can be read the way git does: an option that takes a value
 // as a separate word (-o, --push-option, --receive-pack, --exec, --recurse-submodules),
-// one that names the repository (--repo, which the positional remote overrides),
-// a bundle holding such a letter, and `--` are all REFUSED, not modelled. A guess
+// a bundle holding such a letter, and `--` are all REFUSED, not modelled. `--repo=<r>`
+// and `--repo <r>` name the repository and are read; a line that names both --repo
+// and a positional remote is refused (git-push(1): the positional wins, and the gate
+// does not follow a precedence it can refuse). A guess
 // about which word is the remote lets a line point the gate at a decoy repository
 // while git pushes elsewhere.
 func remoteOf(f []string) (string, error) {
-	remote := ""
+	remote, repo := "", ""
 	for i := 1; i < len(f); i++ {
 		w := f[i]
 		switch {
+		case strings.HasPrefix(w, "--repo="):
+			repo = strings.TrimPrefix(w, "--repo=")
+			if repo == "" {
+				return "", fmt.Errorf("the gitpush option %q names no repository, so where the push goes cannot be told", w)
+			}
+		case w == "--repo":
+			if i+1 >= len(f) {
+				return "", fmt.Errorf("the gitpush option --repo has no value, so where the push goes cannot be told")
+			}
+			i++
+			repo = f[i]
 		case !strings.HasPrefix(w, "-") || w == "-":
 			if remote == "" {
 				remote = w
@@ -152,6 +165,12 @@ func remoteOf(f []string) (string, error) {
 		default:
 			return "", fmt.Errorf("the gitpush option %q is one the gate does not model, so where the push goes cannot be told: name the remote and use plain options (-u, -f, --force-with-lease, --no-verify, --tags, ...)", w)
 		}
+	}
+	if repo != "" {
+		if remote != "" {
+			return "", fmt.Errorf("the gitpush line names both --repo %q and the remote %q: git lets the positional one win, and the gate refuses rather than follow a precedence it does not need", repo, remote)
+		}
+		return repo, nil
 	}
 	return remote, nil
 }

@@ -781,7 +781,9 @@ the push goes to a fork. The line is read only where it can be read the way git
 reads it: a plain option (`-u`, `-f`, `--force-with-lease`, `--no-verify`,
 `--tags`, bundles of those) is passed; an option that takes a value as a word
 (`-o`, `--push-option`, `--receive-pack`, `--exec`, `--recurse-submodules <x>`),
-`--repo`, `--` and any option the gate does not model are **refused**, as is a
+`--` and any option the gate does not model are **refused**. `--repo <r>` /
+`--repo=<r>` name the remote and are read; a line naming both `--repo` and a
+positional remote is **refused**, as is a
 URL where a configured remote is expected and a remote with several push URLs.
 The local ref is only the memory of the last fetch: a branch rebuilt on a newer main has a
 merge base with that memory that is older than its true one, and the commits main
