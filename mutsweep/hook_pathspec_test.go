@@ -106,6 +106,22 @@ func TestGoTreeRefusesWhatLsTreePrintsUnparsed(t *testing.T) {
 	})
 }
 
+// A name the directory lists but that cannot be statted (a dangling symlink) is an error,
+// not a file silently left out of the judgement: a source nobody read is fail-open.
+func TestAWorkingTreeEntryThatCannotBeStattedIsRefused(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte(guarded(1, true)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "missing-target"), filepath.Join(root, "x.go")); err != nil {
+		t.Skipf("cannot create a symlink here (%v): the case needs one", err)
+	}
+	names, _, err := (source{root: root}).goTree(".")
+	if err == nil {
+		t.Fatalf("goTree = %q, nil, want an error for the dangling x.go", names)
+	}
+}
+
 // The working-tree side skips a directory named x.go too, as the ref side does: reading
 // it as a file refused an honest push.
 func TestAWorkingTreeDirectoryNamedLikeAGoFileIsNotReadAsASourceFile(t *testing.T) {
