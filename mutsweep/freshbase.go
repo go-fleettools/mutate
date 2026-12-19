@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -54,9 +55,12 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, shortOid(tip), remote)
 	}
 	out, err := gitOut(root, "merge-base", "--all", "HEAD", tip)
-	if err != nil {
+	var ge *gitError
+	if err != nil && !(errors.As(err, &ge) && ge.answeredNo()) {
 		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
+	// Real git answers unrelated histories with exit status 1 and no output; an
+	// exit 0 with no output is the same answer, from a stub or a future git.
 	bases := strings.Fields(string(out))
 	if len(bases) == 0 {
 		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)", shortOid(tip))
