@@ -46,6 +46,38 @@ func TestParseListRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// noPanic turns a crash into an assertion failure: a refusal whose removal
+// only makes the code panic is not held by a test.
+func noPanic(t *testing.T, what string, f func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s panicked: %v", what, r)
+		}
+	}()
+	f()
+}
+
+func TestALineLongerThanTheScannerBufferIsAnErrorNotASilentEnd(t *testing.T) {
+	long := strings.Repeat("a", 2<<20)
+	if _, err := ParseList([]byte("TestA\nok  \tp\t1s\nTest" + long + "\n")); err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("ParseList: %v", err)
+	}
+	if _, err := ParseLog([]byte("--- PASS: TestA (1.00s)\nok  \tp\t1s\n" + long + "\n")); err == nil || !strings.Contains(err.Error(), "token too long") {
+		t.Fatalf("ParseLog: %v", err)
+	}
+}
+
+func TestACostsLineWithTheWrongFieldCountIsRefusedByName(t *testing.T) {
+	noPanic(t, "ParseCosts", func() {
+		for _, bad := range []string{"p\tTestA\n", "p\tTestA\t1\textra\n", "justonefield\n"} {
+			if _, err := ParseCosts(bad); err == nil || !strings.Contains(err.Error(), "costs line 1: want pkg<TAB>Name<TAB>seconds") {
+				t.Errorf("%q: %v", bad, err)
+			}
+		}
+	})
+}
+
 func TestParseCosts(t *testing.T) {
 	got, err := ParseCosts("# c\n\np\tTestA\t1.5\r\np\tTestB\t0\n")
 	if err != nil {
@@ -125,13 +157,14 @@ func TestPlanIsAPartitionForEveryShardCount(t *testing.T) {
 }
 
 func TestPlanBalancesByCostAndIsDeterministic(t *testing.T) {
-	items := []Item{{"p", "TestBig"}, {"p", "TestS1"}, {"p", "TestS2"}, {"p", "TestS3"}}
-	costs := map[string]float64{"p\tTestBig": 30, "p\tTestS1": 10, "p\tTestS2": 10, "p\tTestS3": 10}
+	// the big one sorts LAST by name: only its cost puts it first
+	items := []Item{{"p", "TestZBig"}, {"p", "TestS1"}, {"p", "TestS2"}, {"p", "TestS3"}}
+	costs := map[string]float64{"p\tTestZBig": 30, "p\tTestS1": 10, "p\tTestS2": 10, "p\tTestS3": 10}
 	plan, err := Plan(items, costs, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan[0]) != 1 || plan[0][0].Name != "TestBig" || len(plan[1]) != 3 {
+	if len(plan[0]) != 1 || plan[0][0].Name != "TestZBig" || len(plan[1]) != 3 {
 		t.Fatalf("plan = %v", plan)
 	}
 	again, _ := Plan([]Item{items[3], items[2], items[1], items[0]}, costs, 2)
@@ -156,9 +189,11 @@ func TestAnUnmeasuredTestCostsTheMeanSoItIsNotFree(t *testing.T) {
 
 func TestPlanRefusesBadCountAndMoreShardsThanTests(t *testing.T) {
 	items, costs := manyItems(3)
-	if _, err := Plan(items, costs, 0); err == nil || !strings.Contains(err.Error(), "need at least 1") {
-		t.Fatalf("n=0: %v", err)
-	}
+	noPanic(t, "Plan(n=0)", func() {
+		if _, err := Plan(items, costs, 0); err == nil || !strings.Contains(err.Error(), "shard count 0: need at least 1") {
+			t.Fatalf("n=0: %v", err)
+		}
+	})
 	if _, err := Plan(items, costs, 4); err == nil || !strings.Contains(err.Error(), "shard 4 of 4 is empty") {
 		t.Fatalf("n=4 over 3 tests: %v", err)
 	}
@@ -303,10 +338,12 @@ func TestRunFailsWhenGoTestFailsAndWhenTheListingFails(t *testing.T) {
 
 func TestRunRefusesAShardOutsideTheRange(t *testing.T) {
 	for _, s := range []int{0, 3, -1} {
-		err := Run(nil, nil, s, 2, nil, nil, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("shard %d is outside 1..2", s)) {
-			t.Fatalf("shard %d: %v", s, err)
-		}
+		noPanic(t, "Run", func() {
+			err := Run(nil, nil, s, 2, nil, nil, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("shard %d is outside 1..2", s)) {
+				t.Fatalf("shard %d: %v", s, err)
+			}
+		})
 	}
 }
 

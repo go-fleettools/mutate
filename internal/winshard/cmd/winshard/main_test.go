@@ -2,18 +2,51 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-fleettools/mutate/internal/winshard"
 )
 
+// call fails the test by an assertion, not by a crash, if run panics.
 func call(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errw bytes.Buffer
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("run(%q) panicked: %v", args, r)
+		}
+	}()
 	code := run(args, &out, &errw, func([]string, io.Writer) error { return nil })
 	return code, out.String(), errw.String()
+}
+
+func TestAFailingCostsFileIsReported(t *testing.T) {
+	loadCosts = func() (map[string]float64, error) { return nil, errors.New("costs are broken") }
+	defer func() { loadCosts = winshard.EmbeddedCosts }()
+	if code, _, e := call(t, "run", "-shard", "1"); code != 1 || !strings.Contains(e, "costs are broken") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+}
+
+func TestAFlagThatDoesNotExistIsNamedByTheFlagPackage(t *testing.T) {
+	if code, _, e := call(t, "run", "-bogus"); code != 2 || !strings.Contains(e, "flag provided but not defined: -bogus") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	if code, _, e := call(t, "matrix", "-bogus"); code != 2 || !strings.Contains(e, "flag provided but not defined: -bogus") {
+		t.Fatalf("code %d err %q", code, e)
+	}
+}
+
+func TestAMissingLogIsNamedNotMistakenForAnEmptyOne(t *testing.T) {
+	code, out, e := call(t, "costs", filepath.Join(t.TempDir(), "absent.txt"))
+	if code != 1 || out != "" || e == "" || strings.Contains(e, "no per-test time") {
+		t.Fatalf("code %d out %q err %q", code, out, e)
+	}
 }
 
 func TestMatrixPrintsTheShardCount(t *testing.T) {

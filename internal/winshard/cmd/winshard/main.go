@@ -16,7 +16,10 @@ import (
 	"github.com/go-fleettools/mutate/internal/winshard"
 )
 
-var osExit = os.Exit
+var (
+	osExit    = os.Exit
+	loadCosts = winshard.EmbeddedCosts // replaceable, so a test can make it fail
+)
 
 func main() { osExit(run(os.Args[1:], os.Stdout, os.Stderr, goRunner)) }
 
@@ -74,7 +77,7 @@ func run(args []string, out, errw io.Writer, runner winshard.Runner) int {
 			fmt.Fprintln(errw, "winshard: -shard is required (no default: a default would silently run one shard only)")
 			return 2
 		}
-		costs, err := winshard.EmbeddedCosts()
+		costs, err := loadCosts()
 		if err != nil {
 			fmt.Fprintln(errw, "winshard:", err)
 			return 1
