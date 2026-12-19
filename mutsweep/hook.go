@@ -70,7 +70,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -263,30 +262,9 @@ var gitOut = func(dir string, args ...string) ([]byte, error) {
 		if out.over {
 			return nil, fmt.Errorf("git %s: output over %d bytes", strings.Join(args, " "), maxGitOut)
 		}
-		return nil, &gitError{args: args, err: err, stderr: strings.TrimSpace(errBuf.String())}
+		return nil, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(errBuf.String()))
 	}
 	return out.buf.Bytes(), nil
-}
-
-// gitError is a git run that failed. Its text is the one gitOut always had.
-type gitError struct {
-	args   []string
-	err    error
-	stderr string
-}
-
-func (e *gitError) Error() string {
-	return fmt.Sprintf("git %s: %v: %s", strings.Join(e.args, " "), e.err, e.stderr)
-}
-
-func (e *gitError) Unwrap() error { return e.err }
-
-// answeredNo is git's plain "no": exit status 1 and not a word on stderr, which
-// is what `git merge-base` does for histories with nothing in common. Any other
-// failure (a crash, a bad revision, a signal) says something or exits otherwise.
-func (e *gitError) answeredNo() bool {
-	var ee *exec.ExitError
-	return e.stderr == "" && errors.As(e.err, &ee) && ee.ExitCode() == 1
 }
 
 // maxGitOut bounds what gitOut reads: a blob or diff larger than this is an error

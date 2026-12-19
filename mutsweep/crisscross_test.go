@@ -53,24 +53,21 @@ func TestAFailureOfMergeBaseOtherThanASilentExit1KeepsGitsOwnError(t *testing.T)
 	gitIn(t, work, "commit", "-q", "-m", "unrelated")
 	real := gitOut
 	t.Cleanup(func() { gitOut = real })
-	silent1 := func() *gitError {
-		_, err := real(work, "merge-base", "--all", "HEAD", tip)
-		ge, ok := err.(*gitError)
-		if !ok {
-			t.Fatalf("fixture: want a git failure, got %v", err)
-		}
-		return ge
-	}()
-	_, err128 := real(work, "rev-parse", "--verify", "nosuch")
-	loud128, ok := err128.(*gitError)
-	if !ok {
-		t.Fatalf("fixture: want a git failure, got %v", err128)
+	// the text real git gives: the constant the code looks for is the ending of it
+	_, silent1 := real(work, "merge-base", "--all", "HEAD", tip)
+	if silent1 == nil || !strings.HasSuffix(silent1.Error(), silentExit1) {
+		t.Fatalf("fixture: real git's silent exit 1 reads %v, want it to end with %q", silent1, silentExit1)
+	}
+	_, loud128 := real(work, "rev-parse", "--verify", "nosuch")
+	if loud128 == nil || !strings.Contains(loud128.Error(), "exit status 128: fatal") {
+		t.Fatalf("fixture: want git's exit 128 with its message, got %v", loud128)
 	}
 	cases := map[string]error{
-		"a plain error":            errors.New("git merge-base: boom"),
-		"exit 1 that spoke":        &gitError{args: []string{"merge-base"}, err: silent1.err, stderr: "fatal: bad object"},
-		"silent exit but not 1":    &gitError{args: []string{"merge-base"}, err: loud128.err},
-		"silent without exit code": &gitError{args: []string{"merge-base"}, err: errors.New("killed")},
+		"a plain error":          errors.New("git merge-base: boom"),
+		"exit 1 that spoke":      errors.New(silent1.Error() + "fatal: bad object"),
+		"a loud exit 128":        loud128,
+		"a silent exit 128":      errors.New("git merge-base: exit status 128: "),
+		"a signal, nothing said": errors.New("git merge-base: signal: killed: "),
 	}
 	for name, failure := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -86,9 +83,6 @@ func TestAFailureOfMergeBaseOtherThanASilentExit1KeepsGitsOwnError(t *testing.T)
 				t.Fatalf("base %q, error %v\nwant %q", base, err, want)
 			}
 		})
-	}
-	if !silent1.answeredNo() || loud128.answeredNo() {
-		t.Fatalf("answeredNo: silent exit 1 %v, loud exit 128 %v", silent1.answeredNo(), loud128.answeredNo())
 	}
 }
 

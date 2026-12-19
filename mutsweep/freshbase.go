@@ -1,10 +1,15 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 )
+
+// silentExit1 ends the text gitOut gives a git that exited with status 1 and said
+// nothing on stderr: git's plain "no", which `git merge-base` answers for
+// histories with nothing in common. Any other failure (a crash, a bad revision, a
+// signal, an exit 1 that spoke) has another ending and keeps git's own error.
+const silentExit1 = ": exit status 1: "
 
 // hookBaseOf is the repository's root and the merge base of HEAD with the commit
 // the remote's default branch is at NOW, read from the remote and not from the
@@ -55,8 +60,7 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, shortOid(tip), remote)
 	}
 	out, err := gitOut(root, "merge-base", "--all", "HEAD", tip)
-	var ge *gitError
-	if err != nil && !(errors.As(err, &ge) && ge.answeredNo()) {
+	if err != nil && !strings.HasSuffix(err.Error(), silentExit1) {
 		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
 	// Real git answers unrelated histories with exit status 1 and no output; an
