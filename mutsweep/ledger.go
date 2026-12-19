@@ -1629,6 +1629,13 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 
 // defaultTip is the commit the remote's default branch is at, by the refs baseOf
 // reads: what it reaches is upstream's, whatever this branch did on top of it.
+//
+// ⚠ It is the LOCAL memory, not a fresh read, on purpose: the commits it excludes
+// from the dropped commits are "upstream's, not this branch's", and a memory older
+// than the remote's tip excludes FEWER of them, so more dropped commits are traced
+// and more removals charged: the refusing direction. The base in the same
+// `--not` list is the fresh one hookBaseOf read. A local ref AHEAD of the remote
+// (the remote rewound) would exclude more; that is the one direction left open.
 func defaultTip(root string) (string, error) {
 	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
 		if out, err := gitOut(root, "rev-parse", "-q", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
