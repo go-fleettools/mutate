@@ -105,11 +105,27 @@ func TestAShallowCloneWithoutTheBaseIsRefused(t *testing.T) {
 	if got := strings.TrimSpace(gitIn(t, shallow, "rev-parse", "--is-shallow-repository")); got != "true" {
 		t.Fatalf("the fixture is not shallow: %q", got)
 	}
+	top := strings.TrimSpace(gitIn(t, shallow, "rev-parse", "--show-toplevel"))
+	want := top + " is a shallow clone: its merge base with the remote is the cut of the history, not the fork point, so what the push adds cannot be told (run `git fetch --unshallow`)"
 	_, err := judge(shallow, "")
-	// #104 refuses a shallow clone before looking for a base; either refusal is
-	// the one wanted, silence is not.
-	if err == nil || !(strings.Contains(err.Error(), "is a shallow clone") ||
-		strings.Contains(err.Error(), "no origin/HEAD, origin/main or origin/master")) {
-		t.Fatalf("judge on a shallow clone = %v, want a refusal naming the shallow clone or the missing base", err)
+	if err == nil || err.Error() != want {
+		t.Fatalf("judge on a shallow clone = %v, want exactly %q", err, want)
+	}
+}
+
+// A repository (not shallow) that remembers none of origin/HEAD, origin/main,
+// origin/master has no base for the offline sweep side either: refused, naming them.
+func TestARepositoryWithoutAnyOriginRefHasNoBase(t *testing.T) {
+	work := removalRepo(t,
+		map[string]string{"a.go": guarded(1, true)},
+		map[string]string{"a.go": guarded(1, false)})
+	for _, ref := range []string{"refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"} {
+		gitIn(t, work, "update-ref", "-d", ref)
+	}
+	top := strings.TrimSpace(gitIn(t, work, "rev-parse", "--show-toplevel"))
+	_, base, err := baseOf(work)
+	want := "no origin/HEAD, origin/main or origin/master in " + top + " to compare HEAD with"
+	if err == nil || err.Error() != want || base != "" {
+		t.Fatalf("baseOf = %q, %v, want a refusal exactly %q", base, err, want)
 	}
 }
