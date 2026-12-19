@@ -729,7 +729,9 @@ func (s source) goBlobs(names, ids []string) (map[string][]byte, error) {
 		return nil, fmt.Errorf("git cat-file --batch: %d blobs for %d names", len(blobs), len(names))
 	}
 	for i, n := range names {
-		all[n] = blobs[i]
+		if i < len(blobs) { // the count was checked above; this keeps a missing blob from indexing past the slice
+			all[n] = blobs[i]
+		}
 	}
 	return all, nil
 }
