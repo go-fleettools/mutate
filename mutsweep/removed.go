@@ -697,6 +697,11 @@ func (s source) goTree(dir string) (names, ids []string, err error) {
 		if !ok || len(f) != 3 {
 			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not \"<mode> <type> <id>\\t<path>\"", ent)
 		}
+		if name == dir && f[1] != "tree" {
+			// The directory asked for is a file, a symlink or a submodule on this side:
+			// it holds no Go file, which is an answer (the guards in it are gone).
+			return nil, nil, nil
+		}
 		if path.Dir(name) != dir {
 			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not in %q", name, dir)
 		}
