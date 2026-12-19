@@ -276,8 +276,8 @@ func usage(fs *flag.FlagSet) {
 	fmt.Fprint(w, `
 exit codes:
   0  every refusal swept was caught, or -tally, or -diff found 0 refusals in the diff
-  1  a refusal survived, hung or was caught only by a panic; or mutate could not
-     be started; or the sweep ran but its record could not be filed
+  1  a refusal survived, hung or was caught only by a panic; or NOT JUDGED (no
+     mutation of it compiles); or mutate could not be started; or the sweep ran but its record could not be filed
   2  refused before sweeping: bad flags, a -diff ref that is not a commit, -diff
      with -only, no refusal found, a red baseline, a file the build excludes
   3  the machine stopped the run (disk full, mutation could not be written)

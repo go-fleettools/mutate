@@ -27,8 +27,12 @@ const (
 	caught   verdict = "caught"   // the suite went red: the guard is held
 	survived verdict = "SURVIVED" // the suite stayed green: nothing holds it
 	noBuild  verdict = "not a mutant"
-	unrun    verdict = "NOT RUN" // mutate itself could not be started
-	hung     verdict = "HUNG"    // no answer in time: held, but only by a timeout
+	// noVerdict: no mutation of the guard compiles, so nothing says whether a test
+	// holds it. A verdict of its own, never a prefix of a note: the record files it
+	// as needing a reading and the push gate refuses it like a survivor (#91).
+	noVerdict verdict = "NOT JUDGED"
+	unrun     verdict = "NOT RUN" // mutate itself could not be started
+	hung      verdict = "HUNG"    // no answer in time: held, but only by a timeout
 	// unread: the command exited with a status that is not a test failure (a
 	// remote runner's host unreachable, a signal, an unknown code). Neither caught
 	// nor survived; the sweep is incomplete, exits 5 and files no record.
@@ -280,6 +284,11 @@ func perLine(s string) string {
 // every use and makes the body unreachable.
 func one(cfg config, g guard, cmd []string) result {
 	r := oneMutation(cfg, g, cmd)
+	if r.verdict == noBuild && r.compileFail && g.altFrom == "" && g.mustJudge {
+		// A guard with no second mutation whose only one does not compile.
+		r.verdict, r.note = noVerdict, "the only mutation of it does not compile: "+r.note
+		return r
+	}
 	if r.verdict != noBuild || !r.compileFail || g.altFrom == "" {
 		return r
 	}
@@ -287,10 +296,15 @@ func one(cfg config, g guard, cmd []string) result {
 	alt.from, alt.to, alt.altFrom, alt.altTo = g.altFrom, g.altTo, "", ""
 	r2 := oneMutation(cfg, alt, cmd)
 	r2.guard = g
+	name := g.alt
+	if name == "" {
+		name = "false && (C)"
+	}
 	if r2.verdict == noBuild {
-		r2.note = "neither the deletion nor false && (C) compiles: " + r2.note
+		r2.verdict = noVerdict
+		r2.note = "neither the deletion nor " + name + " compiles: " + r2.note
 	} else {
-		r2.note = "by false && (C), deleting it does not compile; " + r2.note
+		r2.note = "by " + name + ", deleting it does not compile; " + r2.note
 	}
 	return r2
 }
@@ -452,14 +466,25 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "\n%d mutations: %d caught, %d caught by PANIC, %d not mutants, %d survived, %d hung, %d unread\n",
 		len(rs), counts[caught], counts[caughtByPanic], counts[noBuild], counts[survived], counts[hung], counts[unread])
+	if n := counts[noVerdict]; n > 0 {
+		fmt.Fprintf(stdout, "%d NOT JUDGED: no mutation of them compiles\n", n)
+	}
 	if n := counts[unrun]; n > 0 {
 		fmt.Fprintf(stderr, "::error::%d of them never ran: the mutate command could not be started\n", n)
 	}
 
-	// The two that need reading are listed again, because a line in the middle
+	// A guard none of whose mutants compiles is judged by nothing, and an unjudged
+	// guard is not a caught one: it fails the gate like a survivor, named here and
+	// again below (#91).
+	// The ones that need reading are listed again, because a line in the middle
 	// of several hundred is a line nobody sees.
-	var needed []result
+	var needed, notJudged []result
 	for _, r := range rs {
+		if r.verdict == noVerdict {
+			needed = append(needed, r)
+			notJudged = append(notJudged, r)
+			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
+		}
 		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
 			needed = append(needed, r)
 		}
@@ -510,11 +535,33 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 				slowest.Round(time.Second), timeout, counts[hung], onlyList(needed), 4*timeout)
 		}
 	}
-	fmt.Fprintln(stderr, "\nA survivor is not yet a defect: it may be a bound doubled one layer down,")
-	fmt.Fprintln(stderr, "a fast path, or the same value by another line. Read each one before")
-	fmt.Fprintln(stderr, "writing a test, and read the END of the function -- most of them are held")
-	fmt.Fprintln(stderr, "by something further in.")
+	if len(needed) == len(notJudged) {
+		advise(stderr, true, false)
+		return status(1)
+	}
+	if len(notJudged) > 0 {
+		advise(stderr, true, true)
+		return status(1)
+	}
+	advise(stderr, false, true)
 	return status(1)
+}
+
+// advise is what a reader needs before writing a test: the NOT JUDGED advice
+// when a guard has no verdict, the survivor advice when something survived.
+func advise(stderr io.Writer, unjudged, survivors bool) {
+	if unjudged {
+		fmt.Fprintln(stderr, "\nA NOT JUDGED guard has no verdict: no mutation of it compiles, so nothing says")
+		fmt.Fprintln(stderr, "whether a test holds it. Make one of its mutations compile: where a `default` that")
+		fmt.Fprintln(stderr, "returns zero values of types with no spellable non-zero value ends the function, move")
+		fmt.Fprintln(stderr, "that return after the switch, so that deleting the clause still compiles.")
+	}
+	if survivors {
+		fmt.Fprintln(stderr, "\nA survivor is not yet a defect: it may be a bound doubled one layer down,")
+		fmt.Fprintln(stderr, "a fast path, or the same value by another line. Read each one before")
+		fmt.Fprintln(stderr, "writing a test, and read the END of the function -- most of them are held")
+		fmt.Fprintln(stderr, "by something further in.")
+	}
 }
 
 // unreadNote is mutate's UNREAD line (which names the status) and the last lines

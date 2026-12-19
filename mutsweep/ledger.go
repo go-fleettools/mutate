@@ -421,6 +421,7 @@ type place struct {
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+	clause   string // "", "case" or "default": what the refusal is (ref.clause)
 	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
 	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
 }
@@ -569,7 +570,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, fns[fn].shape, fns[fn].sig})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1237,7 +1238,7 @@ func holder() func(place) bool {
 			cache[p.key] = f
 		}
 		return f.err == nil && f.ok && f.rec.covers(p.line, p.total) && !slices.ContainsFunc(f.rec.Needed, func(e entry) bool {
-			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung || e.Verdict == noVerdict)
 		})
 	}
 }
@@ -1958,7 +1959,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	for _, i := range alone(edges, rights) {
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i], went[i]})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i]})
 	}
 	return out, nil
 }

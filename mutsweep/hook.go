@@ -441,6 +441,7 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.failed = append(v.failed, "in "+v.root+": the diff of "+f+": "+err.Error())
 		return
 	}
+	widenDefaults(gs, changed)
 	var mine []guard
 	for _, g := range gs {
 		if changed[g.line] {
@@ -492,7 +493,7 @@ func judgeFile(v *verdictOf, base, f string) {
 		switch e.Verdict {
 		case caughtByPanic:
 			v.panics = append(v.panics, fmt.Sprintf("%s:%d", f, e.Line))
-		case survived, hung, unread: // a record never holds UNREAD; one that did is refused
+		case survived, hung, unread, noVerdict: // a record never holds UNREAD; one that did is refused
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("%s %s:%d  %s", e.Verdict, name, e.Line, e.Cond))
 			if e.Triage != "" {
 				v.refused[f] = append(v.refused[f], "  triage: "+e.Triage)
@@ -501,6 +502,29 @@ func judgeFile(v *verdictOf, base, f string) {
 			// Default-deny: a verdict this gate does not know (a case variant, a
 			// future one) is not a pass.
 			v.refused[f] = append(v.refused[f], fmt.Sprintf("unknown verdict %q %s:%d  %s", string(e.Verdict), name, e.Line, e.Cond))
+		}
+	}
+}
+
+// widenDefaults marks the `default` of a switch as changed when any other clause of
+// the switch changed: what a default refuses is whatever the other clauses do not
+// take, so weakening a neighbour weakens it, on a line the diff never touched (#91 N3).
+func widenDefaults(gs []guard, changed map[int]bool) {
+	hit := map[int]bool{}
+	for _, g := range gs {
+		if g.swLine == 0 || g.dflt {
+			continue
+		}
+		for l := g.line; l <= max(g.end, g.line); l++ {
+			if changed[l] {
+				hit[g.swLine] = true
+				break
+			}
+		}
+	}
+	for _, g := range gs {
+		if g.dflt && hit[g.swLine] {
+			changed[g.line] = true
 		}
 	}
 }

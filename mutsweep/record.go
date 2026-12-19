@@ -91,7 +91,7 @@ type record struct {
 	File    string    `json:"file"` // where it was swept from; informational only
 	Guards  int       `json:"guards"`
 	Lines   []int     `json:"lines,omitempty"` // empty: a full sweep of Guards refusals
-	Needed  []entry   `json:"needed"`          // SURVIVED, HUNG, caught by PANIC
+	Needed  []entry   `json:"needed"`          // SURVIVED, HUNG, caught by PANIC, NOT JUDGED
 	At      time.Time `json:"at"`
 }
 
@@ -160,9 +160,10 @@ func contentKey(src []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// needsReading is the set report() lists under "what nothing holds".
+// needsReading is the set report() lists under "what nothing holds": a guard no
+// mutation of which compiles (NOT JUDGED) is in it, so the push gate refuses it.
 func needsReading(v verdict) bool {
-	return v == survived || v == hung || v == caughtByPanic || v == unread
+	return v == survived || v == hung || v == caughtByPanic || v == unread || v == noVerdict
 }
 
 // lookupRecord returns the record for a content key, and whether there is one.

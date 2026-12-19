@@ -797,7 +797,7 @@ func TestWhenNeitherMutationCompilesTheNoteSaysBothWereTried(t *testing.T) {
 	g := oneGuardOf(t, dir)[0]
 	g.altFrom, g.altTo = "alt-from", "alt-to"
 	got := one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
-	if got.verdict != noBuild || !strings.HasPrefix(got.note, "neither the deletion nor false && (C) compiles: ") {
+	if got.verdict != noVerdict || !strings.HasPrefix(got.note, "neither the deletion nor false && (C) compiles: ") {
 		t.Errorf("verdict %q, note %q", got.verdict, got.note)
 	}
 	if got.guard.altFrom != "alt-from" {

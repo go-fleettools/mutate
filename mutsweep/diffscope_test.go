@@ -301,7 +301,7 @@ func TestADiffCombinesWithFilesMutateAndASubdirectory(t *testing.T) {
 
 func TestHelpDocumentsEveryExitCodeAndFailfast(t *testing.T) {
 	_, _, errOut := runOut("-h")
-	mustContain(t, "--help", errOut, "-diff", "exit codes:", "  0  ", "  1  ", "  2  ", "  3  ", "  4  ", "  5  ", "-failfast")
+	mustContain(t, "--help", errOut, "-diff", "exit codes:", "  0  ", "  1  ", "  2  ", "  3  ", "  4  ", "  5  ", "-failfast", "NOT JUDGED")
 }
 
 func TestHunkTouchesASpanOnlyFromInside(t *testing.T) {
