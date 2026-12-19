@@ -124,7 +124,9 @@ jobs:
   # measured costs in internal/winshard/costs.txt. It FAILS a shard in which an
   # assigned test never started, and refuses a plan that leaves a listed test
   # out, doubles it, or leaves a shard empty. The shard count is a constant in
-  # that package; the matrix below is generated from it.
+  # that package; the matrix below is generated from it. Every shard also
+  # publishes a digest of its plan, and windows-all compares them
+  # (`winshard agree`): six green shards that computed different plans are red.
   windows-plan:
     name: windows shard plan
     runs-on: ubuntu-latest
@@ -172,7 +174,18 @@ jobs:
       # line per test (mutate#104), and "=== RUN" is how a shard proves it ran
       # what it was given.
       - name: test (shard ${{ matrix.shard }} of ${{ needs.windows-plan.outputs.shards }})
-        run: go run ./internal/winshard/cmd/winshard run -shard "${{ matrix.shard }}" -shards "${{ needs.windows-plan.outputs.shards }}" -- -race -timeout 30m
+        run: go run ./internal/winshard/cmd/winshard run -shard "${{ matrix.shard }}" -shards "${{ needs.windows-plan.outputs.shards }}" -digest-file "digest-${{ matrix.shard }}.txt" -- -race -timeout 30m
+      # Each shard computes the plan ALONE, on Windows; it publishes a digest of
+      # the whole plan, and windows-all refuses unless all of them are equal
+      # (mutate#108). Uploaded even when the shard failed.
+      - name: publish the plan digest
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: winshard-digest-${{ matrix.shard }}
+          path: digest-${{ matrix.shard }}.txt
+          if-no-files-found: warn
+          retention-days: 7
       # Same step as the test job's, run once here (shard 1) so Windows keeps
       # its scan against the Windows standard library.
       - name: govulncheck, judged by vulngate
@@ -200,6 +213,24 @@ jobs:
         run: |
           echo "::error::windows plan=${{ needs.windows-plan.result }} shards=${{ needs.windows.result }}"
           exit 1
+      # Green shards are not enough: each computed its own plan, so they must
+      # also PROVE they computed the same one. A missing digest is red.
+      - uses: actions/checkout@v7
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+      - uses: actions/setup-go@v7
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v8
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        with:
+          pattern: winshard-digest-*
+          merge-multiple: true
+          path: digests
+      - name: every shard ran one plan
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        run: go run ./internal/winshard/cmd/winshard agree -shards "${{ needs.windows-plan.outputs.shards }}" digests
 
   # ⛔ 100 % OF THE STATEMENTS mutsweep and the in-module packages it imports
   # (internal/atomicwrite). ONE `go test` invocation over both packages, so

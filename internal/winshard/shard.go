@@ -11,16 +11,25 @@
 // because `go test -run` exits 0 when the regexp matched nothing).
 //
 // The partition is a pure function of (listed tests, costs file, shard count),
-// so every shard job computes the same plan from the same checkout.
+// so every shard job computes the same plan from the same checkout. That is
+// not taken on trust: each shard writes the Digest of the WHOLE plan it
+// computed, and `winshard agree` (the windows-all job) is red unless every
+// shard sent one and they are all equal.
+//
+// Known, and red rather than green: a package whose init prints, or a TestMain
+// that never calls m.Run, fails the listing or the start check.
 package winshard
 
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -105,7 +114,7 @@ func ParseCosts(s string) (map[string]float64, error) {
 			return nil, fmt.Errorf("costs line %d: want pkg<TAB>Name<TAB>seconds, got %q", n+1, line)
 		}
 		sec, err := strconv.ParseFloat(f[2], 64)
-		if err != nil || sec < 0 {
+		if err != nil || sec < 0 || math.IsNaN(sec) || math.IsInf(sec, 0) {
 			return nil, fmt.Errorf("costs line %d: %q is not a duration in seconds", n+1, f[2])
 		}
 		costs[f[0]+"\t"+f[1]] = sec
@@ -167,13 +176,22 @@ func ParseLog(log []byte) (string, error) {
 
 // Plan distributes items over n shards, longest first onto the least loaded
 // shard (ties: lowest index, then name), so it is deterministic.
+//
+// ⛔ The mean is summed in SORTED key order: float64 addition is not
+// associative and Go randomises map order, so a plain range gave each process
+// a mean that differed in its last bits, and six jobs six plans (mutate#108).
 func Plan(items []Item, costs map[string]float64, n int) ([][]Item, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("shard count %d: need at least 1", n)
 	}
+	keys := make([]string, 0, len(costs))
+	for k := range costs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
 	var sum float64
-	for _, c := range costs {
-		sum += c
+	for _, k := range keys {
+		sum += costs[k]
 	}
 	def := 1.0
 	if len(costs) > 0 {
@@ -209,6 +227,79 @@ func Plan(items []Item, costs map[string]float64, n int) ([][]Item, error) {
 		sort.Slice(shards[s], func(a, b int) bool { return shards[s][a].key() < shards[s][b].key() })
 	}
 	return shards, Verify(items, shards)
+}
+
+// Digest is a hash of the whole plan: which test is in which shard.
+func Digest(shards [][]Item) string {
+	h := sha256.New()
+	for s, sh := range shards {
+		fmt.Fprintf(h, "shard %d\n", s+1)
+		for _, it := range sh {
+			fmt.Fprintf(h, "%s\n", it.key())
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// DigestFile is what a shard publishes for `winshard agree`.
+func DigestFile(shard, n int, digest string) string {
+	return fmt.Sprintf("winshard-plan shard=%d shards=%d digest=%s\n", shard, n, digest)
+}
+
+var digestRE = regexp.MustCompile(`^winshard-plan shard=(\d+) shards=(\d+) digest=([0-9a-f]{64})$`)
+
+// Agree refuses unless every one of the n shards sent exactly one digest file
+// and all the digests are equal: the shards then ran one plan, which Verify
+// has shown to be a partition. A missing or unreadable file is a refusal.
+func Agree(files map[string]string, n int) error {
+	if n < 1 {
+		return fmt.Errorf("shard count %d: need at least 1", n)
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	digest := map[int]string{}
+	var bad []string
+	for _, name := range names {
+		m := digestRE.FindStringSubmatch(strings.TrimSpace(files[name]))
+		if m == nil {
+			bad = append(bad, fmt.Sprintf("%s: not a plan digest file", name))
+			continue
+		}
+		s, _ := strconv.Atoi(m[1])
+		total, _ := strconv.Atoi(m[2])
+		switch {
+		case total != n:
+			bad = append(bad, fmt.Sprintf("%s: written for %d shards, expected %d", name, total, n))
+		case s < 1 || s > n:
+			bad = append(bad, fmt.Sprintf("%s: shard %d is outside 1..%d", name, s, n))
+		default:
+			if _, dup := digest[s]; dup {
+				bad = append(bad, fmt.Sprintf("%s: shard %d sent a second digest", name, s))
+			}
+			digest[s] = m[3]
+		}
+	}
+	distinct := map[string]bool{}
+	for s := 1; s <= n; s++ {
+		d, ok := digest[s]
+		if !ok {
+			bad = append(bad, fmt.Sprintf("shard %d sent no plan digest", s))
+			continue
+		}
+		distinct[d] = true
+	}
+	if len(distinct) > 1 {
+		for s := 1; s <= n; s++ {
+			bad = append(bad, fmt.Sprintf("shard %d computed plan %.12s", s, digest[s]))
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("the shards did not run one plan:\n  %s", strings.Join(bad, "\n  "))
+	}
+	return nil
 }
 
 // Verify refuses a plan in which a listed test is in no shard, in two, a
@@ -257,10 +348,10 @@ func RunRegexp(names []string) string {
 // Started returns the set of tests whose "=== RUN" line is in a -v output.
 func Started(out []byte) map[string]bool {
 	set := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		if name, ok := strings.CutPrefix(strings.TrimRight(sc.Text(), "\r"), "=== RUN   "); ok && !strings.Contains(name, "/") {
+	// Split, not a Scanner: a Scanner stops at a line over its buffer and the
+	// tests after it would read as "never started".
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if name, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r"), "=== RUN   "); ok && !strings.Contains(name, "/") {
 			set[name] = true
 		}
 	}
@@ -288,25 +379,32 @@ func Matrix(n int) (string, error) {
 type Runner func(args []string, w io.Writer) error
 
 // Run lists the tests of pkgs, plans, verifies, and runs shard (1-based) with
-// goflags, then checks that every assigned test started.
-func Run(run Runner, pkgs []string, shard, n int, goflags []string, costs map[string]float64, out io.Writer) error {
+// goflags, then checks that every assigned test started. It returns the Digest
+// of the plan it computed ("" if it got no further than the plan).
+//
+// ⛔ The listing gets the SAME go flags as the run: a test under
+// `//go:build race` (or any -tags) is in the run's build and not in a plain
+// listing, so it would be assigned to no shard and reported by none.
+func Run(run Runner, pkgs []string, shard, n int, goflags []string, costs map[string]float64, out io.Writer) (string, error) {
 	if shard < 1 || shard > n {
-		return fmt.Errorf("shard %d is outside 1..%d", shard, n)
+		return "", fmt.Errorf("shard %d is outside 1..%d", shard, n)
 	}
 	var listing bytes.Buffer
-	if err := run(append([]string{"test", "-list", "."}, pkgs...), &listing); err != nil {
-		return fmt.Errorf("go test -list failed: %w\n%s", err, listing.String())
+	listArgs := append([]string{"test", "-list", "."}, goflags...)
+	if err := run(append(listArgs, pkgs...), &listing); err != nil {
+		return "", fmt.Errorf("go test -list failed: %w\n%s", err, listing.String())
 	}
 	items, err := ParseList(listing.Bytes())
 	if err != nil {
-		return err
+		return "", err
 	}
 	plan, err := Plan(items, costs, n)
 	if err != nil {
-		return err
+		return "", err
 	}
+	digest := Digest(plan)
 	mine := plan[shard-1]
-	fmt.Fprintf(out, "winshard: %d tests listed, shard %d of %d runs %d of them\n", len(items), shard, n, len(mine))
+	fmt.Fprintf(out, "winshard: %d tests listed, shard %d of %d runs %d of them, plan %s\n", len(items), shard, n, len(mine), digest)
 	byPkg := map[string][]string{}
 	var order []string
 	for _, it := range mine {
@@ -334,7 +432,7 @@ func Run(run Runner, pkgs []string, shard, n int, goflags []string, costs map[st
 		}
 	}
 	if len(failed) > 0 {
-		return fmt.Errorf("shard %d of %d failed:\n  %s", shard, n, strings.Join(failed, "\n  "))
+		return digest, fmt.Errorf("shard %d of %d failed:\n  %s", shard, n, strings.Join(failed, "\n  "))
 	}
-	return nil
+	return digest, nil
 }

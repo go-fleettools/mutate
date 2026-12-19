@@ -289,7 +289,7 @@ func TestRunExecutesOnlyItsShardAndTheShardsTogetherRunEverything(t *testing.T) 
 	for s := 1; s <= 2; s++ {
 		var ran [][]string
 		var out bytes.Buffer
-		err := Run(fakeGo(all, nil, nil, &ran), []string{"./..."}, s, 2, []string{"-race"}, nil, &out)
+		_, err := Run(fakeGo(all, nil, nil, &ran), []string{"./..."}, s, 2, []string{"-race"}, nil, &out)
 		if err != nil {
 			t.Fatalf("shard %d: %v", s, err)
 		}
@@ -313,7 +313,7 @@ func TestRunExecutesOnlyItsShardAndTheShardsTogetherRunEverything(t *testing.T) 
 func TestRunFailsWhenAnAssignedTestNeverStarted(t *testing.T) {
 	all := map[string][]string{"p": {"TestA", "TestB"}}
 	var ran [][]string
-	err := Run(fakeGo(all, map[string]bool{"TestA": true, "TestB": true}, nil, &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
+	_, err := Run(fakeGo(all, map[string]bool{"TestA": true, "TestB": true}, nil, &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "was assigned to this shard and never started") {
 		t.Fatalf("err = %v", err)
 	}
@@ -322,16 +322,16 @@ func TestRunFailsWhenAnAssignedTestNeverStarted(t *testing.T) {
 func TestRunFailsWhenGoTestFailsAndWhenTheListingFails(t *testing.T) {
 	all := map[string][]string{"p": {"TestA", "TestB"}}
 	var ran [][]string
-	err := Run(fakeGo(all, nil, errors.New("exit status 1"), &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
+	_, err := Run(fakeGo(all, nil, errors.New("exit status 1"), &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "p: exit status 1") {
 		t.Fatalf("err = %v", err)
 	}
 	bad := func([]string, io.Writer) error { return errors.New("boom") }
-	if err := Run(bad, []string{"p"}, 1, 2, nil, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "go test -list failed") {
+	if _, err := Run(bad, []string{"p"}, 1, 2, nil, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "go test -list failed") {
 		t.Fatalf("err = %v", err)
 	}
 	junk := func(_ []string, w io.Writer) error { _, err := io.WriteString(w, "junk\n"); return err }
-	if err := Run(junk, []string{"p"}, 1, 2, nil, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "unexpected line") {
+	if _, err := Run(junk, []string{"p"}, 1, 2, nil, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "unexpected line") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -339,7 +339,7 @@ func TestRunFailsWhenGoTestFailsAndWhenTheListingFails(t *testing.T) {
 func TestRunRefusesAShardOutsideTheRange(t *testing.T) {
 	for _, s := range []int{0, 3, -1} {
 		noPanic(t, "Run", func() {
-			err := Run(nil, nil, s, 2, nil, nil, io.Discard)
+			_, err := Run(nil, nil, s, 2, nil, nil, io.Discard)
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("shard %d is outside 1..2", s)) {
 				t.Fatalf("shard %d: %v", s, err)
 			}
@@ -350,7 +350,7 @@ func TestRunRefusesAShardOutsideTheRange(t *testing.T) {
 func TestRunRefusesMoreShardsThanTests(t *testing.T) {
 	all := map[string][]string{"p": {"TestA"}}
 	var ran [][]string
-	err := Run(fakeGo(all, nil, nil, &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
+	_, err := Run(fakeGo(all, nil, nil, &ran), []string{"p"}, 1, 2, nil, nil, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "is empty") || len(ran) != 0 {
 		t.Fatalf("err = %v, ran %v", err, ran)
 	}
