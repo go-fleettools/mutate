@@ -140,7 +140,11 @@ type guard struct {
 	// the `default`: its condition is the negation of every other clause's, so the
 	// push changed it when it changed any of them (#91 N3).
 	swLine int
-	dflt   bool
+	// swEnd is the last line of that switch: a change anywhere from swLine to swEnd,
+	// a neighbour that is no guard, the tag, the init statement, is a change to what
+	// the default refuses (#91 F3).
+	swEnd int
+	dflt  bool
 }
 
 func parse(argv []string, stderr io.Writer) (config, []string, int) {
@@ -1055,7 +1059,8 @@ func zeroReturn(cc *ast.CaseClause, res *ast.FieldList) bool {
 }
 
 // fnResult is one result of a function: the type as written and as the checker has it
-// (nil where it could not resolve it: a type declared in another file, an import).
+// (the invalid type where it could not resolve it: a type declared in another file, an
+// import).
 type fnResult struct {
 	expr ast.Expr
 	typ  types.Type
@@ -1064,30 +1069,49 @@ type fnResult struct {
 // resultsOf is the results of a function, one per name, read through the type
 // checker over the file alone.
 func resultsOf(fset *token.FileSet, f *ast.File, res *ast.FieldList) []fnResult {
-	if res == nil {
+	if res == nil { // a function with no result has none
 		return nil
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}}
-	ok := checked(f.Name.Name, fset, []*ast.File{f}, info) == nil
+	return resultsIn(res, checkedInfo(f.Name.Name, fset, []*ast.File{f}))
+}
+
+// resultsIn is resultsOf over what the checker recorded (nil: nothing resolved).
+func resultsIn(res *ast.FieldList, info *types.Info) []fnResult {
 	var out []fnResult
-	for _, fld := range res.List {
-		var t types.Type
-		if tv := info.Types[fld.Type]; ok && tv.IsType() && tv.Type.Underlying() != types.Typ[types.Invalid] {
-			t = tv.Type
-		}
-		for range max(1, len(fld.Names)) {
-			out = append(out, fnResult{fld.Type, t})
+	if res != nil {
+		for _, fld := range res.List {
+			// The invalid type stands for one the checker could not resolve, so that
+			// no result has a nil type and every reader meets a Basic with no
+			// information, which has no zero literal and no non-zero value.
+			t := types.Type(types.Typ[types.Invalid])
+			var tv types.TypeAndValue
+			if info != nil {
+				tv = info.Types[fld.Type]
+			}
+			if tv.IsType() && tv.Type.Underlying() != types.Typ[types.Invalid] {
+				t = tv.Type
+			}
+			for range max(1, len(fld.Names)) {
+				out = append(out, fnResult{fld.Type, t})
+			}
 		}
 	}
 	return out
 }
 
+// noQualifier spells a type without its package: the types the checker resolves are
+// the package's own, imports being unresolved.
+func noQualifier(*types.Package) string { return "" }
+
+// isBasic says whether t is a type with a basic underlying type.
+func isBasic(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Basic)
+	return ok
+}
+
 // zeroLiteral is a literal that is the zero value of t, "" where none can be spelled
 // (a struct, an array, a type parameter, a type the checker did not resolve).
 func zeroLiteral(t types.Type) string {
-	if t == nil {
-		return ""
-	}
 	if _, generic := t.(*types.TypeParam); generic {
 		return ""
 	}
@@ -1110,14 +1134,35 @@ func zeroLiteral(t types.Type) string {
 // nonZeroResults is the values of a return of the zero value of every result (ret),
 // with each one that has a spellable non-zero value replaced by it, nil where none has.
 func nonZeroResults(fset *token.FileSet, f *ast.File, src []byte, res *ast.FieldList, ret *ast.ReturnStmt) []string {
+	var info *types.Info
+	if res != nil {
+		info = checkedInfo(f.Name.Name, fset, []*ast.File{f})
+	}
+	return altResults(fset, src, resultsIn(res, info), ret, info, func(int, string) string { return "" })
+}
+
+// altResults is nonZeroResults over results already read, with the type checker's
+// view of the package (nil: none) and a way to name another value of a result that
+// has no literal. Per result: a zero constant becomes a literal of its kind that is
+// not zero, whatever its type is and wherever it is declared; any other result
+// becomes the value of its type that nonZeroLiteral spells, or what other(i, own)
+// gives; and what none of them can change stays as written.
+func altResults(fset *token.FileSet, src []byte, rs []fnResult, ret *ast.ReturnStmt, info *types.Info, other func(int, string) string) []string {
 	text := func(n ast.Node) string {
 		return string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
 	}
 	var vals []string
 	changed := false
-	for i, r := range resultsOf(fset, f, res) {
+	for i, r := range rs {
 		v := text(ret.Results[i])
-		if nz := nonZeroLiteral(r, text); nz != "" {
+		nz := constAlt(ret.Results[i], info)
+		if nz == "" {
+			nz = nonZeroLiteral(r, text)
+		}
+		if nz == "" && staticZero(ret.Results[i], r, info) {
+			nz = other(i, v)
+		}
+		if nz != "" {
 			v, changed = nz, true
 		}
 		vals = append(vals, v)
@@ -1133,9 +1178,6 @@ func nonZeroResults(fset *token.FileSet, f *ast.File, src []byte, res *ast.Field
 // empty slice or map, a new pointer. A test that reaches the zero default and asserts
 // the result tells it from the zero.
 func nonZeroLiteral(r fnResult, text func(ast.Node) string) string {
-	if r.typ == nil {
-		return ""
-	}
 	// A type parameter's underlying type is its constraint: `any` would take the
 	// empty-interface value below, which a T cannot hold.
 	if _, generic := r.typ.(*types.TypeParam); generic {
@@ -1145,7 +1187,8 @@ func nonZeroLiteral(r fnResult, text func(ast.Node) string) string {
 	case *types.Basic:
 		switch {
 		case u.Info()&types.IsBoolean != 0:
-			return "true"
+			// Spelled so that a local named `true` cannot take its place (#91 F2c).
+			return "1 == 1"
 		case u.Info()&types.IsString != 0:
 			return `"mutsweep"`
 		case u.Info()&types.IsNumeric != 0:
@@ -1158,8 +1201,32 @@ func nonZeroLiteral(r fnResult, text func(ast.Node) string) string {
 		if types.Identical(r.typ, types.Universe.Lookup("error").Type()) {
 			return "struct{ error }{}"
 		}
-	case *types.Slice, *types.Map:
-		return text(r.expr) + "{}"
+	case *types.Slice:
+		// One element: an empty slice is one a `len(x) == 0` assertion cannot tell
+		// from the nil it replaces (#91 F2b).
+		return "make(" + text(r.expr) + ", 1)"
+	case *types.Map:
+		// One entry, of the zero key and the zero value: a map of no entry is nil's
+		// twin to a `len` assertion. A type the checker did not resolve is spelled
+		// "invalid type", which no mutant can hold.
+		k, v := types.TypeString(u.Key(), noQualifier), types.TypeString(u.Elem(), noQualifier)
+		if !strings.Contains(k+v, "invalid type") {
+			return text(r.expr) + "{*new(" + k + "): *new(" + v + ")}"
+		}
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if fl := u.Field(i); !fl.Embedded() && isBasic(fl.Type()) {
+				if lit := nonZeroLiteral(fnResult{typ: fl.Type()}, text); lit != "" {
+					return text(r.expr) + "{" + fl.Name() + ": " + lit + "}"
+				}
+			}
+		}
+	case *types.Array:
+		if u.Len() > 0 && isBasic(u.Elem()) {
+			if lit := nonZeroLiteral(fnResult{typ: u.Elem()}, text); lit != "" {
+				return text(r.expr) + "{" + lit + "}"
+			}
+		}
 	case *types.Pointer:
 		if star, ok := r.expr.(*ast.StarExpr); ok {
 			return "new(" + text(star.X) + ")"
@@ -1196,23 +1263,29 @@ func takenOut(fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, body s
 		inner = string(src[lbrace+1:off(ft.Pos())]) + string(src[off(ft.End()):start])
 	}
 	dead := "if false { " + body + "; _ = []any{" + strings.Join(vals, ", ") + "} }; "
-	if sw.Init == nil {
-		return cs, ce, dead + string(src[cs:swOff]) + string(src[swOff:lbrace+1]) + inner
-	}
-	keep := ""
-	if as, ok := sw.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE {
-		for _, l := range as.Lhs {
-			if id, isIdent := l.(*ast.Ident); isIdent && id.Name != "_" {
-				keep += "_ = " + id.Name + "; "
+	initText, keep := "", ""
+	if sw.Init != nil {
+		initText = string(src[off(sw.Init.Pos()):off(sw.Init.End())]) + "; "
+		if as, ok := sw.Init.(*ast.AssignStmt); ok && as.Tok == token.DEFINE {
+			for _, l := range as.Lhs {
+				if id, isIdent := l.(*ast.Ident); isIdent && id.Name != "_" {
+					keep += "_ = " + id.Name + "; "
+				}
 			}
 		}
+	}
+	if initText == "" {
+		// No init statement: nothing to hoist, so no block around the switch. The
+		// emptiness is read from the text, so that deleting this test wraps the
+		// switch (a wrong value a test asserts) and never dereferences a nil Init.
+		return cs, ce, dead + string(src[cs:swOff]) + string(src[swOff:lbrace+1]) + inner
 	}
 	head := "switch "
 	if sw.Tag != nil {
 		head += string(src[off(sw.Tag.Pos()):off(sw.Tag.End())]) + " "
 	}
 	ce = off(sw.End())
-	return cs, ce, "{ " + string(src[off(sw.Init.Pos()):off(sw.Init.End())]) + "; " + keep + dead +
+	return cs, ce, "{ " + initText + keep + dead +
 		string(src[cs:swOff]) + head + "{" + inner + string(src[end:ce]) + " }"
 }
 
@@ -1237,7 +1310,8 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 	}
 	from, to := unique(string(src), start.Offset, start.Offset+len(text))
 	g := guard{dir: dir, file: p, line: start.Line, end: end.Line, cond: cg.cond, from: from, to: to, caseKey: cg.key(),
-		swLine: fset.PositionFor(cg.stmt.Pos(), false).Line, dflt: cg.clause.List == nil}
+		swLine: fset.PositionFor(cg.stmt.Pos(), false).Line, swEnd: fset.PositionFor(cg.stmt.End(), false).Line,
+		dflt: cg.clause.List == nil}
 	// The fallback keeps every use the clause makes and DISABLES it, as
 	// `false && (C)` does an `if`: never a negation, which would run the body on the
 	// inputs the guard accepts and let a test that only accepts read as holding it.
@@ -1260,7 +1334,17 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		// refusal fails while one that never asks for it survives -- never "not a
 		// mutant", which fails nothing.
 		res := resultsAt(f, cg.clause.Pos())
-		zero := zeroReturn(cg.clause, res)
+		// Zero-ness is read from the type checker over the whole package where it can
+		// be, not from how the values are spelled: `return Unknown` of a `Kind`, a `0`
+		// of a Duration or a named type, a `P{}` are zeros the spelling hides, and
+		// the fallback below would return what the clause does: a mutant no test can
+		// catch (#91 F1). Where the checker has nothing, the spelling decides, as before.
+		var info *types.Info
+		if res != nil {
+			info = pkgInfo(dir, p, fset, f)
+		}
+		rs := resultsIn(res, info)
+		zero := zeroReturn(cg.clause, res) || typedZero(cg.clause, rs, info)
 		g.mustJudge = zero && cg.clause.List == nil // such a default is NOT JUDGED when it cannot be deleted
 		if zero && cg.clause.List == nil {
 			// A default that already returns the zero value of every result: the
@@ -1276,7 +1360,9 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			// result it can spell one of: a test that reaches the default and asserts
 			// its result turns red, one that never reaches it does not.
 			ret := cg.clause.Body[0].(*ast.ReturnStmt)
-			if vals := nonZeroResults(fset, f, src, res, ret); vals != nil {
+			off := func(p token.Pos) int { return fset.PositionFor(p, false).Offset }
+			other := func(i int, own string) string { return siblingValue(src, off, cg, i, len(rs), own, info) }
+			if vals := altResults(fset, src, rs, ret, info, other); vals != nil {
 				rs, re := fset.Position(ret.Pos()).Offset, fset.Position(ret.End()).Offset
 				g.alt = "a non-zero value of each result in place of the zeros"
 				g.altFrom, _ = unique(string(src), rs, re)
@@ -1306,7 +1392,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			// The zero of a result is read from its type where the checker has it,
 			// so a local that shadows the type's name at the clause cannot make
 			// `var z T` name another type (#91); elsewhere the type is spelled.
-			for _, r := range resultsOf(fset, f, res) {
+			for _, r := range rs {
 				if lit := zeroLiteral(r.typ); lit != "" {
 					names = append(names, lit)
 					continue

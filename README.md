@@ -609,18 +609,28 @@ values become `false && (C)` in a tagless switch, and its body is made unreachab
 and followed by a return of the zero value of every result in a tagged one or a
 `default`. A `default` that already returns the zero value of every result, and
 ends the function, cannot be deleted (no return) and zeros would be the code
-itself: it returns a non-zero value of each result instead (`true`, a non-empty
-string, `1`, a non-nil `error`, an empty slice or map, a new pointer), which a
-test that reaches the default and asserts its result turns red. A result type is
-read through the type checker, so a local that shadows its name does not change
-it. A change to any clause of a switch is a change to its `default`: the push
-gate asks that default to be swept too.
+itself: it returns a non-zero value of each result instead (`1 == 1`, a non-empty
+string, `1`, a non-nil `error`, `make(T, 1)` for a slice, a one-entry map, the
+first basic field of a struct, the first element of an array, a new pointer), which
+a test that reaches the default and asserts its result turns red. What counts as a
+zero is read through the type checker over the whole package (the non-test files of
+its directory, as they are in the working tree), not from its spelling: a named
+constant, a `0` or `""` of a named type, an empty composite literal, all are zeros,
+and a local that shadows a type or `true` changes nothing. A `nil` result of an
+interface that is neither empty nor `error` takes the value another clause of the
+same switch returns, when that value uses nothing declared inside that clause. When
+the package does not type-check, the spelling decides, and a zero the spelling
+hides can then survive as an equivalent mutant (it is never reported as caught);
+imported packages are not resolved. A change on any line of a switch, from its tag
+to its closing brace, is a change to its `default`: the push gate asks that default
+to be swept too.
 
 A guard that no mutation can be compiled for is **NOT JUDGED**: the sweep exits 1
 and the push gate refuses it, as it does a survivor, because nothing says whether a
 test holds it. It is the case of a terminating `default` returning zeros of a type
-with no spellable non-zero value (`nil` of an interface that is neither empty nor `error`, a
-channel, a function, a struct): move that return after the switch, so that deleting
+with no spellable non-zero value (`nil` of a function, a channel, a pointer to an
+imported type, a struct with no basic field, an interface with methods when no other
+clause gives a value): move that return after the switch, so that deleting
 the clause compiles. Three shapes of guard are
 outside that, and a lane that says "every guard" over a refusal walk gates only
 some of them (go-numerics/special#75):

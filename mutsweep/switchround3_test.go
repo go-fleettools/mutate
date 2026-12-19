@@ -233,13 +233,13 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// widenDefaults: the default follows a changed clause of its own switch only.
+// widenDefaults: the default follows a change anywhere in its own switch only.
 func TestWidenDefaultsMarksOnlyTheDefaultOfASwitchWhoseClauseChanged(t *testing.T) {
 	gs := []guard{
-		{line: 5, end: 6, swLine: 3},
-		{line: 7, end: 8, swLine: 3, dflt: true},
-		{line: 15, end: 16, swLine: 13},
-		{line: 17, end: 18, swLine: 13, dflt: true},
+		{line: 5, end: 6, swLine: 3, swEnd: 9},
+		{line: 7, end: 8, swLine: 3, swEnd: 9, dflt: true},
+		{line: 15, end: 16, swLine: 13, swEnd: 19},
+		{line: 17, end: 18, swLine: 13, swEnd: 19, dflt: true},
 		{line: 20},
 	}
 	changed := map[int]bool{6: true, 15: false}
@@ -255,25 +255,32 @@ func TestNonZeroResultsSpellsAValueForEachTypeItCan(t *testing.T) {
 		name, decls, sig, ret string
 		want                  string // "" is nil: nothing to spell
 	}{
-		{"bool", "", "bool", "false", "true"},
+		{"bool", "", "bool", "false", "1 == 1"},
 		{"string", "", "string", `""`, `"mutsweep"`},
 		{"int", "", "int", "0", "1"},
 		{"float", "", "float64", "0", "1"},
-		{"named bool", "type verdict bool", "verdict", "false", "true"},
+		{"named bool", "type verdict bool", "verdict", "false", "1 == 1"},
 		{"error", "", "error", "nil", "struct{ error }{}"},
-		{"slice", "", "[]string", "nil", "[]string{}"},
-		{"map", "", "map[string]int", "nil", "map[string]int{}"},
-		{"named slice", "type L []int", "L", "nil", "L{}"},
+		{"slice", "", "[]string", "nil", "make([]string, 1)"},
+		{"map", "", "map[string]int", "nil", "map[string]int{*new(string): *new(int)}"},
+		{"named slice", "type L []int", "L", "nil", "make(L, 1)"},
+		{"named map", "type M map[string]bool", "M", "nil", "M{*new(string): *new(bool)}"},
+		{"map of named types", "type K string\ntype V struct{}", "map[K]V", "nil", "map[K]V{*new(K): *new(V)}"},
+		{"unresolved import, a map of it", "", "map[string]time.Duration", "nil", ""},
+		{"bool that is no constant", "", "bool", "*new(bool)", "1 == 1"},
+		{"struct with a field", "type P struct{ X, Y int }", "P", "P{}", "P{X: 1}"},
+		{"array", "", "[2]string", "[2]string{}", `[2]string{"mutsweep"}`},
 		{"pointer", "type T struct{}", "*T", "nil", "new(T)"},
 		{"named pointer has no elem to spell", "type T struct{}\ntype P *T", "P", "nil", ""},
 		{"empty interface", "", "any", "nil", "struct{}{}"},
 		{"other interface", "", "interface{ M() }", "nil", ""},
 		{"struct", "type S struct{}", "S", "S{}", ""},
 		{"channel", "", "chan int", "nil", ""},
-		{"a pair", "", "(bool, error)", "false, nil", "true, struct{ error }{}"},
+		{"a pair", "", "(bool, error)", "false, nil", "1 == 1, struct{ error }{}"},
 		{"one spellable of two", "", "(int, chan int)", "0, nil", "1, nil"},
-		{"named results", "", "(ok bool, err error)", "false, nil", "true, struct{ error }{}"},
-		{"unresolved import", "", "time.Duration", "0", ""},
+		{"named results", "", "(ok bool, err error)", "false, nil", "1 == 1, struct{ error }{}"},
+		{"unresolved import, a zero constant", "", "time.Duration", "0", "1"},
+		{"unresolved import, nil", "", "*time.Time", "nil", ""},
 		{"a type parameter", "", "T", "*new(T)", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -282,7 +289,7 @@ func TestNonZeroResultsSpellsAValueForEachTypeItCan(t *testing.T) {
 				tp = "[T any]"
 			}
 			imp := ""
-			if tt.name == "unresolved import" {
+			if strings.HasPrefix(tt.name, "unresolved import") {
 				imp = "import \"time\"\n"
 			}
 			src := "package x\n\n" + imp + tt.decls + "\n\nfunc F" + tp + "() " + tt.sig + " {\n\treturn " + tt.ret + "\n}\n"
@@ -339,7 +346,7 @@ func TestZeroLiteralIsReadFromTheType(t *testing.T) {
 			t.Errorf("%s: zero %q, want %q", tt.sig, got, tt.want)
 		}
 	}
-	if zeroLiteral(nil) != "" {
+	if zeroLiteral(types.Typ[types.Invalid]) != "" {
 		t.Error("an unresolved type has a zero literal")
 	}
 }
@@ -357,7 +364,7 @@ func TestResultsOfWithAFailedCheckerResolvesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := resultsOf(fset, f, f.Decls[0].(*ast.FuncDecl).Type.Results)
-	if len(rs) != 2 || rs[0].typ != nil || rs[1].typ != nil {
+	if len(rs) != 2 || rs[0].typ != types.Typ[types.Invalid] || rs[1].typ != types.Typ[types.Invalid] {
 		t.Errorf("results %v, want two unresolved", rs)
 	}
 	if resultsOf(fset, f, nil) != nil {

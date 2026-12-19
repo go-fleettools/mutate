@@ -1,0 +1,189 @@
+package main
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// siblingLimits bound what the package view reads next to a file: a directory is
+// untrusted input, and the type checker runs on whatever it holds.
+const (
+	siblingFiles = 200
+	siblingBytes = 1 << 20
+)
+
+// pkgInfo is what the type checker says of f read together with the other non-test
+// files of its package in its directory, nil where it could not say: the package did
+// not check within its budget, or was a bomb, or the checker failed. Nil is "unknown",
+// never an answer: every caller treats it as "do not decide from types" (#91 F1).
+//
+// Imports are not resolved, so a type from another package stays the invalid type and
+// what is written with it is read from its constants alone.
+func pkgInfo(dir, p string, fset *token.FileSet, f *ast.File) *types.Info {
+	files := []*ast.File{f}
+	where := filepath.Dir(filepath.Join(dir, p))
+	ents, _ := os.ReadDir(where) // a directory that cannot be read has no siblings
+	for _, e := range ents {
+		n := e.Name()
+		if len(files) > siblingFiles || e.IsDir() || !strings.HasSuffix(n, ".go") ||
+			strings.HasSuffix(n, "_test.go") || n == filepath.Base(p) {
+			continue
+		}
+		if fi, err := e.Info(); err != nil || fi.Size() > siblingBytes {
+			continue
+		}
+		sib, err := parser.ParseFile(fset, filepath.Join(where, n), nil, parser.SkipObjectResolution)
+		if err == nil && sib.Name.Name == f.Name.Name {
+			files = append(files, sib)
+		}
+	}
+	return checkedInfo(f.Name.Name, fset, files)
+}
+
+// checkedInfo type-checks files and returns what it recorded, nil when the checker
+// did not finish or failed.
+func checkedInfo(name string, fset *token.FileSet, files []*ast.File) *types.Info {
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	if checked(name, fset, files, info) != nil {
+		return nil
+	}
+	return info
+}
+
+// constZero says whether a constant is the zero of its kind: 0, "" or false.
+func constZero(v constant.Value) bool {
+	switch v.Kind() {
+	case constant.Bool:
+		return !constant.BoolVal(v)
+	case constant.String:
+		return constant.StringVal(v) == ""
+	}
+	// A number; any other kind (an unknown value) has the sign 1, which is no zero.
+	return constant.Sign(v) == 0
+}
+
+// staticZero says whether e, as the value of result r, is shown by the type checker to
+// be its zero value: nil, a constant that is zero (a named one included, whatever
+// its type is called and wherever it is declared), or an empty composite literal of a
+// struct or an array. A constant is no zero of an interface (`return 0` of an `any`
+// is the int 0), and an expression the checker has nothing on is no answer.
+func staticZero(e ast.Expr, r fnResult, info *types.Info) bool {
+	if info == nil {
+		return false
+	}
+	tv, ok := info.Types[e]
+	if !ok {
+		return false
+	}
+	if tv.IsNil() {
+		return true
+	}
+	if tv.Value != nil {
+		_, iface := r.typ.Underlying().(*types.Interface)
+		return !iface && constZero(tv.Value)
+	}
+	if lit, isLit := e.(*ast.CompositeLit); isLit && len(lit.Elts) == 0 && tv.Type != nil {
+		switch tv.Type.Underlying().(type) {
+		case *types.Struct, *types.Array:
+			return true
+		}
+	}
+	return false
+}
+
+// typedZero is zeroReturn read through the type checker: a clause that is nothing
+// but a return of values it shows to be the zero of each result.
+func typedZero(cc *ast.CaseClause, rs []fnResult, info *types.Info) bool {
+	if len(cc.Body) != 1 {
+		return false
+	}
+	ret, isRet := cc.Body[0].(*ast.ReturnStmt)
+	if !isRet || len(ret.Results) != len(rs) {
+		return false
+	}
+	for i, e := range ret.Results {
+		if !staticZero(e, rs[i], info) {
+			return false
+		}
+	}
+	return true
+}
+
+// constAlt is a literal of the kind of the constant e that is not its zero: untyped,
+// so any type the zero is assignable to takes it, resolved or not (a Duration, a
+// named integer, a string type).
+func constAlt(e ast.Expr, info *types.Info) string {
+	if info == nil {
+		return ""
+	}
+	tv := info.Types[e]
+	if tv.Value == nil || !constZero(tv.Value) {
+		return ""
+	}
+	switch tv.Value.Kind() {
+	case constant.Bool:
+		return "1 == 1"
+	case constant.String:
+		return `"mutsweep"`
+	}
+	// The zero of a number: constZero holds no other kind.
+	return "1"
+}
+
+// siblingValue is the text of result i of another clause of the switch that ends in
+// a return of as many values, which is not the default's own and which the default
+// can spell: it uses nothing the clause declares. It stands for the values of a type
+// that has no literal (a function, a non-empty interface) where the default returns
+// nil. "" where none is there.
+func siblingValue(src []byte, off func(token.Pos) int, cg caseGuard, i, arity int, own string, info *types.Info) string {
+	if info == nil {
+		return ""
+	}
+	for _, o := range cg.stmt.Body.List {
+		cl := o.(*ast.CaseClause)
+		if cl == cg.clause || len(cl.Body) == 0 {
+			continue
+		}
+		ret, isRet := cl.Body[len(cl.Body)-1].(*ast.ReturnStmt)
+		if !isRet || len(ret.Results) != arity {
+			continue
+		}
+		e := ret.Results[i]
+		txt := string(src[off(e.Pos()):off(e.End())])
+		if txt != own && usesOutside(e, cl, info) && !staticNil(e, info) {
+			return txt
+		}
+	}
+	return ""
+}
+
+// staticNil says whether the checker shows e to be nil.
+func staticNil(e ast.Expr, info *types.Info) bool {
+	return info.Types[e].IsNil()
+}
+
+// usesOutside says whether every name e uses is one the checker resolved to something
+// declared outside cl, so that the expression means the same in another clause of the
+// switch. A name it did not resolve is not one.
+func usesOutside(e ast.Expr, cl *ast.CaseClause, info *types.Info) bool {
+	ok := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			ok = false
+		case *ast.Ident:
+			obj := info.Uses[x]
+			if obj == nil || (obj.Pos() >= cl.Pos() && obj.Pos() < cl.End()) {
+				ok = false
+			}
+		}
+		return ok
+	})
+	return ok
+}

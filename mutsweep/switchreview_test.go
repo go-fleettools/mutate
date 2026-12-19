@@ -59,7 +59,8 @@ func (one) M() {}
 func Ok(n int) interface{ M() } {
 	switch {
 	case n >= -5:
-		return one{}
+		v := one{}
+		return v
 	default:
 		return nil
 	}

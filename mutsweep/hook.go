@@ -510,21 +510,15 @@ func judgeFile(v *verdictOf, base, f string) {
 // the switch changed: what a default refuses is whatever the other clauses do not
 // take, so weakening a neighbour weakens it, on a line the diff never touched (#91 N3).
 func widenDefaults(gs []guard, changed map[int]bool) {
-	hit := map[int]bool{}
 	for _, g := range gs {
-		if g.swLine == 0 || g.dflt {
-			continue
-		}
-		for l := g.line; l <= max(g.end, g.line); l++ {
+		// The whole span of the switch, its header and every clause, not only the
+		// clauses that are guards: a neighbour that does not return, the tag and the
+		// init statement decide what reaches the default as much as they do (#91 F3).
+		for l := g.swLine; g.dflt && l <= g.swEnd; l++ {
 			if changed[l] {
-				hit[g.swLine] = true
+				changed[g.line] = true
 				break
 			}
-		}
-	}
-	for _, g := range gs {
-		if g.dflt && hit[g.swLine] {
-			changed[g.line] = true
 		}
 	}
 }
