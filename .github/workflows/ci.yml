@@ -34,7 +34,10 @@ jobs:
         # things whose behaviour differs by operating system, and the one
         # place a "works here" would be least surprising and most wrong. The
         # restore-on-interrupt path in particular is POSIX-shaped.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        #
+        # windows-latest is NOT in this list: it runs in the `windows` job
+        # below, sharded (mutate#93).
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     # ⛔ bash ON EVERY LANE, not per step. GitHub's default shell on Windows
     # is PowerShell, where `CGO_ENABLED=0 go build` is a syntax error and
@@ -66,21 +69,10 @@ jobs:
         run: CGO_ENABLED=0 go build ./...
       - name: vet
         run: go vet ./...
-      # ⛔ 12m WAS TOO SHORT ON WINDOWS: under -race the mutsweep package,
-      # whose ledger tests each spawn many git processes, ran 720 s and was
-      # killed mid-test (run 47770633151, 2026-12-07) — a timeout, not a
-      # failed assertion. 30m restores headroom; cutting the git calls per
-      # test is the real fix and is tracked as a follow-up.
-      #
-      # -v on Windows ONLY, so the job log carries one "--- PASS (n.ns)" line
-      # per test: the 30m timeout there was never attributable to a test
-      # because the log held no per-test time (mutate#104).
+      # Windows is not on this lane: its suite does not fit one job (see the
+      # `windows` job below).
       - name: test
-        if: runner.os != 'Windows'
         run: go test -race -timeout 30m ./...
-      - name: test (verbose, per-test times)
-        if: runner.os == 'Windows'
-        run: go test -race -v -timeout 30m ./...
 
       # ⛔ NOTHING HERE ASKED ABOUT VULNERABILITIES. This module has no
       # dependencies at all, which is exactly why it went unasked -- and the
@@ -119,6 +111,126 @@ jobs:
           "$BIN/govulncheck" -format json ./... > /tmp/vuln.json || true
           test -s /tmp/vuln.json || { echo "::error::govulncheck wrote nothing at all"; exit 1; }
           go tool -modfile=tools/vulngate/go.mod vulngate -go "$(go env GOVERSION)" /tmp/vuln.json
+
+  # ⛔ THE WINDOWS SUITE IS SHARDED (mutate#93). Under -race one `go test` of
+  # ./mutsweep took 1800 s there and hit the 30m bound twice (main, and #106)
+  # with no failed assertion; the per-test log showed the cost spread over ~650
+  # tests, none dominant. The bound is NOT raised and no test is skipped: the
+  # same `go test -race -v -timeout 30m` runs, in N jobs, each with a share of
+  # the tests.
+  #
+  # internal/winshard derives the shares from `go test -list` on the runner
+  # itself (so a new test is in a shard with no manual step), balanced by the
+  # measured costs in internal/winshard/costs.txt. It FAILS a shard in which an
+  # assigned test never started, and refuses a plan that leaves a listed test
+  # out, doubles it, or leaves a shard empty. The shard count is a constant in
+  # that package; the matrix below is generated from it. Every shard also
+  # publishes a digest of its plan, and windows-all compares them
+  # (`winshard agree`): six green shards that computed different plans are red.
+  windows-plan:
+    name: windows shard plan
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - id: plan
+        run: go run ./internal/winshard/cmd/winshard matrix >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: build + vet + test (windows-latest, shard ${{ matrix.shard }})
+    needs: windows-plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.windows-plan.outputs.matrix) }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go version
+      # The checks that are not tests run once, in shard 1.
+      - name: gofmt
+        if: matrix.shard == 1
+        run: |
+          drift=$(gofmt -l .)
+          if [ -n "$drift" ]; then echo "::error::not gofmt-clean:"; echo "$drift"; exit 1; fi
+      - name: build
+        run: CGO_ENABLED=0 go build ./...
+      - name: vet
+        if: matrix.shard == 1
+        run: go vet ./...
+      # -v is added by winshard itself: the log carries one "--- PASS (n.ns)"
+      # line per test (mutate#104), and "=== RUN" is how a shard proves it ran
+      # what it was given.
+      - name: test (shard ${{ matrix.shard }} of ${{ needs.windows-plan.outputs.shards }})
+        run: go run ./internal/winshard/cmd/winshard run -shard "${{ matrix.shard }}" -shards "${{ needs.windows-plan.outputs.shards }}" -digest-file "digest-${{ matrix.shard }}.txt" -- -race -timeout 30m
+      # Each shard computes the plan ALONE, on Windows; it publishes a digest of
+      # the whole plan, and windows-all refuses unless all of them are equal
+      # (mutate#108). Uploaded even when the shard failed.
+      - name: publish the plan digest
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: winshard-digest-${{ matrix.shard }}
+          path: digest-${{ matrix.shard }}.txt
+          if-no-files-found: warn
+          retention-days: 7
+      # Same step as the test job's, run once here (shard 1) so Windows keeps
+      # its scan against the Windows standard library.
+      - name: govulncheck, judged by vulngate
+        if: matrix.shard == 1
+        run: |
+          set -eu
+          BIN="$(go env GOPATH)/bin"
+          GOBIN="$BIN" go -C tools/govulncheck install tool
+          "$BIN/govulncheck" -format json ./... > /tmp/vuln.json || true
+          test -s /tmp/vuln.json || { echo "::error::govulncheck wrote nothing at all"; exit 1; }
+          go tool -modfile=tools/vulngate/go.mod vulngate -go "$(go env GOVERSION)" /tmp/vuln.json
+
+  # The check that used to be the whole Windows lane, under its old name, so
+  # that anything which requires "build + vet + test (windows-latest)" still
+  # gets an answer -- and it is red unless EVERY shard (and the plan) passed,
+  # including when one was cancelled or never started.
+  windows-all:
+    name: build + vet + test (windows-latest)
+    needs: [windows-plan, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: every shard passed
+        if: needs.windows-plan.result != 'success' || needs.windows.result != 'success'
+        run: |
+          echo "::error::windows plan=${{ needs.windows-plan.result }} shards=${{ needs.windows.result }}"
+          exit 1
+      # Green shards are not enough: each computed its own plan, so they must
+      # also PROVE they computed the same one. A missing digest is red.
+      - uses: actions/checkout@v7
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+      - uses: actions/setup-go@v7
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v8
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        with:
+          pattern: winshard-digest-*
+          merge-multiple: true
+          path: digests
+      - name: every shard ran one plan
+        if: needs.windows-plan.result == 'success' && needs.windows.result == 'success'
+        run: go run ./internal/winshard/cmd/winshard agree -shards "${{ needs.windows-plan.outputs.shards }}" digests
 
   # ⛔ 100 % OF THE STATEMENTS mutsweep and the in-module packages it imports
   # (internal/atomicwrite). ONE `go test` invocation over both packages, so
