@@ -175,7 +175,7 @@ func buildRemovalRepo(t *testing.T, root string, base, head map[string]string, c
 
 func judged(t *testing.T, work string) verdictOf {
 	t.Helper()
-	v, err := judge(work)
+	v, err := judge(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}

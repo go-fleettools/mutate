@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,9 +24,14 @@ func TestNoCopyGainedIsNoFreshCopyEvenWhereTheNestingChanged(t *testing.T) {
 
 // ledger.go:875. A file of the head state that cannot be read is an error, not a
 // function that calls nothing (which would let a guard stand for a function
-// whose calls were never read).
+// whose calls were never read). A file that is ABSENT is another case: the push
+// deletes it (TestAFileThePushDeletesWithATrailerIsAllowed); here the path is there
+// and is not a file.
 func TestTheCallsOfAFileThatCannotBeReadAreAnError(t *testing.T) {
 	tr := &trees{root: t.TempDir(), parsed: map[string]state{}}
+	if err := os.Mkdir(filepath.Join(tr.root, "gone.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	head := state{"gone.go\x00f": nil}
 	if g, err := tr.callsOf(head, true); err == nil {
 		t.Errorf("a head file nobody can read gave a call graph %+v", g)

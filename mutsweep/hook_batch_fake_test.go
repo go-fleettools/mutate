@@ -105,7 +105,7 @@ func TestAShallowCloneWithoutTheBaseIsRefused(t *testing.T) {
 	if got := strings.TrimSpace(gitIn(t, shallow, "rev-parse", "--is-shallow-repository")); got != "true" {
 		t.Fatalf("the fixture is not shallow: %q", got)
 	}
-	_, err := judge(shallow)
+	_, err := judge(shallow, "")
 	if err == nil || !strings.Contains(err.Error(), "no origin/HEAD, origin/main or origin/master") {
 		t.Fatalf("judge on a shallow clone = %v, want the missing base named", err)
 	}
