@@ -58,6 +58,9 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
 	bases := strings.Fields(string(out))
+	if len(bases) == 0 {
+		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)", shortOid(tip))
+	}
 	if len(bases) != 1 {
 		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have %d merge bases (a criss-cross history), and git would silently pick one: a guard that main added and this branch deletes can be absent from the picked base and from HEAD alike, so the base of the push cannot be told (merge the remote's default branch into the branch, or rebase onto it, and push again)", shortOid(tip), len(bases))
 	}

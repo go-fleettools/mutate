@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+// Review of mutate#104 L1/L2: an answer with ZERO merge bases is refused too (the
+// `!= 1` has a zero half), and it is not called a criss-cross: its own message.
+// Real git exits 1 with no output for unrelated histories, so the empty answer is
+// fed through the gitOut seam.
+func TestZeroMergeBasesAreRefusedWithTheirOwnMessage(t *testing.T) {
+	work := newPushRepo(t)
+	tip := strings.TrimSpace(gitIn(t, work, "rev-parse", "origin/main"))
+	real := gitOut
+	t.Cleanup(func() { gitOut = real })
+	gitOut = func(dir string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "merge-base" {
+			return nil, nil
+		}
+		return real(dir, args...)
+	}
+	_, base, err := hookBaseOf(work, "origin")
+	want := "HEAD and the remote's default branch " + shortOid(tip) + " have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)"
+	if err == nil || err.Error() != want || base != "" {
+		t.Fatalf("base %q, error %v\nwant %q", base, err, want)
+	}
+}
+
 // Review of mutate#104 (repro by the reviewer): in a criss-cross history HEAD and
 // the remote's tip have TWO merge bases. `git merge-base` prints one; if it is the
 // branch-side one, a guard main added (in the other base) and the branch then
