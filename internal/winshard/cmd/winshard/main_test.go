@@ -37,6 +37,10 @@ func TestAFlagThatDoesNotExistIsNamedByTheFlagPackage(t *testing.T) {
 	if code, _, e := call(t, "run", "-bogus"); code != 2 || !strings.Contains(e, "flag provided but not defined: -bogus") {
 		t.Fatalf("code %d err %q", code, e)
 	}
+	// -shard is parsed BEFORE the bad flag: only the parse error stops the run
+	if code, o, e := call(t, "run", "-shard", "1", "-bogus"); code != 2 || o != "" || !strings.Contains(e, "flag provided but not defined: -bogus") || strings.Contains(e, "outside") {
+		t.Fatalf("code %d out %q err %q", code, o, e)
+	}
 	if code, _, e := call(t, "matrix", "-bogus"); code != 2 || !strings.Contains(e, "flag provided but not defined: -bogus") {
 		t.Fatalf("code %d err %q", code, e)
 	}
