@@ -158,3 +158,65 @@ func TestParseCostsRefusesNaNInfAndNegative(t *testing.T) {
 		t.Errorf("zero: %v %v", c, err)
 	}
 }
+
+// listingOf is a runner whose listing holds names and whose run starts them all.
+func listingOf(names []string, runs *[][]string) Runner {
+	return func(args []string, w io.Writer) error {
+		if args[1] == "-list" {
+			fmt.Fprintf(w, "%s\nok  \tp\t0.1s\n", strings.Join(names, "\n"))
+			return nil
+		}
+		if runs != nil {
+			*runs = append(*runs, args)
+		}
+		for _, n := range names {
+			fmt.Fprintf(w, "=== RUN   %s\n", n)
+		}
+		return nil
+	}
+}
+
+// mutate#108 N1: the digest Run returns is the one `agree` compares, so it must
+// be the digest of the plan the shard computed. One shard that listed one more
+// test than the others must make the digests disagree.
+func TestTheDigestRunReturnsTellsTheShardsThatListedDifferentTests(t *testing.T) {
+	var names []string
+	for i := 0; i < 12; i++ {
+		names = append(names, fmt.Sprintf("Test%02d", i))
+	}
+	send := func(extra bool) map[string]string {
+		files := map[string]string{}
+		for s := 1; s <= Shards; s++ {
+			list := names
+			if extra && s == 3 {
+				list = append(append([]string{}, names...), "TestExtra")
+			}
+			d, err := Run(listingOf(list, nil), []string{"./..."}, s, Shards, nil, nil, io.Discard)
+			if err != nil {
+				t.Fatalf("shard %d: %v", s, err)
+			}
+			files[fmt.Sprintf("digest-%d.txt", s)] = DigestFile(s, Shards, d)
+		}
+		return files
+	}
+	if err := Agree(send(false), Shards); err != nil {
+		t.Fatalf("six shards that listed the same tests disagree: %v", err)
+	}
+	err := Agree(send(true), Shards)
+	if err == nil || !strings.Contains(err.Error(), "shard 3 computed plan") {
+		t.Fatalf("shard 3 listed one more test and the shards still agree: %v", err)
+	}
+}
+
+// mutate#108 N2: every go flag reaches the run, not the first one only.
+func TestEveryGoFlagReachesTheRun(t *testing.T) {
+	var runs [][]string
+	flags := []string{"-race", "-tags", "x", "-timeout", "30m"}
+	if _, err := Run(listingOf([]string{"TestA"}, &runs), []string{"./..."}, 1, 1, flags, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"test", "-v", "-race", "-tags", "x", "-timeout", "30m", "-run", RunRegexp([]string{"TestA"}), "p"}
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0], want) {
+		t.Fatalf("run got %q, want %q", runs, want)
+	}
+}

@@ -1,11 +1,90 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// Review of mutate#104 L1/L2: an answer with ZERO merge bases is refused too (the
+// `!= 1` has a zero half), and it is not called a criss-cross: its own message.
+// Real git exits 1 with no output for unrelated histories, so the empty answer is
+// fed through the gitOut seam.
+func TestZeroMergeBasesAreRefusedWithTheirOwnMessage(t *testing.T) {
+	work := newPushRepo(t)
+	tip := strings.TrimSpace(gitIn(t, work, "rev-parse", "origin/main"))
+	real := gitOut
+	t.Cleanup(func() { gitOut = real })
+	gitOut = func(dir string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "merge-base" {
+			return nil, nil
+		}
+		return real(dir, args...)
+	}
+	_, base, err := hookBaseOf(work, "origin")
+	want := "HEAD and the remote's default branch " + shortOid(tip) + " have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)"
+	if err == nil || err.Error() != want || base != "" {
+		t.Fatalf("base %q, error %v\nwant %q", base, err, want)
+	}
+}
+
+// Review of mutate#109 F5: real git answers two unrelated histories with exit
+// status 1 and no output, and that gets the unrelated-histories message too.
+func TestRealUnrelatedHistoriesGetTheUnrelatedHistoriesMessage(t *testing.T) {
+	work := newPushRepo(t)
+	tip := strings.TrimSpace(gitIn(t, work, "rev-parse", "origin/main"))
+	gitIn(t, work, "checkout", "-q", "--orphan", "feature2")
+	gitIn(t, work, "commit", "-q", "-m", "unrelated")
+	_, base, err := hookBaseOf(work, "origin")
+	want := "HEAD and the remote's default branch " + shortOid(tip) + " have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)"
+	if err == nil || err.Error() != want || base != "" {
+		t.Fatalf("base %q, error %v\nwant %q", base, err, want)
+	}
+}
+
+// Review of mutate#109 F2/F5: every other failure of merge-base keeps git's own
+// error, whatever its exit status or whether it spoke.
+func TestAFailureOfMergeBaseOtherThanASilentExit1KeepsGitsOwnError(t *testing.T) {
+	work := newPushRepo(t)
+	tip := strings.TrimSpace(gitIn(t, work, "rev-parse", "origin/main"))
+	gitIn(t, work, "checkout", "-q", "--orphan", "feature2")
+	gitIn(t, work, "commit", "-q", "-m", "unrelated")
+	real := gitOut
+	t.Cleanup(func() { gitOut = real })
+	// the text real git gives: the constant the code looks for is the ending of it
+	_, silent1 := real(work, "merge-base", "--all", "HEAD", tip)
+	if silent1 == nil || !strings.HasSuffix(silent1.Error(), silentExit1) {
+		t.Fatalf("fixture: real git's silent exit 1 reads %v, want it to end with %q", silent1, silentExit1)
+	}
+	_, loud128 := real(work, "rev-parse", "--verify", "nosuch")
+	if loud128 == nil || !strings.Contains(loud128.Error(), "exit status 128: fatal") {
+		t.Fatalf("fixture: want git's exit 128 with its message, got %v", loud128)
+	}
+	cases := map[string]error{
+		"a plain error":          errors.New("git merge-base: boom"),
+		"exit 1 that spoke":      errors.New(silent1.Error() + "fatal: bad object"),
+		"a loud exit 128":        loud128,
+		"a silent exit 128":      errors.New("git merge-base: exit status 128: "),
+		"a signal, nothing said": errors.New("git merge-base: signal: killed: "),
+	}
+	for name, failure := range cases {
+		t.Run(name, func(t *testing.T) {
+			gitOut = func(dir string, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "merge-base" {
+					return nil, failure
+				}
+				return real(dir, args...)
+			}
+			_, base, err := hookBaseOf(work, "origin")
+			want := "HEAD has no merge base with the remote's default branch " + shortOid(tip) + ": " + failure.Error()
+			if err == nil || err.Error() != want || base != "" {
+				t.Fatalf("base %q, error %v\nwant %q", base, err, want)
+			}
+		})
+	}
+}
 
 // Review of mutate#104 (repro by the reviewer): in a criss-cross history HEAD and
 // the remote's tip have TWO merge bases. `git merge-base` prints one; if it is the
