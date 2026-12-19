@@ -703,8 +703,11 @@ func (s source) goTree(dir string) (names, ids []string, err error) {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		if f[1] != "blob" {
-			continue // a directory or a submodule named x.go holds no source file
+		if f[1] != "blob" || f[0] == "120000" {
+			// A directory or a submodule named x.go holds no source file, and a symlink's
+			// blob is its TARGET PATH, not Go: parsed, it would be a parse error that hides
+			// what happened. Left out, the guards of the file it replaced are lost.
+			continue
 		}
 		names, ids = append(names, name), append(ids, f[2])
 	}
@@ -1011,9 +1014,11 @@ func mergeSwept(gone, swept []removal) []removal {
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	// T (a type change: a file that becomes a symlink or a submodule) is listed with M
+	// and D: its guards are gone from the HEAD side, which goTree reads as blobs only.
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {

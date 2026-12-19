@@ -35,7 +35,7 @@ func treeOf(t *testing.T, files map[string]string) (string, string) {
 // ⛔ A directory is a LITERAL pathspec: `:` is the top-of-repository magic and
 // `:(top)x` is `x`, so, read as magic, the package `:` was the repository root and a
 // guard removed in `:/g.go` was never seen (fail-open). A NTFS name cannot hold a
-// colon, so such a tree cannot be checked out on Windows and the test does not apply.
+// colon, so such a tree cannot exist on Windows (git refuses the path there) and the test does not apply.
 func TestADirectoryNamedLikePathspecMagicIsReadLiterally(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a directory named `:` cannot exist on NTFS; the tree cannot be built there")

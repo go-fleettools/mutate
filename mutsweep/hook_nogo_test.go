@@ -44,12 +44,12 @@ func TestAPushWithoutGoFilesAsksGitLittle(t *testing.T) {
 	}
 }
 
-// An empty Go diff skips the ledger only when git gave it: a diff that failed is
-// refused, not read as empty.
+// An empty Go diff still reads the ledger (a Go-free push can owe a dropped swept
+// guard); a diff that failed is refused, not read as empty.
 func TestAFailedGoDiffOfAPushWithoutGoFilesIsRefused(t *testing.T) {
 	work := nogoRepo(t)
 	withGit(t, func(args []string) ([]byte, error, bool) {
-		if len(args) > 1 && args[0] == "diff" && strings.Contains(strings.Join(args, " "), "--diff-filter=MD") {
+		if len(args) > 1 && args[0] == "diff" && strings.Contains(strings.Join(args, " "), "--diff-filter=MDT") {
 			return nil, errors.New("the diff failed"), true
 		}
 		return nil, nil, false
