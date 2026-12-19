@@ -112,3 +112,36 @@ func TestAClauseOfAFunctionWithNoResultYieldsItsGuard(t *testing.T) {
 		t.Errorf("mutation %q, want %q", got, want)
 	}
 }
+
+// typedZero reads a clause of ONE statement: a second one after the return is dead
+// code, and a clause of none has nothing to read. Both are no zero return, by value.
+func TestATypedZeroClauseHoldsExactlyOneStatement(t *testing.T) {
+	fset, f := parsed(t, "package g\n\nfunc F(n int) int {\n\tswitch n {\n\tcase 1:\n\t\treturn 0\n\t\tprintln()\n\tcase 2:\n\tcase 3:\n\t\treturn 0\n\t}\n\treturn 1\n}\n")
+	info := checkedInfo("g", fset, []*ast.File{f})
+	fd := f.Decls[0].(*ast.FuncDecl)
+	rs := resultsIn(fd.Type.Results, info)
+	cl := fd.Body.List[0].(*ast.SwitchStmt).Body.List
+	for i, want := range []bool{false, false, true} {
+		if got := typedZero(cl[i].(*ast.CaseClause), rs, info); got != want {
+			t.Errorf("clause %d: typedZero = %v, want %v", i+1, got, want)
+		}
+	}
+}
+
+// staticZero of an expression the checker recorded nothing on is no answer: the zero
+// TypeAndValue is neither nil, nor a constant, nor a typed literal. The guard keeping
+// this is equivalent to the tests below it (every later branch reads false on the zero
+// value), so the value is what is asserted.
+func TestAnExpressionTheCheckerHasNothingOnIsNoZero(t *testing.T) {
+	fset, f := parsed(t, "package g\n\nfunc F() struct{} { return struct{}{} }\n")
+	info := checkedInfo("g", fset, []*ast.File{f})
+	ret := f.Decls[0].(*ast.FuncDecl).Body.List[0].(*ast.ReturnStmt)
+	rs := resultsIn(f.Decls[0].(*ast.FuncDecl).Type.Results, info)
+	if !staticZero(ret.Results[0], rs[0], info) {
+		t.Fatal("an empty struct literal the checker typed is a zero")
+	}
+	delete(info.Types, ret.Results[0])
+	if staticZero(ret.Results[0], rs[0], info) {
+		t.Error("the same literal, unrecorded, must not be called a zero")
+	}
+}
