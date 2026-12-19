@@ -1112,6 +1112,9 @@ func isBasic(t types.Type) bool {
 // zeroLiteral is a literal that is the zero value of t, "" where none can be spelled
 // (a struct, an array, a type parameter, a type the checker did not resolve).
 func zeroLiteral(t types.Type) string {
+	if t == nil { // a result nobody gave a type: the zero fnResult
+		return ""
+	}
 	if _, generic := t.(*types.TypeParam); generic {
 		return ""
 	}
@@ -1178,6 +1181,9 @@ func altResults(fset *token.FileSet, src []byte, rs []fnResult, ret *ast.ReturnS
 // empty slice or map, a new pointer. A test that reaches the zero default and asserts
 // the result tells it from the zero.
 func nonZeroLiteral(r fnResult, text func(ast.Node) string) string {
+	if r.typ == nil { // a result nobody gave a type: the zero fnResult
+		return ""
+	}
 	// A type parameter's underlying type is its constraint: `any` would take the
 	// empty-interface value below, which a T cannot hold.
 	if _, generic := r.typ.(*types.TypeParam); generic {
