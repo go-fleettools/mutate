@@ -106,7 +106,10 @@ func TestAShallowCloneWithoutTheBaseIsRefused(t *testing.T) {
 		t.Fatalf("the fixture is not shallow: %q", got)
 	}
 	_, err := judge(shallow, "")
-	if err == nil || !strings.Contains(err.Error(), "no origin/HEAD, origin/main or origin/master") {
-		t.Fatalf("judge on a shallow clone = %v, want the missing base named", err)
+	// #104 refuses a shallow clone before looking for a base; either refusal is
+	// the one wanted, silence is not.
+	if err == nil || !(strings.Contains(err.Error(), "is a shallow clone") ||
+		strings.Contains(err.Error(), "no origin/HEAD, origin/main or origin/master")) {
+		t.Fatalf("judge on a shallow clone = %v, want a refusal naming the shallow clone or the missing base", err)
 	}
 }
