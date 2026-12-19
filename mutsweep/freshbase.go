@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// silentExit1 ends the text gitOut gives a git that exited with status 1 and said
+// nothing on stderr: git's plain "no", which `git merge-base` answers for
+// histories with nothing in common. Any other failure (a crash, a bad revision, a
+// signal, an exit 1 that spoke) has another ending and keeps git's own error.
+const silentExit1 = ": exit status 1: "
+
 // hookBaseOf is the repository's root and the merge base of HEAD with the commit
 // the remote's default branch is at NOW, read from the remote and not from the
 // local origin/HEAD.
@@ -54,10 +60,15 @@ func hookBaseOf(dir, remote string) (root, base string, err error) {
 		return root, "", fmt.Errorf("the default branch of %s is at %s, which this clone does not hold: run `git fetch %s` and push again", remote, shortOid(tip), remote)
 	}
 	out, err := gitOut(root, "merge-base", "--all", "HEAD", tip)
-	if err != nil {
+	if err != nil && !strings.HasSuffix(err.Error(), silentExit1) {
 		return root, "", fmt.Errorf("HEAD has no merge base with the remote's default branch %s: %v", shortOid(tip), err)
 	}
+	// Real git answers unrelated histories with exit status 1 and no output; an
+	// exit 0 with no output is the same answer, from a stub or a future git.
 	bases := strings.Fields(string(out))
+	if len(bases) == 0 {
+		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have no merge base (unrelated histories), so the base of the push cannot be told (rebase the branch onto the remote's default branch, and push again)", shortOid(tip))
+	}
 	if len(bases) != 1 {
 		return root, "", fmt.Errorf("HEAD and the remote's default branch %s have %d merge bases (a criss-cross history), and git would silently pick one: a guard that main added and this branch deletes can be absent from the picked base and from HEAD alike, so the base of the push cannot be told (merge the remote's default branch into the branch, or rebase onto it, and push again)", shortOid(tip), len(bases))
 	}
