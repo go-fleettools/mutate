@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,7 +36,11 @@ func TestMain(m *testing.M) {
 	os.RemoveAll(dir)
 	// Exact under any load, unlike a wall time: how many git processes the tests
 	// themselves started to build their fixtures.
-	fmt.Fprintf(os.Stderr, "fixture git processes started by gitIn: %d\n", atomic.LoadInt64(&gitInSpawns))
+	// ⛔ Not when the binary only LISTS tests (-test.list): `go test -list` merges
+	// stderr into the listing, and winshard refuses a line that is no test name.
+	if f := flag.Lookup("test.list"); f == nil || f.Value.String() == "" {
+		fmt.Fprintf(os.Stderr, "fixture git processes started by gitIn: %d\n", atomic.LoadInt64(&gitInSpawns))
+	}
 	if removalTemplatesRoot != "" {
 		os.RemoveAll(removalTemplatesRoot)
 	}
