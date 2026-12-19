@@ -93,11 +93,12 @@ func beginPushLog(common string) error {
 	tmp := filepath.Join(common, fmt.Sprintf("mutsweep-pushes-%d-%d.tmp", os.Getpid(), beginSeq.Add(1)))
 	defer os.Remove(tmp)
 	err := os.WriteFile(tmp, fmt.Appendf(nil, "since %d\n", time.Now().Unix()), 0o644)
-	if err == nil {
-		err = os.Link(tmp, pushLogAt(common))
-		if errors.Is(err, fs.ErrExist) {
-			err = nil
-		}
+	if err != nil {
+		return err
+	}
+	err = os.Link(tmp, pushLogAt(common))
+	if errors.Is(err, fs.ErrExist) {
+		return nil
 	}
 	return err
 }
