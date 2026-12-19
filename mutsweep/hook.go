@@ -49,10 +49,15 @@ package main
 //
 // # WHEN IT CANNOT READ
 //
-// It ALLOWS, and SAYS SO to the user through the hook's systemMessage. About
-// twenty-five sessions share this machine, and a refusal it cannot justify is
-// not a verdict -- but an allowance it does not announce would be the
+// A payload it cannot parse ALLOWS, and SAYS SO to the user through the hook's
+// systemMessage: there is no push it can name to refuse. About twenty-five
+// sessions share this machine, and an allowance it does not announce would be the
 // gate-that-does-nothing again. "Not judged" is printed every time it happens.
+//
+// A push it CAN see but cannot find a base for REFUSES, as unread: the remote
+// cannot be read, its tip is not in the clone, the clone is shallow, there is no
+// history in common, or the line has an option whose effect on the destination
+// the gate does not model (freshbase.go). Only the waiver passes that.
 //
 // # THE WAIVER
 //
@@ -96,6 +101,12 @@ type push struct {
 	// (`git commit`, …). The hook runs BEFORE the line, so it would judge the
 	// HEAD from before that commit: an empty diff, allowed in silence. #26.
 	moved string
+	// remote is the remote the line names (`gitpush -u fork x`: fork), empty when
+	// it names none. The base of the judgment is read from THAT remote.
+	remote string
+	// remoteErr is why the line's destination cannot be read the way git reads it
+	// (an option the gate does not model): the push is refused as unread.
+	remoteErr error
 	// args is what follows `gitpush`, words joined by a space: what the push names
 	// is the evidence of what was published (pushlog.go).
 	args string
@@ -199,7 +210,9 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " "), refsMoved: refsMoved})
+			// the same words recordPush reads: a redirection is the shell's, not the remote
+			remote, rerr := remoteOf(dropRedirections(f))
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " "), refsMoved: refsMoved, remote: remote, remoteErr: rerr})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
@@ -333,9 +346,9 @@ func judgedFiles(list []byte) []string {
 }
 
 // judge reads what a push from dir would send and decides each file.
-func judge(dir string) (verdictOf, error) {
+func judge(dir, remote string) (verdictOf, error) {
 	v := verdictOf{refused: map[string][]string{}, only: map[string][]string{}}
-	root, base, err := baseOf(dir)
+	root, base, err := hookBaseOf(dir, remote)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -351,8 +364,16 @@ func judge(dir string) (verdictOf, error) {
 	return v, nil
 }
 
-// baseOf is the repository's root and the merge base of HEAD with the remote's
-// default branch.
+// baseOf is the repository's root and the merge base of HEAD with the LOCAL
+// memory of the remote's default branch (origin/HEAD, origin/main, origin/master).
+//
+// ⚠ It is NOT what the gate judges a push against: hookBaseOf is (fresh, from the
+// remote the push goes to). It is kept for the SWEEP side (noteBranch), which runs
+// offline and files, in the branch ledger, the refusals of the lines a sweep asked
+// about. A memory older than the remote's true tip only moves the base back, so
+// more lines count as the branch's and MORE are filed: a superset of what the gate
+// will ask, never fewer. The remaining direction (a local ref AHEAD of the remote,
+// which needs the remote rewound) is not covered, and is stated here, not hidden.
 func baseOf(dir string) (root, base string, err error) {
 	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -372,9 +393,9 @@ func baseOf(dir string) (root, base string, err error) {
 // the working tree (what `git commit -a` would take). The trailers are the ones of
 // base..HEAD, so a trailer written by that same command's commit is not seen: the
 // remedy is to commit first and push as a command of its own.
-func judgeRemovals(dir string) (verdictOf, error) {
+func judgeRemovals(dir, remote string) (verdictOf, error) {
 	v := verdictOf{}
-	root, base, err := baseOf(dir)
+	root, base, err := hookBaseOf(dir, remote)
 	v.root = root
 	if err != nil {
 		return v, err
@@ -835,8 +856,12 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		absorb(verdictOf{failed: []string{"in " + ps.dir + ": " + err.Error()}}, ps.skip)
 	}
 	for _, ps := range pushes {
+		if ps.remoteErr != nil {
+			unjudgeable(ps, ps.remoteErr)
+			continue
+		}
 		if ps.moved != "" {
-			if v, err := judgeRemovals(ps.dir); err != nil {
+			if v, err := judgeRemovals(ps.dir, ps.remote); err != nil {
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
@@ -855,7 +880,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 				"  gitpush …")
 			continue
 		}
-		v, err := judge(ps.dir)
+		v, err := judge(ps.dir, ps.remote)
 		if err != nil {
 			unjudgeable(ps, err)
 			continue

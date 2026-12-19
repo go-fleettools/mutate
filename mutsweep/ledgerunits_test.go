@@ -78,7 +78,7 @@ func TestTheWorkingTreeSideOfAPush(t *testing.T) {
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestTheWorkingTreeSideOfAPush(t *testing.T) {
 	if err := os.Mkdir(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	v, err = judgeRemovals(work)
+	v, err = judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestAPushWithNoCommitHoldsNothing(t *testing.T) {
 	ciPut(t, work, "o.go", ciBaseDraft)
 	ciSweep(t, work, "o.go", ciBaseDraft)
 	ciPut(t, work, "o.go", ciBase)
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}

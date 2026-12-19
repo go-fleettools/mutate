@@ -259,7 +259,7 @@ func TestADirectoryDeletedInTheWorkingTreeIsEmpty(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(work, "sub")); err != nil {
 		t.Fatal(err)
 	}
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil || len(v.removed) != 1 {
 		t.Errorf("removed %q, err %v", removedOf(v), err)
 	}

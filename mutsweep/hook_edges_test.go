@@ -134,12 +134,12 @@ func TestWhereTheGateCannotReadItSaysNotJudged(t *testing.T) {
 		work := newPushRepo(t)
 		gitIn(t, work, "remote", "remove", "origin")
 		code, msg, why := hookOn(t, work, "gitpush")
-		if code != 2 || !strings.Contains(why, "git said") || !strings.Contains(why, "origin/main") || !strings.Contains(why, "MUTSWEEP_SKIP=1") {
+		if code != 2 || !strings.Contains(why, "git said") || !strings.Contains(why, "remote's default branch cannot be read") || !strings.Contains(why, "MUTSWEEP_SKIP=1") {
 			t.Errorf("exit %d, %q, %q", code, msg, why)
 		}
 		// The explicit waiver passes it, said.
 		code, msg, why = hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
-		if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED, WAIVED by MUTSWEEP_SKIP=1: in ") || !strings.Contains(msg, "origin/main") {
+		if code != 0 || why != "" || !strings.Contains(msg, "NOT JUDGED, WAIVED by MUTSWEEP_SKIP=1: in ") || !strings.Contains(msg, "remote's default branch cannot be read") {
 			t.Errorf("waived: exit %d, %q, %q", code, msg, why)
 		}
 	})

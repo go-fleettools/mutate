@@ -71,8 +71,16 @@ jobs:
       # killed mid-test (run 47770633151, 2026-12-07) — a timeout, not a
       # failed assertion. 30m restores headroom; cutting the git calls per
       # test is the real fix and is tracked as a follow-up.
+      #
+      # -v on Windows ONLY, so the job log carries one "--- PASS (n.ns)" line
+      # per test: the 30m timeout there was never attributable to a test
+      # because the log held no per-test time (mutate#104).
       - name: test
+        if: runner.os != 'Windows'
         run: go test -race -timeout 30m ./...
+      - name: test (verbose, per-test times)
+        if: runner.os == 'Windows'
+        run: go test -race -v -timeout 30m ./...
 
       # ⛔ NOTHING HERE ASKED ABOUT VULNERABILITIES. This module has no
       # dependencies at all, which is exactly why it went unasked -- and the
