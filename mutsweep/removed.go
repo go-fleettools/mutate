@@ -427,10 +427,8 @@ func (r *resolver) method(c *ast.CallExpr) string {
 			break
 		}
 	}
-	sel, ok := fun.(*ast.SelectorExpr)
-	if !ok {
-		return ""
-	}
+	// Anything but a selector leaves sel nil, which the checker recorded nothing for.
+	sel, _ := fun.(*ast.SelectorExpr)
 	if s := r.info.Selections[sel]; s == nil || len(s.Index()) > 1 {
 		return ""
 	}
