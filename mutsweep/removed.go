@@ -55,17 +55,22 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a bare call names the plain function of that name. A selector call
-//     (`e.helper()`) is followed only to the method the type checker resolves it to
-//     among the built files of the package, by receiver and name. What the checker
-//     cannot show is followed to NOTHING, so the guard moved there is a removal and
-//     the trailer is the remedy: a method of an imported type or variable, an
-//     interface method, a func field, a method promoted through an embedded field,
-//     and every selector call of a package whose checker fails or is over budget
-//     (an error elsewhere in the package does not matter). The imports are not
-//     read, so a receiver of an imported type is never a method of the package's.
-//     The counters are per function (receiver and name): two functions of one
-//     name share none, and a method with one copy per platform is one method.
+//   - a call is followed to the ONE declaration the type checker resolves it to
+//     among the built files of the package: a bare call to a plain function, a
+//     selector call (`e.helper()`) to a method, by receiver and name. What the
+//     checker cannot show is followed to NOTHING, so the guard moved there is a
+//     removal and the trailer is the remedy: a method of an imported type or
+//     variable, an interface method, a func field, a method promoted through an
+//     embedded field, a local closure or an element of a local, and every selector
+//     call of a package whose checker fails or is over budget (an error elsewhere
+//     in the package does not matter). The imports are not read, so a receiver of
+//     an imported type is never a method of the package's.
+//     A function with one copy per platform is answered for by the copy the native
+//     build includes: a copy in a file the build leaves out, or of another package
+//     name, is another declaration. The counters are per declaration, and what a
+//     function that vanished held is netted against what a new one holds before it
+//     is called new (a rename, a function made a method). A call from a file the
+//     build leaves out follows only the plain function of that name in its file.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -158,6 +163,7 @@ func (r ref) id() string { return r.cond + "\x00" + r.body }
 type fnRefusals struct {
 	bare  string // the name a call spells
 	key   string // funcKey: what a trailer names, and what tells a method from a function of its name
+	file  string // the file it is declared in, as the package's map names it
 	refs  []ref
 	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
@@ -407,29 +413,41 @@ type resolver struct {
 	fset  *token.FileSet
 	files map[string]*ast.File // repo-relative name -> the file the checker read
 	info  *types.Info
-	keys  map[token.Pos]string // where a function is named -> funcKey
+	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
 }
 
-// method is the funcKey of the declared method the selector call c runs, or "" when it
+// calledExpr is what a call calls, without its parentheses and the instantiation or
+// index applied to it: check[0](n) calls check, f[T](x) calls f.
+func calledExpr(fun ast.Expr) ast.Expr {
+	for {
+		fun = ast.Unparen(fun)
+		switch f := fun.(type) {
+		case *ast.IndexExpr:
+			fun = f.X
+		case *ast.IndexListExpr:
+			fun = f.X
+		default:
+			return fun
+		}
+	}
+}
+
+// callee is the declaration the call c runs, as "<file>\x00<funcKey>", or "" when it
 // runs none the checker can show: a function of an import, a method of an imported
 // type (its package is not read, so the type is invalid and nothing is recorded), an
 // interface method, a field of function type, a method value called through a local.
 // A method promoted through an embedded field is not followed either: the checker
 // does not see an imported embedded type, so a promoted name could be the wrong one.
-func (r *resolver) method(c *ast.CallExpr) string {
-	fun := ast.Unparen(c.Fun)
-	for {
-		if ix, ok := fun.(*ast.IndexExpr); ok {
-			fun = ast.Unparen(ix.X)
-		} else if il, ok := fun.(*ast.IndexListExpr); ok {
-			fun = ast.Unparen(il.X)
-		} else {
-			break
+// It is the one declaration, in its own file: a copy in a file the build leaves out
+// is another declaration.
+func (r *resolver) callee(c *ast.CallExpr) string {
+	switch f := calledExpr(c.Fun).(type) {
+	case *ast.SelectorExpr:
+		if s := r.info.Selections[f]; s == nil || len(s.Index()) > 1 {
+			return ""
 		}
-	}
-	// Anything but a selector leaves sel nil, which the checker recorded nothing for.
-	sel, _ := fun.(*ast.SelectorExpr)
-	if s := r.info.Selections[sel]; s == nil || len(s.Index()) > 1 {
+	case *ast.Ident:
+	default:
 		return ""
 	}
 	fn := calleeOf(r.info, c)
@@ -440,23 +458,26 @@ func (r *resolver) method(c *ast.CallExpr) string {
 }
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
-// excepted. A bare call spells a plain function. A selector call is "\x00" and the
-// funcKey of the method it runs when res (nil: none) resolves it, and ".name"
-// otherwise, which names nothing: it is never followed.
+// excepted. With res (nil: none) a call is "\x00" and the file and funcKey of the
+// declaration it runs, and ".name", which names nothing and is never followed, when
+// the checker does not show one. Without res a call spells a bare name, followed to
+// the plain function of that name in the same file, or ".name".
 func bodyCalls(fd *ast.FuncDecl, res *resolver) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
-		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+		if id, ok := calledExpr(c.Fun).(*ast.Ident); ok && locals[id.Name] {
 			return // a local closure or parameter, not the package's function
 		}
+		name := calleeName(c.Fun)
 		if res != nil {
-			if k := res.method(c); k != "" {
-				out = append(out, "\x00"+k)
-				return
+			if k := res.callee(c); k != "" {
+				name = "\x00" + k
+			} else if !strings.HasPrefix(name, ".") {
+				name = "." + name
 			}
 		}
-		out = append(out, calleeName(c.Fun))
+		out = append(out, name)
 	})
 	return out
 }
@@ -547,50 +568,84 @@ func take(refs *[]ref, ok func(ref) bool) bool {
 	return false
 }
 
-// freshConds counts, per function (its key: receiver and name) and condition, the
-// refusals the head has beyond the base: what a callee ADDED, as opposed to what it
-// always had. Two functions that share a name share nothing.
+// freshConds counts, per declaration (its file and key: receiver and name) and
+// condition, the refusals the head has beyond the base: what a callee ADDED, as
+// opposed to what it always had. Two declarations share nothing, not a name and not a
+// platform copy. A condition that a base function had and that no function of the
+// head has under that key any more (the receiver renamed, a function made a method)
+// is moved, not added: it is netted against the declarations new in the head.
 func freshConds(base, head pkgFuncs) map[string]int {
 	count := map[string]int{}
-	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
-		for _, fns := range pkg {
-			for _, fn := range fns {
-				for _, r := range fn.refs {
-					count[fn.key+"\x00"+r.cond] += sign
+	gone := map[string]int{} // condition -> how many of a vanished base function
+	for file, fns := range base {
+		for key, fn := range fns {
+			for _, r := range fn.refs {
+				count[file+"\x00"+key+"\x00"+r.cond]--
+				if head[file][key] == nil {
+					gone[r.cond]++
 				}
+			}
+		}
+	}
+	var added []string
+	for file, fns := range head {
+		for key, fn := range fns {
+			for _, r := range fn.refs {
+				count[file+"\x00"+key+"\x00"+r.cond]++
+			}
+			if base[file][key] == nil {
+				added = append(added, file+"\x00"+key)
+			}
+		}
+	}
+	slices.Sort(added)
+	for _, id := range added {
+		file, key, _ := strings.Cut(id, "\x00")
+		for _, r := range head[file][key].refs {
+			if k := id + "\x00" + r.cond; gone[r.cond] > 0 && count[k] > 0 {
+				gone[r.cond]--
+				count[k]--
 			}
 		}
 	}
 	return count
 }
 
+// declOf is the declaration a call names, or nil. "\x00", the file and the key name
+// the one declaration the type checker resolved, in the file it is in; a bare name
+// (a file the checker did not read) names the plain function of that name in the
+// caller's own file; ".name" names nothing and is not followed.
+func declOf(name string, caller *fnRefusals, head pkgFuncs) *fnRefusals {
+	if rest, ok := strings.CutPrefix(name, "\x00"); ok {
+		file, key, _ := strings.Cut(rest, "\x00")
+		return head[file][key]
+	}
+	if strings.HasPrefix(name, ".") {
+		return nil
+	}
+	return head[caller.file][name]
+}
+
 // newCallee is the conditions of the refusals that every function fn calls,
-// transitively, among the package's, has ADDED (see freshConds). A bare call names
-// the plain function of that name; "\x00" and a key names the method the type checker
-// resolved; ".name" names nothing and is not followed.
-func newCallee(fn *fnRefusals, byKey map[string][]*fnRefusals, fresh map[string]int) map[string]int {
+// transitively, among the package's, has ADDED (see freshConds).
+func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]int {
 	left := maps.Clone(fresh)
 	got := map[string]int{}
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			if strings.HasPrefix(name, ".") {
+			c := declOf(name, queue[0], head)
+			if c == nil || seen[c] {
 				continue
 			}
-			// A plain function's key is its name, a method's holds a dot: one lookup.
-			for _, c := range byKey[strings.TrimPrefix(name, "\x00")] {
-				if seen[c] {
-					continue
+			seen[c] = true
+			for _, r := range c.refs {
+				if k := c.file + "\x00" + c.key + "\x00" + r.cond; left[k] > 0 {
+					left[k]--
+					got[r.cond]++
 				}
-				seen[c] = true
-				for _, r := range c.refs {
-					if k := c.key + "\x00" + r.cond; left[k] > 0 {
-						left[k]--
-						got[r.cond]++
-					}
-				}
-				queue = append(queue, c)
 			}
+			queue = append(queue, c)
 		}
 	}
 	return got
@@ -645,11 +700,9 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
-	byKey := map[string][]*fnRefusals{} // every file's copy of one function: platform twins
-	var pool []ref                      // the refusals of functions the base did not have
+	var pool []ref // the refusals of functions the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
-			byKey[fn.key] = append(byKey[fn.key], fn)
 			if base[f][key] == nil {
 				pool = append(pool, fn.refs...)
 			}
@@ -672,7 +725,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			continue
 		}
 		spare := slices.Clone(now.refs)
-		helped := newCallee(now, byKey, fresh)
+		helped := newCallee(now, head, fresh)
 		var unmatched []ref
 		for _, b := range was.refs {
 			switch {
@@ -690,7 +743,13 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 
 // source is where a package is read from: a git ref's tree, or, with ref "", the
 // working tree.
-type source struct{ root, ref string }
+//
+// plain says the calls of what is read are not: the refusals are, and no type check
+// runs. The base side is read so, as only the pushed side's calls are followed.
+type source struct {
+	root, ref string
+	plain     bool
+}
 
 // names lists the entries of dir, repo-relative.
 func (s source) names(dir string) ([]string, error) {
@@ -908,7 +967,7 @@ func (m pkgMemo) pkgOf(s source, dir string) (pkgRead, error) {
 	if s.ref == "" { // the working tree is not a fixed thing
 		return pkgOf(s, dir)
 	}
-	k := s.root + "\x00" + s.ref + "\x00" + dir
+	k := s.root + "\x00" + s.ref + "\x00" + strconv.FormatBool(s.plain) + "\x00" + dir
 	if e, ok := m[k]; ok {
 		return e.pkg, e.err
 	}
@@ -961,7 +1020,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		name := path.Join(dir, path.Base(n))
 		if f, err := parser.ParseFile(fset, name, all[n], parser.ParseComments); err == nil {
 			parsed[n] = f
-			byPkg[f.Name.Name] = append(byPkg[f.Name.Name], f)
+			if !s.plain { // the calls of this side are not read: nothing to check
+				byPkg[f.Name.Name] = append(byPkg[f.Name.Name], f)
+			}
 		}
 	}
 	resolvers := map[string]*resolver{} // file -> the resolver of its package
@@ -984,7 +1045,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 				res.files[path.Join(dir, path.Base(n))] = f
 				for _, d := range f.Decls {
 					if fd, ok := d.(*ast.FuncDecl); ok {
-						res.keys[fd.Name.Pos()] = funcKey(fd)
+						res.keys[fd.Name.Pos()] = n + "\x00" + funcKey(fd)
 					}
 				}
 			}
@@ -1003,6 +1064,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 			continue
 		}
+		for _, fr := range funcs {
+			fr.file = n
+		}
 		out.funcs[n], out.src[n] = funcs, all[n]
 	}
 	return out, nil
@@ -1016,6 +1080,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 // of the branch asked about is judged on its own, by content (ledger.go).
 func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
+	was.plain = true
 	old, err := memo.pkgOf(was, dir)
 	if err != nil {
 		return nil, false, err
@@ -1172,7 +1237,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	var gone []removal
 	memo := pkgMemo{}
 	for _, f := range judgedFilesZ(string(list)) {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, memo)
+		g, broken, err := removalsIn(source{root: v.root, ref: base}, source{root: v.root, ref: head}, f, memo)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file

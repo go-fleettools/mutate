@@ -107,7 +107,7 @@ func TestAForeignLsTreeEntryIsStillRefused(t *testing.T) {
 				}
 				return nil, nil, false
 			})
-			_, _, err := source{"/nowhere", "HEAD"}.goTree("p")
+			_, _, err := source{root: "/nowhere", ref: "HEAD"}.goTree("p")
 			if err == nil || !strings.Contains(err.Error(), "is not in") {
 				t.Errorf("err = %v, want the foreign entry refused", err)
 			}
@@ -144,7 +144,7 @@ func TestAnEmptyLsTreeEntryBetweenTwoNULsIsRefused(t *testing.T) {
 		}
 		return nil, nil, false
 	})
-	_, _, err := source{"/nowhere", "HEAD"}.goTree("g")
+	_, _, err := source{root: "/nowhere", ref: "HEAD"}.goTree("g")
 	if err == nil || !strings.Contains(err.Error(), `entry "" is not`) {
 		t.Errorf("err = %v, want the empty entry refused", err)
 	}

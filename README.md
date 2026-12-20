@@ -925,15 +925,20 @@ reason without rewriting history.
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as
   an edit (the new one is swept and must be held, the deletion is not seen);
-* a bare call names the plain function of that name. A selector call
-  (`e.helper()`) is followed only to the method the type checker resolves it to
-  in the package's built files, by receiver and name. What it cannot show is
+* a call is followed to the one declaration the type checker resolves it to, in
+  the package's built files: a bare call to a plain function, a selector call
+  (`e.helper()`) to a method, by receiver and name. What it cannot show is
   followed to nothing, so a guard moved there is a removal (a trailer answers
   it): a method of an imported type or variable, an interface method, a func
-  field, a method promoted through an embedded field, and every selector call of
-  a package whose checker fails or is over its time budget (a type error
-  elsewhere in the package does not matter). The counters are per function
-  (receiver and name), and one method with a copy per platform counts as one;
+  field, a method promoted through an embedded field, a local closure or an
+  element of a local, and every selector call of a package whose checker fails
+  or is over its time budget (a type error elsewhere in the package does not
+  matter). A function with one copy per platform is answered for by the copy the
+  native build includes, and only by that one: a copy in a file the build leaves
+  out, or in a file of another package name, is another declaration and answers
+  for nothing. The counters are per declaration. What a function that vanished
+  held is netted against what a new function holds before it is called new, so
+  a rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);
