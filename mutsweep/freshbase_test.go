@@ -111,7 +111,7 @@ func TestAHeadWithNoHistoryInCommonWithTheRemoteRefusesThePush(t *testing.T) {
 	gitIn(t, work, "checkout", "-q", "--orphan", "feature2")
 	gitIn(t, work, "commit", "-q", "-m", "unrelated")
 	code, out, errOut := hookOn(t, work, "gitpush origin feature2")
-	if code != 2 || !strings.Contains(out+errOut, "no merge base") {
+	if code != 2 || !strings.Contains(out+errOut, "have no merge base (unrelated histories)") {
 		t.Fatalf("exit %d, want 2 naming the missing merge base\n%s%s", code, out, errOut)
 	}
 }

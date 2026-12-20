@@ -98,6 +98,7 @@ func TestAFailedFileListIsNotJudgedSilently(t *testing.T) {
 func TestAFileHeadCannotShowIsNotJudgedSilently(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
+	failBlobsFrom(t, 1, "no such blob") // a blob git cannot show, cat-file cannot read either
 	withGit(t, func(args []string) ([]byte, error, bool) {
 		if len(args) > 0 && args[0] == "show" {
 			return nil, errors.New("no such blob"), true

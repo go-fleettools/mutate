@@ -224,6 +224,18 @@ func TestRunWritesTheDigestFile(t *testing.T) {
 	}
 }
 
+// mutate#108 N2: the file names the shard that wrote it, not shard 1.
+func TestTheDigestFileNamesItsOwnShard(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "digest-2.txt")
+	if code, _, e := runWith(t, goodRunner, "run", "-shard", "2", "-shards", "2", "-pkgs", "p", "-digest-file", f); code != 0 {
+		t.Fatalf("code %d err %q", code, e)
+	}
+	b, err := os.ReadFile(f)
+	if err != nil || !strings.HasPrefix(string(b), "winshard-plan shard=2 shards=2 digest=") {
+		t.Fatalf("digest file %q err %v", b, err)
+	}
+}
+
 func runWith(t *testing.T, r winshard.Runner, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errw bytes.Buffer
