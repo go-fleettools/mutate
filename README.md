@@ -294,6 +294,20 @@ a red suite. A `HUNG` mutant keeps the per-mutant timeout behaviour.
   test` are read too, as are `go1.N`, `go1.NrcM`, `gotip`, `GO.EXE` and
   `gotest`. A `TestMain` that calls `os.Exit(1)` (a database that cannot be
   reached) prints a package `FAIL` line like `log.Fatal`, and reads as caught.
+  A `-exec` runner that FAILS (it exits 75 because its host is lost, it is
+  not executable, its file is gone) leaves no test output, and `go test`
+  itself prints the runner's error and then the package `FAIL` line
+  ([`cmd/go/internal/test/test.go`](https://github.com/golang/go/blob/master/src/cmd/go/internal/test/test.go),
+  the `fmt.Fprintf(cmd.Stdout, "%s\n", err)` just before the
+  `"%sFAIL\t%s\t%s\n"` line). A package `FAIL` line directly preceded by
+  `exit status N` is therefore not evidence of a failed test when N is in
+  `-unread-exit`, or is suspect (64-78, 126 and above) and not in
+  `-caught-exit`; nor is one directly preceded by a `fork/exec …:` start
+  error. Such a mutant is **UNREAD** and the reason names the status. A
+  printed `--- FAIL:` stays a verdict, and so does another package that
+  failed with an ordinary status. One ambiguity, taken in the safe
+  direction: a `TestMain` that calls `os.Exit(75)` without printing anything
+  prints the same two lines, and reads as UNREAD.
   Any other wrapper (a shell script that exits 1 on any error, `make`)
   is not read and is trusted. Behind `go run`, a child's `exit status 1` needs
   the same evidence as `go test` (a wrapper's build error or crash exits 1 too):

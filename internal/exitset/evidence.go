@@ -127,6 +127,10 @@ var goVersioned = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$
 // every run. ShowsFailure and EndedBySignal answer from what passed through.
 type Capped struct {
 	Head, Tail int
+	// Runner says whether `exit status N`, printed right before a package FAIL
+	// line, is the -exec runner's (see RunnerStatus). nil: none is. A `fork/exec`
+	// start error before the FAIL line is a runner's whatever Runner says.
+	Runner     func(status int) bool
 	head, tail []byte
 	skipped    int
 	seen       seen
@@ -144,16 +148,78 @@ const maxCarry = 64 << 10
 // seen is what the output has shown so far.
 type seen struct {
 	failedOutput, failedTest, panic, fatal, timedOut, pkgFail, signal bool
+	// runner is what the -exec runner's failure looked like (`exit status 75`, or a
+	// `fork/exec` start error) on the line right before a package FAIL line; empty
+	// when no package FAIL line had one. Such a FAIL line is not in pkgFail.
+	runner string
 }
 
-func (s *seen) feed(b []byte) {
+// feed reads b. Only the package FAIL lines that END after from are classified:
+// the bytes before it were read by an earlier call (the carry of Capped), and a
+// FAIL line seen again without the line that preceded it would read as an ordinary
+// one. isRunner says whether `exit status N` is a runner's status; nil says none.
+func (s *seen) feed(b []byte, from int, isRunner func(int) bool) {
 	s.failedOutput = s.failedOutput || failedOutput.Match(b)
 	s.failedTest = s.failedTest || failedTest.Match(b)
 	s.panic = s.panic || panicLine.Match(b)
 	s.fatal = s.fatal || fatalLine.Match(b)
 	s.timedOut = s.timedOut || timedOut.Match(b)
-	s.pkgFail = s.pkgFail || pkgFail.Match(b)
 	s.signal = s.signal || signalLine.Match(b)
+	for _, m := range pkgFail.FindAllIndex(b, -1) {
+		if m[1] <= from {
+			continue
+		}
+		if what := runnerLineBefore(b, m[0], isRunner); what != "" {
+			s.runner = what
+		} else {
+			s.pkgFail = true
+		}
+	}
+}
+
+// runnerLineBefore returns the runner failure printed on the line directly before
+// the line that holds the match at i, or "".
+//
+// ⛔ cmd/go prints it itself (cmd/go/internal/test/test.go, runTestActor, the else
+// branch after the run: `fmt.Fprintf(cmd.Stdout, "%s\n", err)` when the error is
+// not an *exec.ExitError, not Exited(), or the test printed nothing, then
+// `FAIL\t<pkg>\t<time>`). With `-exec lost.sh` exiting 75 that is
+// `exit status 75`; with an -exec file that cannot be started it is
+// `fork/exec PATH: permission denied`. Both stand for a test binary that never
+// reported anything: the FAIL line says nothing about the code.
+func runnerLineBefore(b []byte, i int, isRunner func(int) bool) string {
+	ls := bytes.LastIndexByte(b[:i], '\n') + 1 // start of the line holding the match
+	if ls == 0 {
+		return ""
+	}
+	end := ls - 1 // the '\n' that ends the line before
+	line := b[bytes.LastIndexByte(b[:end], '\n')+1 : end]
+	line = bytes.TrimSuffix(line, []byte("\r"))
+	m := runnerLine.FindSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	if len(m[1]) == 0 { // a start error
+		return string(m[2])
+	}
+	n, err := strconv.Atoi(string(m[1]))
+	if err != nil || isRunner == nil || !isRunner(n) {
+		return ""
+	}
+	return "exit status " + string(m[1])
+}
+
+// RunnerStatus says whether `exit status n`, printed by go test right before a
+// package FAIL line, is the -exec runner's and not the test binary's: n is in the
+// unread set, or is a status a runner uses for something else than a failed test
+// (Suspect) and no -caught-exit names it.
+//
+// ⚠ A test binary can exit with such a status itself (a TestMain that calls
+// os.Exit(75)) and print nothing, which is the only case cmd/go prints `exit
+// status N` for. That is read UNREAD as well, the safe direction: an UNREAD answer
+// never certifies a guard, and the sweep records it as a survivor to look at.
+func RunnerStatus(n int, caught, unread Set) bool {
+	return unread[n] || (Suspect(n) && !caught[n])
 }
 
 func (s *seen) showsFailure() bool {
@@ -185,6 +251,11 @@ func (c *Capped) ShowsFailure() bool {
 	return s.showsFailure()
 }
 
+// RunnerFailure returns the -exec runner failure that stood right before a package
+// FAIL line (`exit status 75`, `fork/exec PATH: permission denied`), the last one,
+// or "" when there was none.
+func (c *Capped) RunnerFailure() string { return c.seen.runner }
+
 // EndedBySignal is EndedBySignal of the whole stream written.
 func (c *Capped) EndedBySignal() bool {
 	s := c.seen
@@ -194,7 +265,7 @@ func (c *Capped) EndedBySignal() bool {
 
 func (c *Capped) scan(p []byte) {
 	buf := append(append(make([]byte, 0, len(c.carry)+len(p)), c.carry...), p...)
-	c.seen.feed(buf)
+	c.seen.feed(buf, len(c.carry), c.Runner)
 	// New carry: the incomplete last line and the complete line before it.
 	last := bytes.LastIndexByte(buf, '\n') + 1 // start of the incomplete line
 	prev := 0
@@ -267,6 +338,9 @@ var (
 	// event. It has a duration: `FAIL pkg [build failed]` and `[setup failed]` do
 	// not, so a package that never ran a test is not matched.
 	pkgFail = regexp.MustCompile(`(?m)(?:^|"Output":")FAIL(?:\t|\\t)\S+(?:\t|\\t)[0-9.]+s`)
+	// The line go test prints about a failed -exec runner, in text or in a -json
+	// event: `exit status N` (1) or a `fork/exec PATH: reason` start error (2).
+	runnerLine = regexp.MustCompile(`(?:^|"Output":")(?:exit status ([0-9]+)|(fork/exec [^\n]+?: [^\n]+?))(?:\\n"(?:,"[A-Za-z]+":[^,}]+)*\})?$`)
 	// The line go prints when the test binary was ended by a signal (SIGKILL).
 	//
 	// ⛔ The text is the exec.ExitError of the test binary, which go test prints on a
@@ -305,11 +379,23 @@ var (
 //
 // For a stream that went through Capped, use Capped.ShowsFailure: this reads only
 // the bytes it is given.
-func ShowsFailure(out []byte) bool {
+func ShowsFailure(out []byte) bool { return ShowsFailureWith(out, nil) }
+
+// ShowsFailureWith is ShowsFailure for a reader that knows which `exit status N`
+// lines are a runner's (see RunnerStatus): a package FAIL line right after one is
+// no evidence. It is what Capped.ShowsFailure answers for the same bytes.
+func ShowsFailureWith(out []byte, isRunner func(int) bool) bool {
 	var s seen
-	s.feed(out)
+	s.feed(out, 0, isRunner)
 	s.signal = s.signal || signalAtEnd.Match(out)
 	return s.showsFailure()
+}
+
+// RunnerFailureIn is Capped.RunnerFailure of the bytes it is given.
+func RunnerFailureIn(out []byte, isRunner func(int) bool) string {
+	var s seen
+	s.feed(out, 0, isRunner)
+	return s.runner
 }
 
 // EndedBySignal says whether the output shows the test binary was ended by a
@@ -317,7 +403,7 @@ func ShowsFailure(out []byte) bool {
 // nothing about the code, whatever else (a `[build failed]` line) it printed.
 func EndedBySignal(out []byte) bool {
 	var s seen
-	s.feed(out)
+	s.feed(out, 0, nil)
 	s.signal = s.signal || signalAtEnd.Match(out)
 	return s.endedBySignal()
 }
