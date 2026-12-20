@@ -55,12 +55,17 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions: a bare call
-//     names a plain function, a selector call (`e.helper()`) a method, and a selector
-//     whose qualifier no declaration binds and no built file declares at package
-//     level is an import, which is never a callee. The receiver's type is not
-//     known, so two methods of one name are ambiguous and neither is followed: a
-//     guard moved into one of them is then a removal, the trailer is the remedy.
+//   - a bare call names the plain function of that name. A selector call
+//     (`e.helper()`) is followed only to the method the type checker resolves it to
+//     among the built files of the package, by receiver and name. What the checker
+//     cannot show is followed to NOTHING, so the guard moved there is a removal and
+//     the trailer is the remedy: a method of an imported type or variable, an
+//     interface method, a func field, a method promoted through an embedded field,
+//     and every selector call of a package whose checker fails or is over budget
+//     (an error elsewhere in the package does not matter). The imports are not
+//     read, so a receiver of an imported type is never a method of the package's.
+//     The counters are per function (receiver and name): two functions of one
+//     name share none, and a method with one copy per platform is one method.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -152,13 +157,11 @@ func (r ref) id() string { return r.cond + "\x00" + r.body }
 // fnRefusals is one function's refusals and what it calls.
 type fnRefusals struct {
 	bare  string // the name a call spells
+	key   string // funcKey: what a trailer names, and what tells a method from a function of its name
 	refs  []ref
-	calls []string // the names it calls
+	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
-	// method is a function with a receiver: the only kind a selector call (".m")
-	// can name on the package's own types.
-	method bool
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -398,33 +401,60 @@ func sameBody(base, head ref) bool {
 	return true
 }
 
+// resolver is what the type checker made of the built files of one package: which
+// declared function a selector call runs. A package that does not check leaves none.
+type resolver struct {
+	fset  *token.FileSet
+	files map[string]*ast.File // repo-relative name -> the file the checker read
+	info  *types.Info
+	keys  map[token.Pos]string // where a function is named -> funcKey
+}
+
+// method is the funcKey of the declared method the selector call c runs, or "" when it
+// runs none the checker can show: a function of an import, a method of an imported
+// type (its package is not read, so the type is invalid and nothing is recorded), an
+// interface method, a field of function type, a method value called through a local.
+// A method promoted through an embedded field is not followed either: the checker
+// does not see an imported embedded type, so a promoted name could be the wrong one.
+func (r *resolver) method(c *ast.CallExpr) string {
+	fun := ast.Unparen(c.Fun)
+	for {
+		if ix, ok := fun.(*ast.IndexExpr); ok {
+			fun = ast.Unparen(ix.X)
+		} else if il, ok := fun.(*ast.IndexListExpr); ok {
+			fun = ast.Unparen(il.X)
+		} else {
+			break
+		}
+	}
+	sel, ok := fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	if s := r.info.Selections[sel]; s == nil || len(s.Index()) > 1 {
+		return ""
+	}
+	fn := calleeOf(r.info, c)
+	if fn == nil {
+		return ""
+	}
+	return r.keys[fn.Pos()]
+}
+
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
-// excepted, and a call of another package's function too: a selector whose
-// qualifier no declaration of the file binds, that no file of the package declares
-// at package level (declared), is an import (the spec keeps the file block and the
-// package block apart), so `pkg.F()` is never a method of this package. `error` is
-// the one predeclared name with a method set (`error.Error`), and an import renamed
-// explicitly (aliases) is always the import.
-func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
+// excepted. A bare call spells a plain function. A selector call is "\x00" and the
+// funcKey of the method it runs when res (nil: none) resolves it, and ".name"
+// otherwise, which names nothing: it is never followed.
+func bodyCalls(fd *ast.FuncDecl, res *resolver) []string {
 	var out []string
 	locals := localNames(fd)
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
 		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
 			return // a local closure or parameter, not the package's function
 		}
-		fun := c.Fun
-		for {
-			if ix, ok := fun.(*ast.IndexExpr); ok {
-				fun = ix.X
-			} else if il, ok := fun.(*ast.IndexListExpr); ok {
-				fun = il.X
-			} else {
-				break
-			}
-		}
-		if sel, ok := fun.(*ast.SelectorExpr); ok {
-			// Obj is nil for a name no declaration of this file binds.
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (id.Name != "error" || sel.Sel.Name != "Error")) {
+		if res != nil {
+			if k := res.method(c); k != "" {
+				out = append(out, "\x00"+k)
 				return
 			}
 		}
@@ -433,60 +463,30 @@ func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
 	return out
 }
 
-// importAliases is the names the imports of f rename explicitly.
-func importAliases(f *ast.File) map[string]bool {
-	out := map[string]bool{}
-	for _, im := range f.Imports {
-		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
-			out[im.Name.Name] = true
-		}
-	}
-	return out
-}
-
-// declaredNames is the package-level names a file declares: its funcs (not methods),
-// vars, consts and types.
-func declaredNames(f *ast.File) map[string]bool {
-	out := map[string]bool{}
-	for _, d := range f.Decls {
-		switch d := d.(type) {
-		case *ast.FuncDecl:
-			if d.Recv == nil {
-				out[d.Name.Name] = true
-			}
-		case *ast.GenDecl:
-			for _, s := range d.Specs {
-				switch s := s.(type) {
-				case *ast.ValueSpec:
-					for _, n := range s.Names {
-						out[n.Name] = true
-					}
-				case *ast.TypeSpec:
-					out[s.Name.Name] = true
-				}
-			}
-		}
-	}
-	return out
-}
-
-// funcsOf groups the refusals of one file by their function, knowing only the
-// package-level names that file declares.
+// funcsOf groups the refusals of one file by their function, with no selector
+// call resolved.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	return funcsIn(dir, name, src, nil)
 }
 
-// funcsIn is funcsOf given the package-level names of the other files of the package.
-func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string]*fnRefusals, error) {
+// funcsIn is funcsOf given the resolver of the package the file is in.
+func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments)
-	if err != nil {
-		return nil, err
+	var f *ast.File
+	if res != nil {
+		fset, f = res.fset, res.files[path.Join(dir, name)]
+	}
+	if f == nil {
+		var err error
+		fset = token.NewFileSet()
+		if f, err = parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments); err != nil {
+			return nil, err
+		}
 	}
 	out := map[string]*fnRefusals{}
 	get := func(key, bare string) *fnRefusals {
 		if out[key] == nil {
-			out[key] = &fnRefusals{bare: bare}
+			out[key] = &fnRefusals{bare: bare, key: key}
 		}
 		return out[key]
 	}
@@ -494,12 +494,6 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
-	pkgs := maps.Clone(siblings)
-	if pkgs == nil {
-		pkgs = map[string]bool{}
-	}
-	maps.Copy(pkgs, declaredNames(f))
-	aliases := importAliases(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -511,13 +505,12 @@ func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
-			fr.method = fd.Recv != nil
 			if fd.Body == nil {
 				continue
 			}
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
-			fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
+			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
@@ -556,15 +549,16 @@ func take(refs *[]ref, ok func(ref) bool) bool {
 	return false
 }
 
-// freshConds counts, per function name and condition, the refusals the head has
-// beyond the base: what a callee ADDED, as opposed to what it always had.
+// freshConds counts, per function (its key: receiver and name) and condition, the
+// refusals the head has beyond the base: what a callee ADDED, as opposed to what it
+// always had. Two functions that share a name share nothing.
 func freshConds(base, head pkgFuncs) map[string]int {
 	count := map[string]int{}
 	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
 		for _, fns := range pkg {
 			for _, fn := range fns {
 				for _, r := range fn.refs {
-					count[fn.bare+"\x00"+r.cond] += sign
+					count[fn.key+"\x00"+r.cond] += sign
 				}
 			}
 		}
@@ -572,41 +566,27 @@ func freshConds(base, head pkgFuncs) map[string]int {
 	return count
 }
 
-// countMethods is how many of fns have a receiver.
-func countMethods(fns []*fnRefusals) int {
-	n := 0
-	for _, f := range fns {
-		if f.method {
-			n++
-		}
-	}
-	return n
-}
-
 // newCallee is the conditions of the refusals that every function fn calls,
-// transitively, among the package's, has ADDED (see freshConds).
-func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string]int) map[string]int {
+// transitively, among the package's, has ADDED (see freshConds). A bare call names
+// the plain function of that name; "\x00" and a key names the method the type checker
+// resolved; ".name" names nothing and is not followed.
+func newCallee(fn *fnRefusals, byKey map[string][]*fnRefusals, fresh map[string]int) map[string]int {
 	left := maps.Clone(fresh)
 	got := map[string]int{}
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			// A selector call (".m") names a method of the package's own types, never
-			// one of its plain functions (os.Getenv is not func Getenv); a bare call
-			// names a plain function, never a method. Without the receiver's type,
-			// two methods of that name are an ambiguity, and none is followed.
-			bare, selector := strings.CutPrefix(name, ".")
-			cands := byName[bare]
-			if selector && countMethods(cands) > 1 {
+			if strings.HasPrefix(name, ".") {
 				continue
 			}
-			for _, c := range cands {
-				if seen[c] || selector != c.method {
+			// A plain function's key is its name, a method's holds a dot: one lookup.
+			for _, c := range byKey[strings.TrimPrefix(name, "\x00")] {
+				if seen[c] {
 					continue
 				}
 				seen[c] = true
 				for _, r := range c.refs {
-					if k := c.bare + "\x00" + r.cond; left[k] > 0 {
+					if k := c.key + "\x00" + r.cond; left[k] > 0 {
 						left[k]--
 						got[r.cond]++
 					}
@@ -667,11 +647,11 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
-	byName := map[string][]*fnRefusals{}
-	var pool []ref // the refusals of functions the base did not have
+	byKey := map[string][]*fnRefusals{} // every file's copy of one function: platform twins
+	var pool []ref                      // the refusals of functions the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
-			byName[fn.bare] = append(byName[fn.bare], fn)
+			byKey[fn.key] = append(byKey[fn.key], fn)
 			if base[f][key] == nil {
 				pool = append(pool, fn.refs...)
 			}
@@ -694,7 +674,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			continue
 		}
 		spare := slices.Clone(now.refs)
-		helped := newCallee(now, byName, fresh)
+		helped := newCallee(now, byKey, fresh)
 		var unmatched []ref
 		for _, b := range was.refs {
 			switch {
@@ -963,11 +943,14 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
-	// The package-level names of the files the build selects (one that does not
-	// parse names nothing): a selector qualifier among them is no import. A file the
-	// build leaves out is judged by its own names alone, which errs toward refusing.
+	// The files the build selects are type-checked together, one package name at a
+	// time, so that a selector call can be followed to the method it runs and to no
+	// other. A file the build leaves out is read alone and follows no selector call,
+	// which errs toward refusing.
 	built := map[string]bool{}
-	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	byPkg := map[string][]*ast.File{}
+	parsed := map[string]*ast.File{}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
@@ -977,20 +960,45 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		if !ok {
 			continue
 		}
-		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
-			maps.Copy(declared, declaredNames(f))
+		name := path.Join(dir, path.Base(n))
+		if f, err := parser.ParseFile(fset, name, all[n], parser.ParseComments); err == nil {
+			parsed[n] = f
+			byPkg[f.Name.Name] = append(byPkg[f.Name.Name], f)
+		}
+	}
+	resolvers := map[string]*resolver{} // file -> the resolver of its package
+	for _, pkgName := range slices.Sorted(maps.Keys(byPkg)) {
+		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{}}
+		res.info = &types.Info{
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+		// A package the checker does not answer for resolves nothing: its selector
+		// calls are followed to nothing, so the push is refused, never released.
+		if err := checked(pkgName, fset, byPkg[pkgName], res.info); err != nil {
+			res = nil
+		}
+		for n, f := range parsed {
+			if f.Name.Name != pkgName {
+				continue
+			}
+			if res != nil {
+				res.files[path.Join(dir, path.Base(n))] = f
+				for _, d := range f.Decls {
+					if fd, ok := d.(*ast.FuncDecl); ok {
+						res.keys[fd.Name.Pos()] = funcKey(fd)
+					}
+				}
+			}
+			resolvers[n] = res
 		}
 	}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok := built[n]
-		siblings := declared
-		if !ok {
-			siblings = nil
-		}
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsIn(dir, path.Base(n), all[n], siblings)
+		funcs, err := funcsIn(dir, path.Base(n), all[n], resolvers[n])
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
