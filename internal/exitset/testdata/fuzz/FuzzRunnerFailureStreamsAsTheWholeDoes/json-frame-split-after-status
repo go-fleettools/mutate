@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"Action\":\"output\",\"Package\":\"p\",\"Output\":\"exit status 75\\n\"}\n{\"Action\":\"output\",\"Package\":\"p\",\"Output\":\"FAIL\\tp\\t0.007s\\n\",\"OutputType\":\"frame\"}\n")
+uint16(77)
+uint16(2)
