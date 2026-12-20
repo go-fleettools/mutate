@@ -113,18 +113,43 @@ func TestAClauseOfAFunctionWithNoResultYieldsItsGuard(t *testing.T) {
 	}
 }
 
+// A function with no result, a clause that does more than return: the clause is
+// replaced by a bare return, spelled with nothing after it (no result to list).
+func TestAClauseOfAFunctionWithNoResultIsReplacedByABareReturn(t *testing.T) {
+	src := "package g\n\nfunc F(n int) {\n\tswitch n {\n\tcase 1:\n\t\tprintln(n)\n\t\treturn\n\t}\n}\n"
+	got := takenOutOf(t, src)
+	if !strings.HasSuffix(got, "if false { println(n)\n\t\treturn }; return") {
+		t.Errorf("mutation %q, want one ending in a bare return with nothing after it", got)
+	}
+}
+
 // typedZero reads a clause of ONE statement: a second one after the return is dead
-// code, and a clause of none has nothing to read. Both are no zero return, by value.
+// code, and is no zero return, by value. This test holds no clause without a
+// statement, so deleting the guard gives a wrong value here and no panic.
 func TestATypedZeroClauseHoldsExactlyOneStatement(t *testing.T) {
-	fset, f := parsed(t, "package g\n\nfunc F(n int) int {\n\tswitch n {\n\tcase 1:\n\t\treturn 0\n\t\tprintln()\n\tcase 2:\n\tcase 3:\n\t\treturn 0\n\t}\n\treturn 1\n}\n")
+	fset, f := parsed(t, "package g\n\nfunc F(n int) int {\n\tswitch n {\n\tcase 1:\n\t\treturn 0\n\t\tprintln()\n\tcase 3:\n\t\treturn 0\n\t}\n\treturn 1\n}\n")
 	info := checkedInfo("g", fset, []*ast.File{f})
 	fd := f.Decls[0].(*ast.FuncDecl)
 	rs := resultsIn(fd.Type.Results, info)
 	cl := fd.Body.List[0].(*ast.SwitchStmt).Body.List
-	for i, want := range []bool{false, false, true} {
+	for i, want := range []bool{false, true} {
 		if got := typedZero(cl[i].(*ast.CaseClause), rs, info); got != want {
 			t.Errorf("clause %d: typedZero = %v, want %v", i+1, got, want)
 		}
+	}
+}
+
+// A clause of no statement has nothing to read: no zero return. It runs after the
+// test above on purpose: without the guard it indexes an empty body and panics, and
+// the test above has by then already reported the wrong value.
+func TestATypedZeroClauseOfNoStatementIsNoZeroReturn(t *testing.T) {
+	fset, f := parsed(t, "package g\n\nfunc F(n int) int {\n\tswitch n {\n\tcase 2:\n\t}\n\treturn 1\n}\n")
+	info := checkedInfo("g", fset, []*ast.File{f})
+	fd := f.Decls[0].(*ast.FuncDecl)
+	rs := resultsIn(fd.Type.Results, info)
+	cc := fd.Body.List[0].(*ast.SwitchStmt).Body.List[0].(*ast.CaseClause)
+	if typedZero(cc, rs, info) {
+		t.Error("a clause of no statement read as a zero return")
 	}
 }
 
