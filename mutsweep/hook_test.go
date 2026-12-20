@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+var gitInSpawns int64
 
 // TestMain keeps every sweep in this package away from the real record store.
 //
@@ -19,6 +23,9 @@ import (
 // bytes are nobody's, but a test that writes into the machine it runs on is a
 // test that depends on it.
 func TestMain(m *testing.M) {
+	if out, ok := os.LookupEnv(fakeGitEnv); ok {
+		runFakeGit(out) // this binary, copied to PATH as `git` by fakeGit
+	}
 	dir, err := os.MkdirTemp("", "mutsweep-records-")
 	if err != nil {
 		panic(err)
@@ -27,6 +34,16 @@ func TestMain(m *testing.M) {
 	before := packageDirEntries()
 	code := m.Run()
 	os.RemoveAll(dir)
+	// Exact under any load, unlike a wall time: how many git processes the tests
+	// themselves started to build their fixtures.
+	// ⛔ Not when the binary only LISTS tests (-test.list): `go test -list` merges
+	// stderr into the listing, and winshard refuses a line that is no test name.
+	if f := flag.Lookup("test.list"); f == nil || f.Value.String() == "" {
+		fmt.Fprintf(os.Stderr, "fixture git processes started by gitIn: %d\n", atomic.LoadInt64(&gitInSpawns))
+	}
+	if removalTemplatesRoot != "" {
+		os.RemoveAll(removalTemplatesRoot)
+	}
 	if repoTemplatesRoot != "" {
 		os.RemoveAll(repoTemplatesRoot)
 	}
@@ -172,6 +189,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false",
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "user.email=test@example.invalid", "-c", "user.name=test", "-C", dir}, args...)
+	atomic.AddInt64(&gitInSpawns, 1)
 	out, err := exec.Command("git", full...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)

@@ -66,6 +66,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -83,6 +84,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -614,7 +616,7 @@ func (s source) names(dir string) ([]string, error) {
 		// `failed`, which a waiver passes, where a removal is refused whatever the waiver).
 		args := []string{"ls-tree", "-z", "--name-only", s.ref}
 		if dir != "." {
-			args = append(args, dir+"/")
+			args = append(args, "--", literal(dir+"/")) // literal: `:` and `:(top)x` are magic otherwise
 		}
 		list, err := gitOut(s.root, args...)
 		var out []string
@@ -644,6 +646,193 @@ func (s source) read(name string) ([]byte, error) {
 	return readSource(filepath.Join(s.root, filepath.FromSlash(name)))
 }
 
+// goTree and goBlobs read every non-test Go file of dir, by repo-relative name. From a git
+// ref it is TWO git processes however many files there are: `git ls-tree` names the
+// blobs and ONE `git cat-file --batch` reads them (git-cat-file(1) "BATCH OUTPUT";
+// #96: a `git show` per file was 288 processes per side, 97 % of the hook's 26 s on
+// a 288-file package, and the whole of its 25 s budget under load).
+//
+// It is two steps so each keeps its own refusal in pkgOf: goTree names the files (and,
+// from a ref, their blob ids), goBlobs reads them.
+func (s source) goTree(dir string) (names, ids []string, err error) {
+	if s.ref == "" {
+		all, err := s.names(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, n := range all {
+			if strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") {
+				fi, err := os.Stat(filepath.Join(s.root, filepath.FromSlash(n)))
+				if err != nil {
+					return nil, nil, err
+				}
+				if fi != nil && fi.IsDir() {
+					continue // a directory named x.go holds no source file
+				}
+				names = append(names, n)
+			}
+		}
+		return names, nil, nil
+	}
+	// -z: a name is what git printed up to its NUL, so a path holding white space or
+	// a newline is read whole. "<mode> SP <type> SP <id> TAB <path>" (git-ls-tree(1)).
+	// ⛔ The directory is a LITERAL pathspec after `--`: a directory named `:` or
+	// `:(top)x` is magic otherwise, lists another tree, and a guard removed under it is
+	// never seen.
+	args := []string{"ls-tree", "-z", s.ref}
+	if dir != "." {
+		args = append(args, "--", literal(dir+"/"))
+	}
+	list, err := gitOut(s.root, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	ents := strings.Split(string(list), "\x00")
+	for i, ent := range ents {
+		if ent == "" && i == len(ents)-1 {
+			continue // the empty element after the last NUL, and only that
+		}
+		meta, name, ok := strings.Cut(ent, "\t")
+		f := strings.Fields(meta)
+		if !ok || len(f) != 3 {
+			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not \"<mode> <type> <id>\\t<path>\"", ent)
+		}
+		if name == dir && f[1] != "tree" {
+			// The directory asked for is a file, a symlink or a submodule on this side:
+			// it holds no Go file, which is an answer (the guards in it are gone).
+			return nil, nil, nil
+		}
+		if path.Dir(name) != dir {
+			return nil, nil, fmt.Errorf("git ls-tree: entry %q is not in %q", name, dir)
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if f[1] != "blob" || f[0] == "120000" {
+			// A directory or a submodule named x.go holds no source file, and a symlink's
+			// blob is its TARGET PATH, not Go: parsed, it would be a parse error that hides
+			// what happened. Left out, the guards of the file it replaced are lost.
+			continue
+		}
+		names, ids = append(names, name), append(ids, f[2])
+	}
+	return names, ids, nil
+}
+
+// goBlobs reads the files goTree named: one cat-file for all of a ref's blobs, the
+// working tree's files one by one.
+func (s source) goBlobs(names, ids []string) (map[string][]byte, error) {
+	all := make(map[string][]byte, len(names))
+	if s.ref == "" {
+		for _, n := range names {
+			b, err := s.read(n)
+			if err != nil {
+				return nil, err
+			}
+			all[n] = b
+		}
+		return all, nil
+	}
+	blobs, err := gitBlobs(s.root, ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(blobs) != len(names) {
+		return nil, fmt.Errorf("git cat-file --batch: %d blobs for %d names", len(blobs), len(names))
+	}
+	for i, n := range names {
+		if i < len(blobs) { // the count was checked above; this keeps a missing blob from indexing past the slice
+			all[n] = blobs[i]
+		}
+	}
+	return all, nil
+}
+
+// shortRef cuts a 40-digit object id to 12 for a message; a name stays whole.
+func shortRef(ref string) string {
+	if len(ref) == 40 && strings.Trim(ref, "0123456789abcdef") == "" {
+		return ref[:12]
+	}
+	return ref
+}
+
+// gitBlobs reads the blobs the ids name, in order, with ONE git process. ⛔ A blob
+// git does not hold, a header that names another object, or output past maxGitOut
+// in all is an error: the caller refuses, never reads a missing file as an empty one.
+// It is a variable so a test can count the processes or fail the read.
+var gitBlobs = func(dir string, ids []string) ([][]byte, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cmd := gitCmd(ctx, dir, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	w := &capped{left: maxGitOut, cancel: cancel}
+	cmd.Stdout = w
+	if err := cmd.Run(); err != nil {
+		if w.over {
+			return nil, fmt.Errorf("git cat-file --batch: output over %d bytes", maxGitOut)
+		}
+		return nil, fmt.Errorf("git cat-file --batch: %v: %s", err, strings.TrimSpace(errBuf.String()))
+	}
+	// "<id> SP blob SP <size> LF <size bytes> LF" for each id (git-cat-file(1) BATCH OUTPUT).
+	data := w.buf.Bytes()
+	out := make([][]byte, 0, len(ids))
+	for _, id := range ids {
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			return nil, fmt.Errorf("git cat-file --batch: output ends before %s", id)
+		}
+		header := string(data[:nl])
+		data = data[nl+1:]
+		f := strings.Fields(header)
+		if len(f) != 3 || f[0] != id || f[1] != "blob" {
+			return nil, fmt.Errorf("git cat-file --batch: object %s: %q", id, header)
+		}
+		size, err := strconv.Atoi(f[2])
+		if err != nil || size < 0 || size >= len(data) {
+			return nil, fmt.Errorf("git cat-file --batch: object %s: size %q does not fit its output", id, f[2])
+		}
+		if data[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file --batch: object %s: %d bytes are not followed by a newline", id, size)
+		}
+		// data[:size:size]: a blob must not keep the capacity that runs into the next one.
+		out = append(out, data[:size:size])
+		data = data[size+1:] // the blob, then git's newline
+	}
+	if len(data) != 0 {
+		return nil, fmt.Errorf("git cat-file --batch: %d bytes after the last object", len(data))
+	}
+	return out, nil
+}
+
+// pkgMemo keeps the packages one judgment has read, by side and directory: a push
+// that modifies five files of a package reads that package twice, not ten times. It
+// lives for one judgeRemoved, so a ref that moves is never read stale. An error is
+// kept too: a package that could not be read is not read again to find it fine.
+type pkgMemo map[string]memoed
+
+type memoed struct {
+	pkg pkgRead
+	err error
+}
+
+func (m pkgMemo) pkgOf(s source, dir string) (pkgRead, error) {
+	if s.ref == "" { // the working tree is not a fixed thing
+		return pkgOf(s, dir)
+	}
+	k := s.root + "\x00" + s.ref + "\x00" + dir
+	if e, ok := m[k]; ok {
+		return e.pkg, e.err
+	}
+	p, err := pkgOf(s, dir)
+	m[k] = memoed{p, err}
+	return p, err
+}
+
 // pkgRead is a package as one source holds it: the refusals and the bytes of every
 // file the native build includes.
 type pkgRead struct {
@@ -655,18 +844,13 @@ type pkgRead struct {
 // the native build includes that does not parse is a *parseError; one it leaves
 // out and that does not parse holds no refusal anyone can read, and is skipped.
 func pkgOf(s source, dir string) (pkgRead, error) {
-	names, err := s.names(dir)
+	names, ids, err := s.goTree(dir)
 	if err != nil {
 		return pkgRead{}, err
 	}
-	all := map[string][]byte{}
-	for _, n := range names {
-		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
-			continue
-		}
-		if all[n], err = s.read(n); err != nil {
-			return pkgRead{}, err
-		}
+	all, err := s.goBlobs(names, ids)
+	if err != nil {
+		return pkgRead{}, err
 	}
 	ctx := build.Default
 	ctx.OpenFile = func(p string) (io.ReadCloser, error) {
@@ -699,9 +883,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 //
 // It reads the base's tree against the pushed one and nothing else: what a sweep
 // of the branch asked about is judged on its own, by content (ledger.go).
-func removalsIn(was, now source, f string) (gone []removal, broken bool, err error) {
+func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
-	old, err := pkgOf(was, dir)
+	old, err := memo.pkgOf(was, dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -709,7 +893,7 @@ func removalsIn(was, now source, f string) (gone []removal, broken bool, err err
 	// has nothing to lose, but its HEAD side is still read: it may be built, and
 	// broken, now.
 	oldSrc := old.src[f]
-	cur, err := pkgOf(now, dir)
+	cur, err := memo.pkgOf(now, dir)
 	if err != nil {
 		var pe *parseError
 		return nil, errors.As(err, &pe), err
@@ -835,9 +1019,11 @@ func mergeSwept(gone, swept []removal) []removal {
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
 func judgeRemoved(v *verdictOf, base string, worktree bool) {
-	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "HEAD", "--", "*.go"}
+	// T (a type change: a file that becomes a symlink or a submodule) is listed with M
+	// and D: its guards are gone from the HEAD side, which goTree reads as blobs only.
+	head, args := "HEAD", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "HEAD", "--", "*.go"}
 	if worktree {
-		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", base, "--", "*.go"}
+		head, args = "", []string{"diff", "-z", "--name-only", "--no-renames", "--diff-filter=MDT", base, "--", "*.go"}
 	}
 	list, err := gitOut(v.root, args...)
 	if err != nil {
@@ -853,8 +1039,9 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		return
 	}
 	var gone []removal
+	memo := pkgMemo{}
 	for _, f := range judgedFilesZ(string(list)) {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f)
+		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, memo)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
