@@ -925,8 +925,11 @@ reason without rewriting history.
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as
   an edit (the new one is swept and must be held, the deletion is not seen);
-* a callee is found by name among the package's functions, so two methods of one
-  name are one candidate (this errs toward allowing);
+* a callee is found by name among the package's functions: a bare call names a
+  plain function, a selector call (`e.helper()`) a method, and a call on an
+  imported package names nothing local. The receiver's type is not known, so
+  when two methods of one name exist neither is followed and a guard moved into
+  one of them is a removal (a trailer answers it);
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);

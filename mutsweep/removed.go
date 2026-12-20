@@ -55,8 +55,12 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions, so two types
-//     with a method of one name are one candidate: this errs toward allowing.
+//   - a callee is found by its NAME among the package's functions: a bare call
+//     names a plain function, a selector call (`e.helper()`) a method, and a selector
+//     whose qualifier no declaration binds and no built file declares at package
+//     level is an import, which is never a callee. The receiver's type is not
+//     known, so two methods of one name are ambiguous and neither is followed: a
+//     guard moved into one of them is then a removal, the trailer is the remedy.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -152,6 +156,9 @@ type fnRefusals struct {
 	calls []string // the names it calls
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
+	// method is a function with a receiver: the only kind a selector call (".m")
+	// can name on the package's own types.
+	method bool
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -391,8 +398,86 @@ func sameBody(base, head ref) bool {
 	return true
 }
 
-// funcsOf groups the refusals of one file by their function.
+// bodyCalls is the names fd's body calls that can run, a local closure or parameter
+// excepted, and a call of another package's function too: a selector whose
+// qualifier no declaration of the file binds, that no file of the package declares
+// at package level (declared), is an import (the spec keeps the file block and the
+// package block apart), so `pkg.F()` is never a method of this package. `error` is
+// the one predeclared name with a method set (`error.Error`), and an import renamed
+// explicitly (aliases) is always the import.
+func bodyCalls(fd *ast.FuncDecl, declared, aliases map[string]bool) []string {
+	var out []string
+	locals := localNames(fd)
+	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
+		if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+			return // a local closure or parameter, not the package's function
+		}
+		fun := c.Fun
+		for {
+			if ix, ok := fun.(*ast.IndexExpr); ok {
+				fun = ix.X
+			} else if il, ok := fun.(*ast.IndexListExpr); ok {
+				fun = il.X
+			} else {
+				break
+			}
+		}
+		if sel, ok := fun.(*ast.SelectorExpr); ok {
+			// Obj is nil for a name no declaration of this file binds.
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil && (aliases[id.Name] || !declared[id.Name] && (id.Name != "error" || sel.Sel.Name != "Error")) {
+				return
+			}
+		}
+		out = append(out, calleeName(c.Fun))
+	})
+	return out
+}
+
+// importAliases is the names the imports of f rename explicitly.
+func importAliases(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, im := range f.Imports {
+		if im.Name != nil && im.Name.Name != "_" && im.Name.Name != "." {
+			out[im.Name.Name] = true
+		}
+	}
+	return out
+}
+
+// declaredNames is the package-level names a file declares: its funcs (not methods),
+// vars, consts and types.
+func declaredNames(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil {
+				out[d.Name.Name] = true
+			}
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out[n.Name] = true
+					}
+				case *ast.TypeSpec:
+					out[s.Name.Name] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// funcsOf groups the refusals of one file by their function, knowing only the
+// package-level names that file declares.
 func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
+	return funcsIn(dir, name, src, nil)
+}
+
+// funcsIn is funcsOf given the package-level names of the other files of the package.
+func funcsIn(dir, name string, src []byte, siblings map[string]bool) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments)
 	if err != nil {
@@ -409,6 +494,12 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
+	pkgs := maps.Clone(siblings)
+	if pkgs == nil {
+		pkgs = map[string]bool{}
+	}
+	maps.Copy(pkgs, declaredNames(f))
+	aliases := importAliases(f)
 	ifAt := map[string]*ast.IfStmt{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
@@ -420,18 +511,13 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
+			fr.method = fd.Recv != nil
 			if fd.Body == nil {
 				continue
 			}
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
-			locals := localNames(fd)
-			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
-				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
-					return // a local closure or parameter, not the package's function
-				}
-				fr.calls = append(fr.calls, calleeName(c.Fun))
-			})
+			fr.calls = append(fr.calls, bodyCalls(fd, pkgs, aliases)...)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
@@ -486,6 +572,17 @@ func freshConds(base, head pkgFuncs) map[string]int {
 	return count
 }
 
+// countMethods is how many of fns have a receiver.
+func countMethods(fns []*fnRefusals) int {
+	n := 0
+	for _, f := range fns {
+		if f.method {
+			n++
+		}
+	}
+	return n
+}
+
 // newCallee is the conditions of the refusals that every function fn calls,
 // transitively, among the package's, has ADDED (see freshConds).
 func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string]int) map[string]int {
@@ -494,8 +591,17 @@ func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			for _, c := range byName[name] {
-				if seen[c] {
+			// A selector call (".m") names a method of the package's own types, never
+			// one of its plain functions (os.Getenv is not func Getenv); a bare call
+			// names a plain function, never a method. Without the receiver's type,
+			// two methods of that name are an ambiguity, and none is followed.
+			bare, selector := strings.CutPrefix(name, ".")
+			cands := byName[bare]
+			if selector && countMethods(cands) > 1 {
+				continue
+			}
+			for _, c := range cands {
+				if seen[c] || selector != c.method {
 					continue
 				}
 				seen[c] = true
@@ -857,15 +963,34 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
+	// The package-level names of the files the build selects (one that does not
+	// parse names nothing): a selector qualifier among them is no import. A file the
+	// build leaves out is judged by its own names alone, which errs toward refusing.
+	built := map[string]bool{}
+	declared := map[string]bool{}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
 			return pkgRead{}, &parseError{n, err}
 		}
+		built[n] = ok
+		if !ok {
+			continue
+		}
+		if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], parser.SkipObjectResolution); err == nil {
+			maps.Copy(declared, declaredNames(f))
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		ok := built[n]
+		siblings := declared
+		if !ok {
+			siblings = nil
+		}
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		funcs, err := funcsIn(dir, path.Base(n), all[n], siblings)
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
