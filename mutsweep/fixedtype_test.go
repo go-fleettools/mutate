@@ -15,7 +15,7 @@ import (
 func checkedFiles(t *testing.T, files map[string]string) (*resolver, *types.Package) {
 	t.Helper()
 	fset := token.NewFileSet()
-	r := &resolver{fset: fset, always: map[string]bool{}, untyped: map[token.Pos]bool{}, specs: map[token.Pos]*ast.TypeSpec{}}
+	r := &resolver{fset: fset, always: map[string]bool{}, declared: map[string]bool{}, specs: map[token.Pos]*ast.TypeSpec{}}
 	var parsed []*ast.File
 	for name, src := range files {
 		f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
@@ -118,22 +118,107 @@ func TestAnObjectIsFixedOnlyWhenWhatItIsMadeOfIs(t *testing.T) {
 		{"A", true},        // an alias of a type literal is its declaration's
 	} {
 		obj := pkg.Scope().Lookup(tc.name)
-		if got := r.objFixed(obj); got != tc.want {
-			t.Errorf("objFixed(%s) = %v, want %v", tc.name, got, tc.want)
+		got := false
+		if _, isType := obj.(*types.TypeName); isType {
+			got = r.alwaysDeclared(obj) && r.specFixed(obj)
+		} else {
+			got = r.typeFixed(obj.Type(), 0)
+		}
+		if got != tc.want {
+			t.Errorf("fixed(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	// A type no declaration is known for is not fixed, and is not read as if it were.
-	r.specs = map[token.Pos]*ast.TypeSpec{}
-	func() {
-		defer func() {
-			if p := recover(); p != nil {
-				t.Errorf("specFixed of a type with no known declaration panicked: %v", p)
-			}
-		}()
-		if r.specFixed(pkg.Scope().Lookup("S")) {
-			t.Error("specFixed of a type with no known declaration = true")
+}
+
+// A type declared through another that a platform declares otherwise is not fixed,
+// however many declarations lie between, and a type is looked up in its declaration
+// whichever file it is in: every one that alwaysDeclared accepts has one.
+func TestATypeDeclaredThroughAnotherThatAPlatformDeclaresOtherwiseIsNotFixed(t *testing.T) {
+	const top = "package g\n\n"
+	r, pkg := checkedFiles(t, map[string]string{
+		"g.go": top + "type S T0\ntype T0 T1\ntype D T1\ntype K struct{}\ntype Q K\ntype Q2 Q\n" +
+			"var vS S\nvar vD D\nvar vQ Q2\n",
+		"w_windows.go": top + "type T1 struct{}\n",
+	})
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"vS", false}, // S names T0, which is always declared, which names T1, which is not
+		{"vD", false}, // D names T1, which is not
+		{"vQ", true},  // a chain whose every link is
+	} {
+		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, true); got != tc.want {
+			t.Errorf("fixedType(%s) = %v, want %v", tc.name, got, tc.want)
 		}
-	}()
+	}
+	if r.specFixed(pkg.Scope().Lookup("S")) {
+		t.Error("specFixed(S) = true: its declaration reaches T1 through T0")
+	}
+	if !r.specFixed(pkg.Scope().Lookup("Q2")) {
+		t.Error("specFixed(Q2) = false")
+	}
+	for _, name := range pkg.Scope().Names() {
+		if obj, isType := pkg.Scope().Lookup(name).(*types.TypeName); isType && r.alwaysDeclared(obj) && r.specs[obj.Pos()] == nil {
+			t.Errorf("no declaration is known for %s, which is declared in a file of always", name)
+		}
+	}
+}
+
+// A type of the universe is the same on every platform, as a type on the path to a
+// method, unless some file declares its name; it is never the type a method is looked
+// up in.
+func TestAPredeclaredTypeIsFixedUnlessAFileDeclaresItsName(t *testing.T) {
+	r, pkg := checkedFiles(t, map[string]string{
+		"g.go": "package g\n\nvar vE error\nvar vA []any\ntype S struct{ e error }\nvar vS S\nvar vI int\n",
+	})
+	for _, tc := range []struct {
+		name string
+		top  bool
+		want bool
+	}{
+		{"vE", false, true},
+		{"vE", true, false}, // the type a method is looked up in: an interface has methods no declaration shows
+		{"vS", true, true},
+	} {
+		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, tc.top); got != tc.want {
+			t.Errorf("fixedType(%s, top=%v) = %v, want %v", tc.name, tc.top, got, tc.want)
+		}
+	}
+	for _, v := range []string{"vE", "vA", "vI"} {
+		if !r.typeFixed(pkg.Scope().Lookup(v).Type(), 0) {
+			t.Errorf("typeFixed(%s) = false", v)
+		}
+	}
+	r.declared = declaredNames(nil)
+	for _, name := range []string{"error", "any"} {
+		r.declared[name] = true
+		for _, v := range []string{"vE", "vA", "vS"} {
+			if r.typeFixed(pkg.Scope().Lookup(v).Type(), 0) != ((v == "vA") == (name == "error")) {
+				t.Errorf("with %s declared by a file, typeFixed(%s) is the other answer", name, v)
+			}
+		}
+		delete(r.declared, name)
+	}
+}
+
+func TestTheNamesAFileDeclaresAtPackageScopeAreTheDeclaredOnes(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "g.go", "package g\n\nimport e \"errors\"\nimport _ \"os\"\nimport \"io\"\n\n"+
+		"type T int\nvar v, w int\nconst c = 1\nfunc f() {}\nfunc (T) m() {}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := declaredNames([]*ast.File{f})
+	for _, name := range []string{"e", "_", "T", "v", "w", "c", "f"} {
+		if !got[name] {
+			t.Errorf("%s is not declared", name)
+		}
+	}
+	for _, name := range []string{"m", "io", "errors", "os"} {
+		if got[name] {
+			t.Errorf("%s is declared", name)
+		}
+	}
 }
 
 func TestAFileIsConstrainedByItsNameItsHeaderOrAFailureToRead(t *testing.T) {

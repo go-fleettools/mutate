@@ -134,7 +134,7 @@ func TestAGuardMovedIntoAMethodIsFollowedOnlyWhereTheCallNamesIt(t *testing.T) {
 		}
 	})
 
-	t.Run("one method with a copy per platform is one method", func(t *testing.T) {
+	t.Run("a method with a copy per platform is not followed", func(t *testing.T) {
 		m := func(tag string) string {
 			return tag + "package g\n\nimport \"errors\"\n\nfunc (S) helper(xs []int) error " + guard
 		}
@@ -144,8 +144,8 @@ func TestAGuardMovedIntoAMethodIsFollowedOnlyWhereTheCallNamesIt(t *testing.T) {
 			"m_windows.go": m("//go:build windows\n\n"),
 		}
 		v := judged(t, removalRepo(t, map[string]string{"g.go": base}, files))
-		if got := removedOf(v); len(got) != 0 {
-			t.Errorf("removed = %q, want none", got)
+		if got := removedOf(v); strings.Join(got, "|") != gone {
+			t.Errorf("removed = %q, want [%s]", got, gone)
 		}
 	})
 

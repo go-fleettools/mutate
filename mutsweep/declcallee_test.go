@@ -70,12 +70,13 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			want: declWant, // the platform that builds the other copy runs no guard
 		},
 		{
-			name: "a method with a copy per platform, all of them hold the guard",
+			name: "a method with a copy per platform is not followed, though all of them hold the guard",
 			head: map[string]string{
 				"g.go":   declFile("", fS("s.check(n)", false)),
 				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
 				"m_b.go": declFile("mutsweeptag", "func (S) check"+declChk),
 			},
+			want: declWant, // per-platform method sets are not followed: the call is refused
 		},
 		{
 			name: "the guard sits in a declaration the checker rejects",
@@ -488,7 +489,7 @@ func TestACallOfNoFunctionHasNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &resolver{info: &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}, keys: map[token.Pos]string{}}
-	if got := r.callee(e.(*ast.CallExpr), func() bool { return true }); got != "" {
+	if got := r.callee(e.(*ast.CallExpr), nil); got != "" {
 		t.Errorf("callee = %q, want none", got)
 	}
 }

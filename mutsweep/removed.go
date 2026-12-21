@@ -507,9 +507,8 @@ type resolver struct {
 	// always is the files, as fset names them, that every platform builds: no
 	// build constraint in their name or in their header.
 	always map[string]bool
-	// untyped is where a package variable is named that declares no type: what its
-	// type is depends on its initializer.
-	untyped map[token.Pos]bool
+	// declared is the names that some file declares at package scope, built or not.
+	declared map[string]bool
 	// specs is where a type is named -> its declaration, and specBusy the types
 	// specFixed is reading (a type may name itself, or another that names it).
 	specs    map[token.Pos]*ast.TypeSpec
@@ -563,10 +562,9 @@ func (r *resolver) specFixed(obj types.Object) bool {
 	if r.specBusy[obj] {
 		return true // a type that names itself: the rest of its declaration says
 	}
+	// Never nil: a type is asked about only once alwaysDeclared says it is declared in a
+	// file of always, and pkgOf records every TypeSpec of every such file in specs.
 	ts := r.specs[obj.Pos()]
-	if ts == nil {
-		return false
-	}
 	if r.specBusy == nil {
 		r.specBusy = map[types.Object]bool{}
 	}
@@ -575,9 +573,13 @@ func (r *resolver) specFixed(obj types.Object) bool {
 	ok := true
 	ast.Inspect(ts.Type, func(n ast.Node) bool {
 		if id, isID := n.(*ast.Ident); isID {
-			if tn, isType := r.info.Uses[id].(*types.TypeName); isType && tn.Pkg() == obj.Pkg() && tn.Parent() == tn.Pkg().Scope() &&
-				(!r.alwaysDeclared(tn) || !r.specFixed(tn)) {
-				ok = false
+			tn, isType := r.info.Uses[id].(*types.TypeName)
+			switch {
+			case !isType:
+			case tn.Pkg() == nil:
+				ok = ok && !r.declared[tn.Name()] // a predeclared type that a platform may declare
+			case tn.Pkg() == obj.Pkg() && tn.Parent() == tn.Pkg().Scope():
+				ok = ok && r.alwaysDeclared(tn) && r.specFixed(tn)
 			}
 		}
 		return ok
@@ -626,6 +628,14 @@ func (r *resolver) typeFixed(t types.Type, depth int) bool {
 	return false
 }
 
+// predeclaredFixed says whether a type of the universe (error, any, int...) is the
+// same on every platform: it is, as a type that is only on the path to a method
+// (never the one the method is looked up in), unless some file declares the name at
+// package scope, which a platform that builds that file means by it instead.
+func (r *resolver) predeclaredFixed(obj types.Object, top bool) bool {
+	return !top && !r.declared[obj.Name()]
+}
+
 // fixedType says whether the methods a value of type t has cannot vary with the
 // platform: every named type and alias on the path to it is declared in an always
 // built file, from always built declarations only, and the type the method is looked
@@ -641,8 +651,14 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 	case *types.Pointer:
 		return r.fixedType(t.Elem(), depth+1, top)
 	case *types.Alias:
+		if t.Obj().Pkg() == nil {
+			return r.predeclaredFixed(t.Obj(), top)
+		}
 		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top)
 	case *types.Named:
+		if t.Obj().Pkg() == nil {
+			return r.predeclaredFixed(t.Obj(), top)
+		}
 		if !r.alwaysDeclared(t.Obj()) || !r.specFixed(t.Obj()) {
 			return false
 		}
@@ -669,36 +685,130 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 	return false
 }
 
-// objFixed says whether a package-level object is the same on every platform: it is
-// declared in an always built file, a type from always built declarations, and a
-// variable or a function of a type that is made of fixed ones, the variable with a
-// type that it declares.
-func (r *resolver) objFixed(obj types.Object) bool {
-	if !r.alwaysDeclared(obj) || r.untyped[obj.Pos()] {
-		return false
-	}
-	if _, isType := obj.(*types.TypeName); isType {
-		return r.specFixed(obj)
-	}
-	return r.typeFixed(obj.Type(), 0)
-}
-
-// fixedIn says whether fd names no package-level object that some platform may
-// declare otherwise: none of a file that is left out somewhere, and no variable whose
-// type its initializer makes. A local, a parameter or an operand then gets its type
-// from declarations of every platform.
-func (r *resolver) fixedIn(fd *ast.FuncDecl) bool {
-	ok := true
-	ast.Inspect(fd, func(n ast.Node) bool {
-		if id, isID := n.(*ast.Ident); isID {
-			obj := r.info.Uses[id]
-			if obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() && !r.objFixed(obj) {
-				ok = false
+// declaredNames is the names the package scope of any of files declares: a function
+// that is no method, a type, a variable, a constant, or an import.
+func declaredNames(files []*ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					out[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						out[s.Name.Name] = true
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							out[id.Name] = true
+						}
+					case *ast.ImportSpec:
+						if s.Name != nil {
+							out[s.Name.Name] = true
+						}
+					}
+				}
 			}
 		}
-		return ok
+	}
+	return out
+}
+
+// ownMethod says whether the selector f, called in the function fd, names a method
+// that runs the same on every platform: the operand is the receiver or a parameter of
+// fd, never assigned to (a closure included) and never has its address taken; the name
+// is a method of the operand's type that the package declares once, in a file every
+// platform builds, and the types of its signature are fixed ones; and the operand's
+// type is a named type that is no interface and embeds nothing, or a pointer to one.
+// A promoted method, a field, a method value, a chain, a type parameter, an interface
+// and anything but a parameter are not shown to be it.
+func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
+	if fd.Body == nil {
+		return false
+	}
+	id, ok := f.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	// An identifier the checker does not resolve, and the blank one, are no variable.
+	recv, ok := r.info.Uses[id].(*types.Var)
+	if !ok {
+		return false
+	}
+	if !isParam(fd, recv.Pos()) {
+		return false
+	}
+	// A selection of a method value on a variable that is a parameter: a field of
+	// function type is a variable, not a function, and a method expression has a type
+	// for operand. fixedType of the operand's type, as the one a method is looked up
+	// in, refuses an interface, a type parameter and a type that embeds a field, so
+	// the method is never promoted nor an interface's.
+	s := r.info.Selections[f]
+	if s == nil {
+		return false
+	}
+	m, ok := s.Obj().(*types.Func)
+	if !ok {
+		return false
+	}
+	if !r.alwaysDeclared(m) {
+		return false
+	}
+	if !r.fixedType(s.Recv(), 0, true) {
+		return false
+	}
+	if !r.typeFixed(m.Type(), 0) {
+		return false
+	}
+	return !r.changes(fd.Body, recv)
+}
+
+// isParam says whether pos is where fd declares its receiver or one of its parameters
+// (a result is not one: it is assigned to).
+func isParam(fd *ast.FuncDecl, pos token.Pos) bool {
+	for _, fl := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
+		if fl == nil {
+			continue
+		}
+		for _, field := range fl.List {
+			for _, n := range field.Names {
+				if n.Pos() == pos {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// changes says whether body assigns to the variable v, or takes its address.
+func (r *resolver) changes(body *ast.BlockStmt, v types.Object) bool {
+	is := func(e ast.Expr) bool {
+		id, _ := ast.Unparen(e).(*ast.Ident) // nil for a nil or another expression: no object
+		return r.info.Uses[id] == v
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		hit := false
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			hit = slices.ContainsFunc(n.Lhs, is)
+		case *ast.IncDecStmt:
+			hit = is(n.X)
+		case *ast.RangeStmt:
+			hit = is(n.Key) || is(n.Value)
+		case *ast.UnaryExpr:
+			hit = n.Op == token.AND && is(n.X)
+		}
+		if hit {
+			found = true
+		}
+		return !found
 	})
-	return ok
+	return found
 }
 
 // calledExpr is what a call calls, without its parentheses and the instantiation or
@@ -726,16 +836,14 @@ func calledExpr(fun ast.Expr) ast.Expr {
 // It is the one declaration, in its own file: a copy in a file the build leaves out
 // is another declaration.
 //
-// A selector call is followed only when no platform can make it run another method:
-// the type of its operand and every type on the path to it are declared in files that
-// every platform builds, the type embeds nothing, and the function it is in names no
-// object of a file that some platform leaves out (fixedIn, given as fixed). Otherwise
-// the operand's type, or the method it has, is not the one the checker saw there.
-func (r *resolver) callee(c *ast.CallExpr, fixed func() bool) string {
+// A selector call is followed only where it is shown to run that method on every
+// platform (ownMethod): a method of the type the function in fd is a method of, called
+// on its receiver. Every other selector call is followed to nothing, so the push is
+// refused.
+func (r *resolver) callee(c *ast.CallExpr, fd *ast.FuncDecl) string {
 	switch f := calledExpr(c.Fun).(type) {
 	case *ast.SelectorExpr:
-		s := r.info.Selections[f]
-		if s == nil || len(s.Index()) > 1 || !r.fixedType(s.Recv(), 0, true) || !fixed() {
+		if !r.ownMethod(f, fd) {
 			return ""
 		}
 	case *ast.Ident:
@@ -757,20 +865,13 @@ func (r *resolver) callee(c *ast.CallExpr, fixed func() bool) string {
 func bodyCalls(fd *ast.FuncDecl, res *resolver) []string {
 	var out []string
 	locals := localNames(fd)
-	var fixed, known bool
-	fixedIn := func() bool {
-		if !known {
-			fixed, known = res.fixedIn(fd), true
-		}
-		return fixed
-	}
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
 		if id, ok := calledExpr(c.Fun).(*ast.Ident); ok && locals[id.Name] {
 			return // a local closure or parameter, not the package's function
 		}
 		name := calleeName(c.Fun)
 		if res != nil {
-			if k := res.callee(c, fixedIn); k != "" {
+			if k := res.callee(c, fd); k != "" {
 				name = "\x00" + k
 			} else if !strings.HasPrefix(name, ".") {
 				name = "." + name
@@ -1380,6 +1481,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 	}
+	// The names any file declares, built or not, whatever its package: a platform
+	// that builds one may mean by `error` what it declares.
+	declared := declaredNames(append(slices.Collect(maps.Values(parsed)), unbuilt...))
 	resolvers := map[string]*resolver{} // file -> the resolver of its package
 	for _, pkgName := range slices.Sorted(maps.Keys(byPkg)) {
 		// funcsIn merges the declarations that share a key, in one file or in
@@ -1395,7 +1499,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
-			always: map[string]bool{}, untyped: map[token.Pos]bool{},
+			always: map[string]bool{}, declared: declared,
 			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
 			Uses:       map[*ast.Ident]types.Object{},
@@ -1420,18 +1524,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 					return true
 				})
 				for _, d := range f.Decls {
-					switch d := d.(type) {
-					case *ast.FuncDecl:
-						if k := funcKey(d); per[k] == 1 {
-							res.keys[d.Name.Pos()] = n + "\x00" + k
-						}
-					case *ast.GenDecl:
-						for _, spec := range d.Specs {
-							if vs, ok := spec.(*ast.ValueSpec); ok && vs.Type == nil {
-								for _, id := range vs.Names {
-									res.untyped[id.Pos()] = true
-								}
-							}
+					if fd, ok := d.(*ast.FuncDecl); ok {
+						if k := funcKey(fd); per[k] == 1 {
+							res.keys[fd.Name.Pos()] = n + "\x00" + k
 						}
 					}
 				}
