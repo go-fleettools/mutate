@@ -89,6 +89,46 @@ func TestATypeIsFixedOnlyWhereEveryPlatformDeclaresItTheSame(t *testing.T) {
 	}
 }
 
+// What a package-level object is made of is read through every composite of its type,
+// and a type through its declaration.
+func TestAnObjectIsFixedOnlyWhenWhatItIsMadeOfIs(t *testing.T) {
+	deep := "S"
+	for range 20 {
+		deep = "[]" + deep
+	}
+	shallow := "[][]S"
+	r, pkg := checkedFiles(t, map[string]string{
+		"g.go": "package g\n\ntype S struct{}\ntype L struct{ next *L }\ntype A = []int\n" +
+			"var vSt struct{ a S; w W }\nvar vSt1 struct{ a S }\n" +
+			"func gw() (S, W) { return S{}, W{} }\nfunc gs() (S, S) { return S{}, S{} }\n" +
+			"var vDeep " + deep + "\nvar vShallow " + shallow + "\n",
+		"w_windows.go": "package g\n\ntype W struct{}\n",
+	})
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"vSt", false},     // the second field is declared where a platform leaves it out
+		{"vSt1", true},     // no such field
+		{"gw", false},      // the second result is
+		{"gs", true},       // both are not
+		{"vDeep", false},   // a type literal nested past the bound is not read to its end
+		{"vShallow", true}, // within it
+		{"L", true},        // a type that names itself is read once
+		{"A", true},        // an alias of a type literal is its declaration's
+	} {
+		obj := pkg.Scope().Lookup(tc.name)
+		if got := r.objFixed(obj); got != tc.want {
+			t.Errorf("objFixed(%s) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	// A type no declaration is known for is not fixed, and is not read as if it were.
+	r.specs = map[token.Pos]*ast.TypeSpec{}
+	if r.specFixed(pkg.Scope().Lookup("S")) {
+		t.Error("specFixed of a type with no known declaration = true")
+	}
+}
+
 func TestAFileIsConstrainedByItsNameItsHeaderOrAFailureToRead(t *testing.T) {
 	for _, tc := range []struct {
 		name, src string
