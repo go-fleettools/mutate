@@ -450,11 +450,11 @@ func (r *resolver) callee(c *ast.CallExpr) string {
 	default:
 		return ""
 	}
-	fn := calleeOf(r.info, c)
-	if fn == nil {
-		return ""
+	var pos token.Pos // no function: no position, and no key is kept for it
+	if fn := calleeOf(r.info, c); fn != nil {
+		pos = fn.Pos()
 	}
-	return r.keys[fn.Pos()]
+	return r.keys[pos]
 }
 
 // bodyCalls is the names fd's body calls that can run, a local closure or parameter
@@ -620,9 +620,7 @@ func declOf(name string, caller *fnRefusals, head pkgFuncs) *fnRefusals {
 		file, key, _ := strings.Cut(rest, "\x00")
 		return head[file][key]
 	}
-	if strings.HasPrefix(name, ".") {
-		return nil
-	}
+	// ".name" is no function's key, so the lookup finds nothing.
 	return head[caller.file][name]
 }
 
