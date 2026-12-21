@@ -197,12 +197,10 @@ func declsOf(files []*ast.File) declaredIn {
 			}
 		}
 	}
-	// The fields and methods a declared type spells, however deep in its type.
-	typeFields := func(t ast.Expr) {
-		if t == nil {
-			return
-		}
-		ast.Inspect(t, func(n ast.Node) bool {
+	// The fields and methods a declaration spells, however deep in its types: more
+	// than a declared type, when a value spells one, which only shadows more.
+	typeFields := func(spec ast.Node) {
+		ast.Inspect(spec, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.StructType:
 				fields(n.Fields)
@@ -230,10 +228,10 @@ func declsOf(files []*ast.File) declaredIn {
 						for _, id := range spec.Names {
 							d.names[id.Name] = true
 						}
-						typeFields(spec.Type)
+						typeFields(spec)
 					case *ast.TypeSpec:
 						d.names[spec.Name.Name] = true
-						typeFields(spec.Type)
+						typeFields(spec)
 					}
 				}
 			}
@@ -594,16 +592,12 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 func (r *resolver) fixedIn(fd *ast.FuncDecl) bool {
 	ok := true
 	ast.Inspect(fd, func(n ast.Node) bool {
-		id, isID := n.(*ast.Ident)
-		if !isID || !ok {
-			return ok
-		}
-		obj := r.info.Uses[id]
-		if obj == nil || obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
-			return true
-		}
-		if !r.alwaysDeclared(obj) || r.untyped[obj.Pos()] {
-			ok = false
+		if id, isID := n.(*ast.Ident); isID {
+			obj := r.info.Uses[id]
+			if obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() &&
+				(!r.alwaysDeclared(obj) || r.untyped[obj.Pos()]) {
+				ok = false
+			}
 		}
 		return ok
 	})
