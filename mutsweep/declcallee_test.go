@@ -82,6 +82,20 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			want: declWant,
 		},
 		{
+			name: "two declarations of one method in one built file, the one the checker rejects holds the guard",
+			head: map[string]string{
+				"g.go": declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain+"\nfunc (s *S) check"+declChk),
+			},
+			want: declWant,
+		},
+		{
+			name: "two declarations of one method in one built file, the other spelling of the receiver",
+			head: map[string]string{
+				"g.go": declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain+"\nfunc (s S[int]) check"+declChk),
+			},
+			want: declWant,
+		},
+		{
 			name: "the guard sits in a file of another package name that the build leaves out",
 			head: map[string]string{
 				"g.go":    declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain),
@@ -249,6 +263,8 @@ func TestAKeyIsNeverTheSpellingOfNoFunction(t *testing.T) {
 	}
 }
 
+// It pins only that a call the checker records nothing for has no key (a guard of the
+// code under test: without it the lookup would dereference nil).
 func TestACallOfNoFunctionHasNoKey(t *testing.T) {
 	e, err := parser.ParseExpr("g(1)")
 	if err != nil {

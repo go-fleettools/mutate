@@ -1044,9 +1044,20 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 			if res != nil {
 				res.files[path.Join(dir, path.Base(n))] = f
+				// funcsIn merges the declarations of one file that share a key, so a key
+				// stands for the declaration the checker resolved only when it is the
+				// file's one: a call to any of two is followed to nothing.
+				var decls []*ast.FuncDecl
+				per := map[string]int{}
 				for _, d := range f.Decls {
 					if fd, ok := d.(*ast.FuncDecl); ok {
-						res.keys[fd.Name.Pos()] = n + "\x00" + funcKey(fd)
+						decls = append(decls, fd)
+						per[funcKey(fd)]++
+					}
+				}
+				for _, fd := range decls {
+					if k := funcKey(fd); per[k] == 1 {
+						res.keys[fd.Name.Pos()] = n + "\x00" + k
 					}
 				}
 			}
