@@ -92,7 +92,7 @@ func TestATypeIsFixedOnlyWhereEveryPlatformDeclaresItTheSame(t *testing.T) {
 // What a package-level object is made of is read through every composite of its type,
 // and a type through its declaration.
 func TestAnObjectIsFixedOnlyWhenWhatItIsMadeOfIs(t *testing.T) {
-	deep := "S"
+	deep := "int" // a basic leaf: a named one would meet the bound of fixedType first
 	for range 20 {
 		deep = "[]" + deep
 	}
@@ -124,9 +124,16 @@ func TestAnObjectIsFixedOnlyWhenWhatItIsMadeOfIs(t *testing.T) {
 	}
 	// A type no declaration is known for is not fixed, and is not read as if it were.
 	r.specs = map[token.Pos]*ast.TypeSpec{}
-	if r.specFixed(pkg.Scope().Lookup("S")) {
-		t.Error("specFixed of a type with no known declaration = true")
-	}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("specFixed of a type with no known declaration panicked: %v", p)
+			}
+		}()
+		if r.specFixed(pkg.Scope().Lookup("S")) {
+			t.Error("specFixed of a type with no known declaration = true")
+		}
+	}()
 }
 
 func TestAFileIsConstrainedByItsNameItsHeaderOrAFailureToRead(t *testing.T) {
