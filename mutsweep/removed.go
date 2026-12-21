@@ -63,6 +63,10 @@ package main
 //   - the trailer is matched by file and function exactly as the refusal prints
 //     them; it covers every refusal deleted from that function in this push.
 //   - `false` is read as the predeclared constant: a shadowed one is not seen.
+//   - a guard whose body only GAINED exits (a clause in its switch, an `if` that
+//     returns; see narrowed.go) is reported as NARROWED, not as changed, and the
+//     message names what is untested. It is still refused: nothing yet records that
+//     a test feeds an input the refusal still takes, nor one for the added case.
 
 import (
 	"bytes"
@@ -113,6 +117,8 @@ type ref struct {
 	// results (bodyShape): what sameBody compares when a function gained results.
 	skel string
 	rets []retRes
+	// side is the body as parsed, for narrowed.
+	side *bodySide
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -165,6 +171,10 @@ type removal struct {
 	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
 	// and it answers nothing.
 	unswept spot
+	// narrow is the line of the head's guard, where the refusal is still there with
+	// exits ADDED to its body (narrowed). It is only said: no sweep yet records that
+	// the refused inputs and the new case are each tested, so it answers nothing.
+	narrow int
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -179,6 +189,10 @@ func (r removal) String() string {
 	case r.unswept != spot{}:
 		s += fmt.Sprintf("  (a guard of this condition is at %s:%s, line %d, which no sweep of %s as committed holds)",
 			r.unswept.file, r.unswept.fn, r.unswept.line, r.unswept.file)
+	case r.narrow > 0:
+		s += fmt.Sprintf("  (NARROWED, not removed: the guard at %s:%d still ends in the refusal and only exits were added to it; "+
+			"still refused because nothing yet records that a test feeds an input the refusal still takes, "+
+			"nor that one exercises the added case)", r.file, r.narrow)
 	case r.changed:
 		s += "  (its returned value or error changed)"
 	}
@@ -453,7 +467,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			}
 		}
 		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, &bodySide{fset, src, ifs.Body}})
 	}
 	return out, nil
 }
@@ -546,8 +560,14 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	}
 	var gone []removal
 	for i, u := range unmatched {
+		at := slices.IndexFunc(spare, func(r ref) bool { return r.cond == u.cond && narrowed(u, r) })
 		switch {
 		case done[i]:
+		case at >= 0:
+			// Narrowed: the refusal is there, and still reached. Said as such, and still
+			// refused: no sweep records the two things that would answer it yet.
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, narrow: spare[at].line})
+			spare = slices.Delete(spare, at, at+1)
 		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) }):

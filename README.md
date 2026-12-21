@@ -919,6 +919,14 @@ reason answers nothing, and there is no variable. When two commits of the range
 answer for the same key, the newest is the one read: a later commit corrects a
 reason without rewriting history.
 
+A guard whose body only gained exits (a `case` clause that returns, an added
+`if ... { return }`, each statement ending in a return or a panic) is reported as
+**NARROWED, not removed**, and the message says which side is untested: that a
+test feeds an input the refusal still takes, and one for the added case. It is
+**still refused**, exactly like a removal; this only names it truthfully. The
+syntactic filter behind it is not sound (a `case` that repeats the guard's own
+condition slips through it, see `mutsweep/narrowed.go`).
+
 ⚠ **Limits**, said rather than implied:
 
 * the condition is compared as text: a check moved into a helper under other
