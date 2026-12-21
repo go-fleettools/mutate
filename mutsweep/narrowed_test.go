@@ -117,9 +117,9 @@ func TestNarrowedIsInsertionOnlyAndLeavesTheRefusalReachable(t *testing.T) {
 	}
 }
 
-// Two equal statements in a row give the alignment one state by two paths; a changed
-// last statement makes both fail, and the second finds the first one's answer.
-func TestNarrowedRemembersAStateReachedTwice(t *testing.T) {
+// Two equal clauses in a row can be paired with the base's in two ways; an edited
+// clause behind them fails both, and an unedited one is found by the first.
+func TestNarrowedAlignsARepeatedClauseEitherWay(t *testing.T) {
 	sw := func(c1, c2 string) string {
 		return "\t\tswitch {\n\t\tcase k == 1:\n\t\t\treturn " + c1 + "\n\t\tcase k == 2:\n\t\t\treturn " + c2 + "\n\t\t}\n\t\treturn 0, 0"
 	}
@@ -142,9 +142,46 @@ func TestNarrowedWantsBothBodiesAndANonEmptyOne(t *testing.T) {
 		t.Error("narrowed without a body to read")
 	}
 	empty := r
-	empty.side = &bodySide{fset: r.side.fset, src: r.side.src, blk: &ast.BlockStmt{}}
-	if narrowed(empty, r) || narrowed(r, empty) {
+	empty.side = bodySide{fset: r.side.fset, src: r.side.src}
+	if narrowed(empty, r) || narrowed(r, empty) || narrowed(empty, empty) || narrowed(ref{}, ref{}) {
 		t.Error("narrowed with an empty body")
+	}
+	if !narrowed(r, r) {
+		t.Error("an identical body is not narrowed")
+	}
+}
+
+// A head statement of another kind than the base's is false by itself, for every kind
+// the base can hold; and what is not a clause is neither matched nor added.
+func TestNarrowedAHeadOfAnotherKindIsNotMatched(t *testing.T) {
+	const pre = "package g\n\nfunc F(c bool, xs []int, v any, ch chan int) int {\n\tif c {\n"
+	const post = "\t\treturn 0\n\t}\n\treturn 1\n}\n"
+	kinds := []string{
+		"{\n\t\t\tuse(1)\n\t\t}\n",
+		"if c {\n\t\t\tuse(1)\n\t\t}\n",
+		"for c {\n\t\t\tuse(1)\n\t\t}\n",
+		"for range xs {\n\t\t\tuse(1)\n\t\t}\n",
+		"switch len(xs) {\n\t\tcase 1:\n\t\t\tuse(1)\n\t\t}\n",
+		"switch v.(type) {\n\t\tcase int:\n\t\t\tuse(1)\n\t\t}\n",
+		"select {\n\t\tcase <-ch:\n\t\t\tuse(1)\n\t\t}\n",
+	}
+	get := func(s string) ref {
+		fns, err := funcsOf(".", "g.go", []byte(pre+"\t\t"+s+post+"\nfunc use(any) {}\n"))
+		if err != nil || fns["F"] == nil || len(fns["F"].refs) == 0 {
+			t.Fatalf("no refusal in %q: %v", s, err)
+		}
+		return fns["F"].refs[0]
+	}
+	for i, b := range kinds {
+		for j, h := range kinds {
+			// The same kind with the same tokens is the same statement; another kind is not narrowed.
+			if got, want := narrowed(get(b), get(h)), i == j; got != want {
+				t.Errorf("kind %d against kind %d: narrowed = %v, want %v", i, j, got, want)
+			}
+		}
+	}
+	if _, body, catchAll := (bodySide{}).clauseOf(&ast.ExprStmt{}, false); body != nil || !catchAll {
+		t.Errorf("a statement that is not a clause: body %v, catch-all %v", body, catchAll)
 	}
 }
 
@@ -156,7 +193,10 @@ func TestNarrowedWalksEveryCompoundStatement(t *testing.T) {
 		base, head string
 		want       bool
 	}{
-		"block":               {"{\n\t\t\tuse(1)\n\t\t}\n", "{\n\t\t\tuse(1)\n\t\t\tif !c {\n\t\t\t\treturn 7\n\t\t\t}\n\t\t}\n", true},
+		"block": {"{\n\t\t\tuse(1)\n\t\t}\n", "{\n\t\t\tuse(1)\n\t\t\tif !c {\n\t\t\t\treturn 7\n\t\t\t}\n\t\t}\n", true},
+		// Inside a nested list an added return or constant-true if is an insertion; at the top it is not.
+		"nested return":       {"if c {\n\t\t\tuse(1)\n\t\t}\n", "if c {\n\t\t\tuse(1)\n\t\t\treturn 7\n\t\t}\n", true},
+		"nested true if":      {"if c {\n\t\t\tuse(1)\n\t\t}\n", "if c {\n\t\t\tuse(1)\n\t\t\tif true {\n\t\t\t\treturn 7\n\t\t\t}\n\t\t}\n", true},
 		"block plain":         {"{\n\t\t\tuse(1)\n\t\t}\n", "{\n\t\t\tuse(1)\n\t\t\tuse(2)\n\t\t}\n", false},
 		"if else":             {"if c {\n\t\t\tuse(1)\n\t\t} else {\n\t\t\tuse(2)\n\t\t}\n", "if c {\n\t\t\tuse(1)\n\t\t} else {\n\t\t\tuse(2)\n\t\t\tif !c {\n\t\t\t\treturn 7\n\t\t\t}\n\t\t}\n", true},
 		"else if":             {"if c {\n\t\t\tuse(1)\n\t\t} else if !c {\n\t\t\tuse(2)\n\t\t}\n", "if c {\n\t\t\tuse(1)\n\t\t} else if !c {\n\t\t\tuse(2)\n\t\t\tif !c {\n\t\t\t\treturn 7\n\t\t\t}\n\t\t}\n", true},
