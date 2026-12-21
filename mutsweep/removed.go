@@ -168,6 +168,70 @@ type fnRefusals struct {
 	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
+	// shadowed says that a file the build leaves out declares something that this
+	// name or its receiver type could mean on another platform, beyond a copy of the
+	// same key (see shadows): a call from another file is not shown to run it.
+	shadowed bool
+}
+
+// declaredIn is what the files of one package say about a name: the keys of the
+// functions and methods that bear it, and the names of the fields, interface
+// methods, variables, constants and types.
+type declaredIn struct {
+	funcs map[string]map[string]bool // name -> funcKeys
+	names map[string]bool
+}
+
+func declsOf(files []*ast.File) declaredIn {
+	d := declaredIn{funcs: map[string]map[string]bool{}, names: map[string]bool{}}
+	fields := func(l *ast.FieldList) {
+		if l != nil {
+			for _, f := range l.List {
+				for _, n := range f.Names {
+					d.names[n.Name] = true
+				}
+			}
+		}
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				if d.funcs[n.Name.Name] == nil {
+					d.funcs[n.Name.Name] = map[string]bool{}
+				}
+				d.funcs[n.Name.Name][funcKey(n)] = true
+			case *ast.StructType:
+				fields(n.Fields)
+			case *ast.InterfaceType:
+				fields(n.Methods)
+			case *ast.ValueSpec:
+				for _, id := range n.Names {
+					d.names[id.Name] = true
+				}
+			case *ast.TypeSpec:
+				d.names[n.Name.Name] = true
+			}
+			return true
+		})
+	}
+	return d
+}
+
+// shadows says whether fr may not be the declaration that runs where another
+// platform's files are built: one of them declares its name as anything else than
+// a function of the same key, or declares its receiver type.
+func (d declaredIn) shadows(fr *fnRefusals) bool {
+	if d.names[fr.bare] {
+		return true
+	}
+	for k := range d.funcs[fr.bare] {
+		if k != fr.key {
+			return true
+		}
+	}
+	recv, _, isMethod := strings.Cut(fr.key, ".")
+	return isMethod && d.names[recv]
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -639,7 +703,17 @@ func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]i
 			if c == nil || seen[c] {
 				continue
 			}
-			copies := copiesOf(c, head)
+			// A declaration of the caller's own file runs wherever the caller is built:
+			// any other declaration of its key there would not compile, so no other copy
+			// runs with this caller. One of another file is not shown to be the one that
+			// runs when a file the build leaves out may mean its name or type otherwise.
+			copies := []*fnRefusals{c}
+			if c.file != queue[0].file {
+				if c.shadowed {
+					continue
+				}
+				copies = copiesOf(c, head)
+			}
 			for _, o := range copies {
 				seen[o] = true
 			}
@@ -1050,6 +1124,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 	// other. A file the build leaves out is read alone and follows no selector call,
 	// which errs toward refusing.
 	built := map[string]bool{}
+	var unbuilt []*ast.File // the files the build leaves out, read alone
 	fset := token.NewFileSet()
 	byPkg := map[string][]*ast.File{}
 	parsed := map[string]*ast.File{}
@@ -1060,6 +1135,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		}
 		built[n] = ok
 		if !ok {
+			if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], 0); err == nil {
+				unbuilt = append(unbuilt, f)
+			}
 			continue
 		}
 		name := path.Join(dir, path.Base(n))
@@ -1127,6 +1205,12 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			fr.file = n
 		}
 		out.funcs[n], out.src[n] = funcs, all[n]
+	}
+	other := declsOf(unbuilt)
+	for _, fns := range out.funcs {
+		for _, fr := range fns {
+			fr.shadowed = other.shadows(fr)
+		}
 	}
 	return out, nil
 }

@@ -46,6 +46,7 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 	base := map[string]string{"g.go": declFile("", fS("s.check(n)", true))}
 	for _, tc := range []struct {
 		name string
+		base map[string]string // nil: the common one
 		head map[string]string
 		want string
 	}{
@@ -115,6 +116,35 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			want: declWant,
 		},
 		{
+			name: "the other platform reaches the method through an alias of its type",
+			head: map[string]string{
+				"g.go":   declFile("", fS("s.check(n)", false)),
+				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
+				"m_b.go": declFile("mutsweeptag", "type T = S\n\nfunc (T) check"+declPlain),
+			},
+			want: declWant,
+		},
+		{
+			name: "the other platform declares the type itself, the method promoted from a field",
+			base: map[string]string{"g.go": declFile("", "func F(s S, n int) error {\n"+declGuard+"\treturn s.check(n)\n}\n")},
+			head: map[string]string{
+				"g.go":   declFile("", "func F(s S, n int) error {\n\treturn s.check(n)\n}\n"),
+				"s_a.go": declFile("!mutsweeptag", "type S struct{}\n\nfunc (S) check"+declChk),
+				"s_b.go": declFile("mutsweeptag", "type S struct{ E }\n\ntype E struct{}\n\nfunc (E) check"+declPlain),
+			},
+			want: declWant,
+		},
+		{
+			name: "the other platform declares the type itself, the name a field",
+			base: map[string]string{"g.go": declFile("", "func F(s S, n int) error {\n"+declGuard+"\treturn s.check(n)\n}\n")},
+			head: map[string]string{
+				"g.go":   declFile("", "func F(s S, n int) error {\n\treturn s.check(n)\n}\n"),
+				"s_a.go": declFile("!mutsweeptag", "type S struct{}\n\nfunc (S) check"+declChk),
+				"s_b.go": declFile("mutsweeptag", "type S struct{ check func(int) error }\n"),
+			},
+			want: declWant,
+		},
+		{
 			name: "the guard sits in a file of another package name that the build leaves out",
 			head: map[string]string{
 				"g.go":    declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain),
@@ -124,8 +154,38 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := declVerdict(t, base, tc.head); got != tc.want {
+			b := tc.base
+			if b == nil {
+				b = base
+			}
+			if got := declVerdict(t, b, tc.head); got != tc.want {
 				t.Errorf("removed = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A declaration of the caller's own file runs wherever the caller is built: the
+// guard that moves into it, in the file of one platform, is not lost on another.
+func TestAGuardMovedIntoAHelperOfThePlatformFile(t *testing.T) {
+	file := func(tag string, guardIn string) string {
+		f, h := "", ""
+		if guardIn == "F" {
+			f = declGuard
+		} else {
+			h = declGuard
+		}
+		return declFile(tag, "func F(n int) error {\n"+f+"\treturn check(n)\n}\n\nfunc check(n int) error {\n"+h+"\treturn nil\n}\n")
+	}
+	for _, tc := range []struct{ name, changed, other string }{
+		{"the file the build leaves out changes", "mutsweeptag", "!mutsweeptag"},
+		{"the file the build includes changes", "!mutsweeptag", "mutsweeptag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := map[string]string{"x_a.go": file(tc.changed, "F"), "x_b.go": file(tc.other, "F")}
+			head := map[string]string{"x_a.go": file(tc.changed, "check"), "x_b.go": file(tc.other, "F")}
+			if got := declVerdict(t, base, head); got != "" {
+				t.Errorf("removed = %q, want none: the guard moved into the helper of its own file", got)
 			}
 		})
 	}
