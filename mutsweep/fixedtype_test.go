@@ -15,7 +15,7 @@ import (
 func checkedFiles(t *testing.T, files map[string]string) (*resolver, *types.Package) {
 	t.Helper()
 	fset := token.NewFileSet()
-	r := &resolver{fset: fset, always: map[string]bool{}, untyped: map[token.Pos]bool{}}
+	r := &resolver{fset: fset, always: map[string]bool{}, untyped: map[token.Pos]bool{}, specs: map[token.Pos]*ast.TypeSpec{}}
 	var parsed []*ast.File
 	for name, src := range files {
 		f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
@@ -24,9 +24,15 @@ func checkedFiles(t *testing.T, files map[string]string) (*resolver, *types.Pack
 		}
 		parsed = append(parsed, f)
 		r.always[name] = !constrained(name, []byte(src))
+		ast.Inspect(f, func(m ast.Node) bool {
+			if ts, ok := m.(*ast.TypeSpec); ok {
+				r.specs[ts.Name.Pos()] = ts
+			}
+			return true
+		})
 	}
 	r.info = &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-	pkg, err := (&types.Config{}).Check("g", fset, parsed, r.info)
+	pkg, err := (&types.Config{FakeImportC: true}).Check("g", fset, parsed, r.info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +99,10 @@ func TestAFileIsConstrainedByItsNameItsHeaderOrAFailureToRead(t *testing.T) {
 		{"a_arm64.go", "package g\n", true},
 		{"a.go", "//go:build linux\n\npackage g\n", true},
 		{"a.go", "// +build linux\n\npackage g\n", true},
-		{"a.go", "// a note\n\npackage g\n\n//go:build linux\n", false}, // after the clause it is no constraint
+		{"a.go", "// a note\n\npackage g\n\n//go:build linux\n", false},  // after the clause it is no constraint
+		{"a.go", "package g\n\nimport \"C\"\n", true},                    // cgo is not built with CGO_ENABLED=0
+		{"a.go", "package g\n\nimport (\n\t\"fmt\"\n\t\"C\"\n)\n", true}, // in a group too
+		{"a.go", "package g\n\nimport \"fmt\"\n", false},
 		{"a.go", strings.Repeat("not a package clause ", 2), true},
 	} {
 		if got := constrained(tc.name, []byte(tc.src)); got != tc.want {

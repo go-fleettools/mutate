@@ -510,10 +510,15 @@ type resolver struct {
 	// untyped is where a package variable is named that declares no type: what its
 	// type is depends on its initializer.
 	untyped map[token.Pos]bool
+	// specs is where a type is named -> its declaration, and specBusy the types
+	// specFixed is reading (a type may name itself, or another that names it).
+	specs    map[token.Pos]*ast.TypeSpec
+	specBusy map[types.Object]bool
 }
 
 // constrained says whether a platform may leave the file out: a GOOS or GOARCH suffix
-// in its name, or a build line in its header. A file that does not parse is one.
+// in its name, a build line in its header, or an import of "C": cgo files are left
+// out where cgo is off. A file that does not parse is one.
 func constrained(name string, src []byte) bool {
 	ctx := build.Default
 	ctx.GOOS, ctx.GOARCH = "zzz", "zzz" // a platform that no suffix names
@@ -523,9 +528,14 @@ func constrained(name string, src []byte) bool {
 	if ok, err := ctx.MatchFile(".", name); err != nil || !ok {
 		return true
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.PackageClauseOnly|parser.ParseComments)
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
 		return true
+	}
+	for _, imp := range f.Imports {
+		if imp.Path.Value == `"C"` {
+			return true
+		}
 	}
 	for _, g := range f.Comments {
 		if g.End() >= f.Package {
@@ -545,21 +555,95 @@ func (r *resolver) alwaysDeclared(obj types.Object) bool {
 	return obj != nil && obj.Pkg() != nil && r.always[r.fset.Position(obj.Pos()).Filename]
 }
 
+// specFixed says whether a named type is declared from always built declarations
+// only: every type its declaration names, at package scope of its own package, is
+// declared in an always built file and is itself so. A type declared as another one
+// takes what that one is on every platform.
+func (r *resolver) specFixed(obj types.Object) bool {
+	if r.specBusy[obj] {
+		return true // a type that names itself: the rest of its declaration says
+	}
+	ts := r.specs[obj.Pos()]
+	if ts == nil {
+		return false
+	}
+	if r.specBusy == nil {
+		r.specBusy = map[types.Object]bool{}
+	}
+	r.specBusy[obj] = true
+	defer delete(r.specBusy, obj)
+	ok := true
+	ast.Inspect(ts.Type, func(n ast.Node) bool {
+		if id, isID := n.(*ast.Ident); isID {
+			if tn, isType := r.info.Uses[id].(*types.TypeName); isType && tn.Pkg() == obj.Pkg() && tn.Parent() == tn.Pkg().Scope() &&
+				(!r.alwaysDeclared(tn) || !r.specFixed(tn)) {
+				ok = false
+			}
+		}
+		return ok
+	})
+	return ok
+}
+
+// typeFixed says whether every named type that t is made of is fixed, however it is
+// reached: through a pointer, an element, a field, a parameter or a result.
+func (r *resolver) typeFixed(t types.Type, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch t := t.(type) {
+	case *types.Basic, *types.TypeParam:
+		return true
+	case *types.Named, *types.Alias:
+		return r.fixedType(t, depth+1, false)
+	case *types.Pointer:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Slice:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Array:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Chan:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Map:
+		return r.typeFixed(t.Key(), depth+1) && r.typeFixed(t.Elem(), depth+1)
+	case *types.Tuple:
+		for i := range t.Len() {
+			if !r.typeFixed(t.At(i).Type(), depth+1) {
+				return false
+			}
+		}
+		return true
+	case *types.Signature:
+		return r.typeFixed(t.Params(), depth+1) && r.typeFixed(t.Results(), depth+1)
+	case *types.Struct:
+		for i := range t.NumFields() {
+			if !r.typeFixed(t.Field(i).Type(), depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // fixedType says whether the methods a value of type t has cannot vary with the
 // platform: every named type and alias on the path to it is declared in an always
-// built file, and the type the method is looked up in embeds nothing, so no promoted
-// method can stand in for one that a platform does not declare.
+// built file, from always built declarations only, and the type the method is looked
+// up in embeds nothing, so no promoted method can stand in for one that a platform
+// does not declare. A type parameter is the argument of a type, never its methods.
 func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 	if depth > 16 {
 		return false
 	}
 	switch t := t.(type) {
+	case *types.TypeParam:
+		return !top
 	case *types.Pointer:
 		return r.fixedType(t.Elem(), depth+1, top)
 	case *types.Alias:
 		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top)
 	case *types.Named:
-		if !r.alwaysDeclared(t.Obj()) {
+		if !r.alwaysDeclared(t.Obj()) || !r.specFixed(t.Obj()) {
 			return false
 		}
 		for i := range t.TypeArgs().Len() {
@@ -585,6 +669,20 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 	return false
 }
 
+// objFixed says whether a package-level object is the same on every platform: it is
+// declared in an always built file, a type from always built declarations, and a
+// variable or a function of a type that is made of fixed ones, the variable with a
+// type that it declares.
+func (r *resolver) objFixed(obj types.Object) bool {
+	if !r.alwaysDeclared(obj) || r.untyped[obj.Pos()] {
+		return false
+	}
+	if _, isType := obj.(*types.TypeName); isType {
+		return r.specFixed(obj)
+	}
+	return r.typeFixed(obj.Type(), 0)
+}
+
 // fixedIn says whether fd names no package-level object that some platform may
 // declare otherwise: none of a file that is left out somewhere, and no variable whose
 // type its initializer makes. A local, a parameter or an operand then gets its type
@@ -594,8 +692,7 @@ func (r *resolver) fixedIn(fd *ast.FuncDecl) bool {
 	ast.Inspect(fd, func(n ast.Node) bool {
 		if id, isID := n.(*ast.Ident); isID {
 			obj := r.info.Uses[id]
-			if obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() &&
-				(!r.alwaysDeclared(obj) || r.untyped[obj.Pos()]) {
+			if obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope() && !r.objFixed(obj) {
 				ok = false
 			}
 		}
@@ -1298,7 +1395,8 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
-			always: map[string]bool{}, untyped: map[token.Pos]bool{}}
+			always: map[string]bool{}, untyped: map[token.Pos]bool{},
+			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -1315,6 +1413,12 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			if res != nil {
 				res.files[path.Join(dir, path.Base(n))] = f
 				res.always[path.Join(dir, path.Base(n))] = !constrained(path.Base(n), all[n])
+				ast.Inspect(f, func(m ast.Node) bool {
+					if ts, ok := m.(*ast.TypeSpec); ok {
+						res.specs[ts.Name.Pos()] = ts
+					}
+					return true
+				})
 				for _, d := range f.Decls {
 					switch d := d.(type) {
 					case *ast.FuncDecl:

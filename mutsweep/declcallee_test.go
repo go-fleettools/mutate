@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -224,7 +225,7 @@ func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
 	promoted := func(name, embed, other, params, call string) (string, files, files) {
 		file := "m_a.go"
 		if other == "" { // no tag: the name of the file is the constraint
-			file = "m_linux.go"
+			file = "m_" + runtime.GOOS + ".go" // built where the test runs, whichever it is
 		}
 		decl := "type E struct{}\n\nfunc (E) check" + declPlain + "\ntype I interface{ check(int) error }\n\ntype S struct{ " + embed + " }\n\n"
 		b := files{"g.go": declFile("", decl+fn(params, call, true))}
@@ -233,13 +234,20 @@ func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
 	}
 	// varies: two types have the method, and the type of the operand is one or the
 	// other by platform, spelled by a, for the platform without the tag, and by b.
-	varies := func(name, a, b, params, call string, sInG bool) (string, files, files) {
+	varies := func(name, a, b, params, call string, sInG bool, extra ...string) (string, files, files) {
 		recv := func(chk string) string { return "func (S) check" + chk }
 		mk := func(chk string, guarded bool) files {
-			g := both + fn(params, call, guarded)
+			g := both + strings.Join(extra, "") + fn(params, call, guarded)
 			m := files{"p_a.go": declFile(notg, a), "p_b.go": declFile(tag, b)}
 			if strings.HasSuffix(name, "by a file name") { // no tag: the names are the constraint
-				m = files{"p_linux.go": declFile("", a), "p_windows.go": declFile("", b)}
+				// The file named for the host's system is the one it builds; the other is
+				// named for a system that is not the host's (android and ios would be
+				// read as linux and darwin).
+				elsewhere := "plan9"
+				if runtime.GOOS == elsewhere {
+					elsewhere = "windows"
+				}
+				m = files{"p_" + runtime.GOOS + ".go": declFile("", a), "p_" + elsewhere + ".go": declFile("", b)}
 			}
 			if sInG {
 				g += "\n" + recv(chk)
@@ -270,6 +278,8 @@ func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
 	add(varies("the operand is of a type that an alias names by platform, the method in the caller's file", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", true))
 	add(varies("the operand is the result of a function that each platform declares", "func impl() S { return S{} }\n", "func impl() U { return U{} }\n", "", "impl().check(n)", false))
 	add(varies("the operand is a variable that each platform declares", "var impl = S{}\n", "var impl = U{}\n", "", "impl.check(n)", false))
+	// A variable the always built file declares, whose type the initializer makes.
+	add(varies("the operand is a variable whose type comes from a function that each platform declares", "func mk() S { return S{} }\n", "func mk() U { return U{} }\n", "", "implv.check(n)", false, "var implv = mk()\n\n"))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := declVerdict(t, tc.base, tc.head); got != declWant {
