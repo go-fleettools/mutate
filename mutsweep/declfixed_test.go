@@ -196,6 +196,7 @@ func TestASelectorCallIsFollowedOnAParameterOnlyWhenNothingMakesItAnotherValue(t
 		{"a variadic parameter", "(n int, ss ...S)", "\treturn ss[0].check(n)\n", declWant},
 		{"a method nothing declares", "(s S, n int)", "\treturn s.nosuch(n)\n", declWant},
 		{"a local variable", "(t S, n int)", "\tvar s S\n\t_ = t\n\treturn s.check(n)\n", declWant},
+		{"a blank parameter and a name the checker does not resolve", "(_ S, n int)", "\treturn nosuch.check(n)\n", declWant},
 		{"an operand that is a call", "(s S, n int)", "\treturn S(s).check(n)\n", declWant},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

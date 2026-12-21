@@ -738,9 +738,32 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	// A field of function type is found too, and callee then finds no function for it.
 	// fixedType of that type refuses an interface, a type parameter and a type that
 	// embeds a field, so the method found is never promoted nor an interface's.
-	m, _, _ := types.LookupFieldOrMethod(v.Type(), true, v.Pkg(), f.Sel.Name)
-	return r.alwaysDeclared(m) && r.fixedType(v.Type(), 0, true) &&
-		r.typeFixed(m.Type(), 0) && !r.changes(fd.Body, v)
+	typ, pkg := varType(v)
+	m, _, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
+	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true) &&
+		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v)
+}
+
+// objType is the type of a variable or a function; of anything else, nil included, the
+// invalid type.
+func objType(o types.Object) types.Type {
+	switch o := o.(type) {
+	case *types.Var:
+		return o.Type()
+	case *types.Func:
+		return o.Type()
+	}
+	return types.Typ[types.Invalid]
+}
+
+// varType is the type and package of the variable v; of anything else, nil included,
+// the invalid type, in which no name is found.
+func varType(v types.Object) (types.Type, *types.Package) {
+	switch v := v.(type) {
+	case *types.Var:
+		return v.Type(), v.Pkg()
+	}
+	return types.Typ[types.Invalid], nil
 }
 
 // isParam says whether v is the receiver or one of the parameters fd declares (a result
@@ -752,8 +775,9 @@ func (r *resolver) isParam(fd *ast.FuncDecl, v types.Object) bool {
 		}
 		for _, field := range fl.List {
 			for _, n := range field.Names {
-				// The blank name has no definition: nil is not it.
-				if v != nil && r.info.Defs[n] == v {
+				// A blank name has no definition, and nil equals it: ownMethod finds
+				// no method in the type of nil.
+				if r.info.Defs[n] == v {
 					return true
 				}
 			}
