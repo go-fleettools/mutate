@@ -65,6 +65,7 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
 				"m_b.go": declFile("mutsweeptag", "func (S) check"+declPlain),
 			},
+			want: declWant, // the platform that builds the other copy runs no guard
 		},
 		{
 			name: "a method with a copy per platform, all of them hold the guard",
@@ -92,6 +93,24 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			name: "two declarations of one method in one built file, the other spelling of the receiver",
 			head: map[string]string{
 				"g.go": declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain+"\nfunc (s S[int]) check"+declChk),
+			},
+			want: declWant,
+		},
+		{
+			name: "two declarations of one method in two built files, the first one holds the guard",
+			head: map[string]string{
+				"g.go":   declFile("", fS("s.check(n)", false)),
+				"m_a.go": declFile("", "func (S) check"+declChk),
+				"m_b.go": declFile("", "func (S) check"+declPlain),
+			},
+			want: declWant,
+		},
+		{
+			name: "two declarations of one method in two built files, the other spelling of the receiver",
+			head: map[string]string{
+				"g.go":   declFile("", fS("s.check(n)", false)),
+				"m_a.go": declFile("", "func (s *S) check"+declChk),
+				"m_b.go": declFile("", "func (S) check"+declPlain),
 			},
 			want: declWant,
 		},

@@ -639,17 +639,65 @@ func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]i
 			if c == nil || seen[c] {
 				continue
 			}
-			seen[c] = true
-			for _, r := range c.refs {
-				if k := c.file + "\x00" + c.key + "\x00" + r.cond; left[k] > 0 {
-					left[k]--
-					got[r.cond]++
-				}
+			copies := copiesOf(name, c, head)
+			for _, o := range copies {
+				seen[o] = true
 			}
-			queue = append(queue, c)
+			for cond, n := range commonFresh(copies, left) {
+				got[cond] += n
+			}
+			// What a copy calls runs only where that copy is built: it is not what
+			// the other copies run, so it is followed for a lone declaration only.
+			if len(copies) == 1 {
+				queue = append(queue, c)
+			}
 		}
 	}
 	return got
+}
+
+// copiesOf is every declaration a call may run: the one the checker resolved and
+// each other declaration of the same key in the package's files, built or not,
+// since another platform builds the other one. A call that names no resolved
+// declaration runs the one.
+func copiesOf(name string, c *fnRefusals, head pkgFuncs) []*fnRefusals {
+	if !strings.HasPrefix(name, "\x00") {
+		return []*fnRefusals{c}
+	}
+	var out []*fnRefusals
+	for _, file := range slices.Sorted(maps.Keys(head)) {
+		if o := head[file][c.key]; o != nil {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// commonFresh is the fresh conditions (see freshConds) that every one of copies
+// holds, with how many of each; it takes them out of left.
+func commonFresh(copies []*fnRefusals, left map[string]int) map[string]int {
+	var common map[string]int
+	for _, c := range copies {
+		have := map[string]int{}
+		for _, r := range c.refs {
+			if have[r.cond] < left[c.file+"\x00"+c.key+"\x00"+r.cond] {
+				have[r.cond]++
+			}
+		}
+		if common == nil {
+			common = have
+			continue
+		}
+		for cond, n := range common {
+			common[cond] = min(n, have[cond])
+		}
+	}
+	for cond, n := range common {
+		for _, c := range copies {
+			left[c.file+"\x00"+c.key+"\x00"+cond] -= n
+		}
+	}
+	return common
 }
 
 // answered settles the base refusals of a function that still exists and that
@@ -1028,6 +1076,18 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 	}
 	resolvers := map[string]*resolver{} // file -> the resolver of its package
 	for _, pkgName := range slices.Sorted(maps.Keys(byPkg)) {
+		// funcsIn merges the declarations that share a key, in one file or in
+		// several built ones, so a key stands for the declaration the checker
+		// resolved only when it is the package's one: a call to any of two is
+		// followed to nothing.
+		per := map[string]int{}
+		for _, f := range byPkg[pkgName] {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok {
+					per[funcKey(fd)]++
+				}
+			}
+		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{}}
 		res.info = &types.Info{
 			Uses:       map[*ast.Ident]types.Object{},
@@ -1044,20 +1104,11 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 			if res != nil {
 				res.files[path.Join(dir, path.Base(n))] = f
-				// funcsIn merges the declarations of one file that share a key, so a key
-				// stands for the declaration the checker resolved only when it is the
-				// file's one: a call to any of two is followed to nothing.
-				var decls []*ast.FuncDecl
-				per := map[string]int{}
 				for _, d := range f.Decls {
 					if fd, ok := d.(*ast.FuncDecl); ok {
-						decls = append(decls, fd)
-						per[funcKey(fd)]++
-					}
-				}
-				for _, fd := range decls {
-					if k := funcKey(fd); per[k] == 1 {
-						res.keys[fd.Name.Pos()] = n + "\x00" + k
+						if k := funcKey(fd); per[k] == 1 {
+							res.keys[fd.Name.Pos()] = n + "\x00" + k
+						}
 					}
 				}
 			}
