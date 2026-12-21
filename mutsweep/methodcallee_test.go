@@ -239,15 +239,15 @@ func TestACallThatResolvesElsewhereAnswersForNoNewMethod(t *testing.T) {
 // What a helper gained is counted per function, a method and a plain function of one
 // name apart.
 func TestFreshConditionsAreCountedPerFunction(t *testing.T) {
-	const (
-		g   = "\tif n < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n"
-		chk = "(n int) error {\n" + g + "\treturn nil\n}\n"
-		top = "package g\n\nimport \"errors\"\n\n"
-	)
-	base := top + "func check" + chk + "\nfunc F(n int) error {\n" + g + "\treturn check(n)\n}\n"
-	head := top + "func check" + chk + "\nfunc F(n int) error {\n\treturn check(n)\n}\n\ntype U struct{}\n\nfunc (U) check" + chk
-	v := judged(t, removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head}))
-	if got := strings.Join(removedOf(v), "|"); got != "g.go:F  if n < 0" {
-		t.Errorf("removed = %q, want [g.go:F  if n < 0]", got)
+	one := func(cond string) []ref { return []ref{{cond: cond}} }
+	fn := func(key string, refs []ref) *fnRefusals { return &fnRefusals{key: key, file: "g.go", refs: refs} }
+	base := pkgFuncs{"g.go": {"a": fn("a", one("c"))}}
+	head := pkgFuncs{"g.go": {"a": fn("a", one("c")), "T.a": fn("T.a", one("c"))}}
+	got := freshConds(base, head)
+	if n := got["g.go\x00a\x00c"]; n != 0 {
+		t.Errorf("the function that was there gained %d, want 0", n)
+	}
+	if n := got["g.go\x00T.a\x00c"]; n != 1 {
+		t.Errorf("the new method gained %d, want 1", n)
 	}
 }

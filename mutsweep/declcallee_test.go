@@ -2,6 +2,7 @@ package main
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"strings"
@@ -81,38 +82,9 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			},
 			want: declWant,
 		},
-		{
-			name: "a plain function with a copy per platform, the built copy holds no guard",
-			head: map[string]string{
-				"g.go":   declFile("", fS("check(n)", false)),
-				"m_a.go": declFile("!mutsweeptag", "func check"+declPlain),
-				"m_b.go": declFile("mutsweeptag", "func check"+declChk),
-			},
-			want: declWant,
-		},
-		{
-			name: "a plain function with a copy per platform, the built copy holds the guard",
-			head: map[string]string{
-				"g.go":   declFile("", fS("check(n)", false)),
-				"m_a.go": declFile("!mutsweeptag", "func check"+declChk),
-				"m_b.go": declFile("mutsweeptag", "func check"+declPlain),
-			},
-		},
-		{
-			name: "a plain function whose guard sits in a file of another package name",
-			head: map[string]string{
-				"g.go":    declFile("", fS("check(n)", false)+"\nfunc check"+declPlain),
-				"main.go": "//go:build ignore\n\npackage main\n\nimport \"errors\"\n\nfunc check" + declChk,
-			},
-			want: declWant,
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := base
-			if strings.Contains(tc.name, "plain function") {
-				b = map[string]string{"g.go": declFile("", fS("check(n)", true))}
-			}
-			if got := declVerdict(t, b, tc.head); got != tc.want {
+			if got := declVerdict(t, base, tc.head); got != tc.want {
 				t.Errorf("removed = %q, want %q", got, tc.want)
 			}
 		})
@@ -141,11 +113,6 @@ func TestWhatAVanishedFunctionHeldIsNotNew(t *testing.T) {
 			"type S struct{}\n\nfunc (S) check" + declChk + "\n" + callS,
 			"type S struct{}\n\nfunc check" + declChk + "\nfunc F(n int) error {\n\treturn check(n)\n}\n",
 		},
-		{
-			"a function renamed",
-			"func check" + declChk + "\nfunc F(n int) error {\n" + declGuard + "\treturn check(n)\n}\n",
-			"func verify" + declChk + "\nfunc F(n int) error {\n\treturn verify(n)\n}\n",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := declVerdict(t, map[string]string{"g.go": declFile("", tc.base)}, map[string]string{"g.go": declFile("", tc.head)})
@@ -164,18 +131,46 @@ func TestWhatAVanishedFunctionHeldIsNotNew(t *testing.T) {
 	})
 }
 
-// A call of an element of a local is a call of the local, never of the function of
-// its name.
-func TestAnIndexedLocalIsNotTheFunctionOfItsName(t *testing.T) {
-	for _, call := range []string{"check[0](n)", "(check[0])(n)", "(check)[0](n)"} {
+// What a function held is netted by condition against the declarations new in the head
+// whatever the name they carry, and a call resolved to a file names that file only.
+func TestADeclarationIsAnswerableByItsFileAndKeyOnly(t *testing.T) {
+	fn := func(file, key string, conds ...string) *fnRefusals {
+		f := &fnRefusals{key: key, file: file}
+		for _, c := range conds {
+			f.refs = append(f.refs, ref{cond: c})
+		}
+		return f
+	}
+	head := pkgFuncs{
+		"a.go": {"k": fn("a.go", "k")},
+		"b.go": {"k": fn("b.go", "k", "c")},
+	}
+	if got := declOf("\x00a.go\x00k", fn("a.go", "f"), head); got != head["a.go"]["k"] {
+		t.Errorf("a call resolved to a.go answered with %v", got)
+	}
+	fresh := freshConds(pkgFuncs{"a.go": {"k": fn("a.go", "k")}}, head)
+	caller := &fnRefusals{file: "a.go", key: "f", calls: []string{"\x00a.go\x00k"}}
+	if got := newCallee(caller, head, fresh); len(got) != 0 {
+		t.Errorf("a copy of another file answered for %v", got)
+	}
+	// A vanished function's condition is moved, not added.
+	moved := freshConds(pkgFuncs{"a.go": {"old": fn("a.go", "old", "c")}}, pkgFuncs{"a.go": {"new": fn("a.go", "new", "c")}})
+	if n := moved["a.go\x00new\x00c"]; n != 0 {
+		t.Errorf("a renamed function gained %d, want 0", n)
+	}
+}
+
+// A call of an element of a local is a call of the local, never of a function.
+func TestAnIndexedLocalIsNotACallOfAFunction(t *testing.T) {
+	for _, call := range []string{"p[0](n)", "(p[0])(n)", "(p)[0](n)"} {
 		t.Run(call, func(t *testing.T) {
-			f := func(g string) string {
-				return "func F(check []func(int) error, n int) error {\n" + g + "\treturn " + call + "\n}\n"
+			src := "package g\n\nfunc F(p []func(int) error, n int) error {\n\treturn " + call + "\n}\n"
+			f, err := parser.ParseFile(token.NewFileSet(), "g.go", src, 0)
+			if err != nil {
+				t.Fatal(err)
 			}
-			base := declFile("", f(declGuard))
-			head := declFile("", f("")+"\nfunc check"+declChk)
-			if got := declVerdict(t, map[string]string{"g.go": base}, map[string]string{"g.go": head}); got != declWant {
-				t.Errorf("removed = %q, want %q", got, declWant)
+			if got := bodyCalls(f.Decls[0].(*ast.FuncDecl), nil); len(got) != 0 {
+				t.Errorf("calls = %q, want none", got)
 			}
 		})
 	}
