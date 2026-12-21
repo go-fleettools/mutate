@@ -925,7 +925,10 @@ A guard whose body only gained exits (a `case` clause that returns, an added
 test feeds an input the refusal still takes, and one for the added case. It is
 **still refused**, exactly like a removal; this only names it truthfully. The
 syntactic filter behind it is not sound (a `case` that repeats the guard's own
-condition slips through it, see `mutsweep/narrowed.go`).
+condition slips through it, see `mutsweep/narrowed.go`). A body EDIT is out of
+scope: wrapping a statement of the guard in a condition, or dropping one (`w.WriteHeader(403)`
+before a `return`), changes what the guard does, not when it refuses, so it stays a
+changed guard ("what its body does changed" in a function with no results).
 
 ⚠ **Limits**, said rather than implied:
 

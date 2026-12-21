@@ -273,3 +273,117 @@ func use(int) {}
 		t.Fatalf("two narrowed guards of one condition were not each paired with their own: %+v", gone)
 	}
 }
+
+// A body EDIT is not a narrowing: wrapping a statement of the guard in a condition, or
+// dropping one, changes what the guard DOES, not when it refuses. It stays refused
+// and is not called NARROWED. A function with no results says so in its own words.
+func TestAGuardWhoseBodyIsEditedIsRefusedAndNotCalledNarrowed(t *testing.T) {
+	const base = `package g
+
+type L struct {
+	closed bool
+	idx    []int
+}
+
+func (v *L) ensure() {
+	if v.closed {
+		v.idx = build()
+		return
+	}
+	use(0)
+}
+
+func build() []int { return nil }
+func use(int)      {}
+`
+	const head = `package g
+
+type L struct {
+	closed bool
+	idx    []int
+}
+
+func (v *L) ensure() {
+	if v.closed {
+		if v.idx == nil {
+			v.idx = build()
+			use(1)
+		}
+		return
+	}
+	use(0)
+}
+
+func build() []int { return nil }
+func use(int)      {}
+`
+	const baseW = `package g
+
+type W interface{ WriteHeader(int) }
+
+func F(w W, ok bool) {
+	if !ok {
+		w.WriteHeader(403)
+		return
+	}
+	use(0)
+}
+
+func use(int) {}
+`
+	const headW = `package g
+
+type W interface{ WriteHeader(int) }
+
+func F(w W, ok bool) {
+	if !ok {
+		return
+	}
+	use(0)
+}
+
+func use(int) {}
+`
+	// A function WITH results keeps its wording.
+	const baseR = `package g
+
+func F(ok bool) int {
+	if !ok {
+		use(1)
+		return 1
+	}
+	return 0
+}
+
+func use(int) {}
+`
+	const headR = `package g
+
+func F(ok bool) int {
+	if !ok {
+		use(1)
+		return 2
+	}
+	return 0
+}
+
+func use(int) {}
+`
+	for name, tc := range map[string]struct{ base, head, want, not string }{
+		"wrapped statement":   {base, head, "what its body does changed", "NARROWED"},
+		"dropped statement":   {baseW, headW, "what its body does changed", "NARROWED"},
+		"function by results": {baseR, headR, "returned value or error changed", "what its body does changed"},
+	} {
+		work := removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head})
+		code, _, why := hookOn(t, work, "gitpush -u origin feature")
+		if code == 0 {
+			t.Errorf("%s: the push was allowed:\n%s", name, why)
+		}
+		if !strings.Contains(why, tc.want) {
+			t.Errorf("%s: does not say %q:\n%s", name, tc.want, why)
+		}
+		if strings.Contains(why, tc.not) {
+			t.Errorf("%s: says %q:\n%s", name, tc.not, why)
+		}
+	}
+}

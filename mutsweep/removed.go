@@ -119,6 +119,9 @@ type ref struct {
 	rets []retRes
 	// side is the body as parsed, for narrowed.
 	side *bodySide
+	// noRes says the function around it has no results: what it "returns" is then
+	// only what its body does.
+	noRes bool
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -175,6 +178,8 @@ type removal struct {
 	// exits ADDED to its body (narrowed). It is only said: no sweep yet records that
 	// the refused inputs and the new case are each tested, so it answers nothing.
 	narrow int
+	// noRes says the function has no results: "returned value" would be a lie.
+	noRes bool
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -193,6 +198,8 @@ func (r removal) String() string {
 		s += fmt.Sprintf("  (NARROWED, not removed: the guard at %s:%d still ends in the refusal and only exits were added to it; "+
 			"still refused because nothing yet records that a test feeds an input the refusal still takes, "+
 			"nor that one exercises the added case)", r.file, r.narrow)
+	case r.changed && r.noRes:
+		s += "  (what its body does changed)"
 	case r.changed:
 		s += "  (its returned value or error changed)"
 	}
@@ -456,10 +463,11 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		if alwaysFalse(ifs.Cond) {
 			continue // a guard that cannot fire refuses nothing
 		}
-		fr, in := out[packageLevel], ""
+		fr, in, noRes := out[packageLevel], "", false
 		for _, fd := range decls {
 			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
 				fr = get(funcKey(fd), fd.Name.Name)
+				noRes = fd.Type.Results.NumFields() == 0
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
 				}
@@ -467,7 +475,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			}
 		}
 		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, &bodySide{fset, src, ifs.Body}})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, &bodySide{fset, src, ifs.Body}, noRes})
 	}
 	return out, nil
 }
@@ -566,10 +574,10 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 		case at >= 0:
 			// Narrowed: the refusal is there, and still reached. Said as such, and still
 			// refused: no sweep records the two things that would answer it yet.
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, narrow: spare[at].line})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, narrow: spare[at].line, noRes: u.noRes})
 			spare = slices.Delete(spare, at, at+1)
 		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, noRes: u.noRes})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
 			// The condition was edited in place: the sweep judges the edited line.
 		default:

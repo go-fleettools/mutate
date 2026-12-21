@@ -37,6 +37,15 @@ package main
 // deletes the inserted case too, so a test of the new case alone kills it and the
 // refusal stays untested. Neither mutant exists yet.
 //
+// ⚠ LIMITS: a BODY EDIT is out of scope. Wrapping an existing statement of the
+// guard in a condition (`v.idx = build(); return` becoming `if stale { v.idx =
+// build(); record() }; return`), changing one, or dropping one
+// (`w.WriteHeader(403); return` becoming `return`) changes what the guard DOES, not
+// WHEN it refuses, so it is not insertion-only and stays refused as a changed
+// guard. For a function with no results, the message says "what its body does
+// changed". A rule "same condition, bare return releases" was rejected for the
+// same reason.
+//
 // ⚠ LIMITS: (b) is NOT SOUND. `case <the guard's own condition>:` added to the
 // switch slips through, a clause the base never reached is accepted, and an inner
 // condition that is always true but not literally (`x == x`) is not seen; a call
