@@ -726,56 +726,34 @@ func declaredNames(files []*ast.File) map[string]bool {
 // A promoted method, a field, a method value, a chain, a type parameter, an interface
 // and anything but a parameter are not shown to be it.
 func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
-	if fd.Body == nil {
+	// A call is found while its function's body is walked, so fd has one. An operand
+	// that is no identifier, or one the checker does not resolve, is the nil of Uses:
+	// no parameter is it.
+	id, _ := f.X.(*ast.Ident)
+	v := r.info.Uses[id]
+	if !r.isParam(fd, v) {
 		return false
 	}
-	id, ok := f.X.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	// An identifier the checker does not resolve, and the blank one, are no variable.
-	recv, ok := r.info.Uses[id].(*types.Var)
-	if !ok {
-		return false
-	}
-	if !isParam(fd, recv.Pos()) {
-		return false
-	}
-	// A selection of a method value on a variable that is a parameter: a field of
-	// function type is a variable, not a function, and a method expression has a type
-	// for operand. fixedType of the operand's type, as the one a method is looked up
-	// in, refuses an interface, a type parameter and a type that embeds a field, so
-	// the method is never promoted nor an interface's.
-	s := r.info.Selections[f]
-	if s == nil {
-		return false
-	}
-	m, ok := s.Obj().(*types.Func)
-	if !ok {
-		return false
-	}
-	if !r.alwaysDeclared(m) {
-		return false
-	}
-	if !r.fixedType(s.Recv(), 0, true) {
-		return false
-	}
-	if !r.typeFixed(m.Type(), 0) {
-		return false
-	}
-	return !r.changes(fd.Body, recv)
+	// The name is looked up in the parameter's own type; a name nothing declares is nil.
+	// A field of function type is found too, and callee then finds no function for it.
+	// fixedType of that type refuses an interface, a type parameter and a type that
+	// embeds a field, so the method found is never promoted nor an interface's.
+	m, _, _ := types.LookupFieldOrMethod(v.Type(), true, v.Pkg(), f.Sel.Name)
+	return r.alwaysDeclared(m) && r.fixedType(v.Type(), 0, true) &&
+		r.typeFixed(m.Type(), 0) && !r.changes(fd.Body, v)
 }
 
-// isParam says whether pos is where fd declares its receiver or one of its parameters
-// (a result is not one: it is assigned to).
-func isParam(fd *ast.FuncDecl, pos token.Pos) bool {
+// isParam says whether v is the receiver or one of the parameters fd declares (a result
+// is not one: it is assigned to).
+func (r *resolver) isParam(fd *ast.FuncDecl, v types.Object) bool {
 	for _, fl := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
 		if fl == nil {
 			continue
 		}
 		for _, field := range fl.List {
 			for _, n := range field.Names {
-				if n.Pos() == pos {
+				// The blank name has no definition: nil is not it.
+				if v != nil && r.info.Defs[n] == v {
 					return true
 				}
 			}
@@ -1502,6 +1480,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			always: map[string]bool{}, declared: declared,
 			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
+			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
 		}

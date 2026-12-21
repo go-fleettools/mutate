@@ -194,6 +194,8 @@ func TestASelectorCallIsFollowedOnAParameterOnlyWhenNothingMakesItAnotherValue(t
 		{"a parameter of an interface type", "(s I, n int)", "\treturn s.check(n)\n", declWant},
 		{"a parameter of a type parameter", "[T I](s T, n int)", "\treturn s.check(n)\n", declWant},
 		{"a variadic parameter", "(n int, ss ...S)", "\treturn ss[0].check(n)\n", declWant},
+		{"a method nothing declares", "(s S, n int)", "\treturn s.nosuch(n)\n", declWant},
+		{"an operand that is a call", "(s S, n int)", "\treturn S(s).check(n)\n", declWant},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mk := func(chk string, guarded bool) map[string]string {
