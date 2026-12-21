@@ -639,7 +639,7 @@ func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]i
 			if c == nil || seen[c] {
 				continue
 			}
-			copies := copiesOf(name, c, head)
+			copies := copiesOf(c, head)
 			for _, o := range copies {
 				seen[o] = true
 			}
@@ -658,12 +658,8 @@ func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]i
 
 // copiesOf is every declaration a call may run: the one the checker resolved and
 // each other declaration of the same key in the package's files, built or not,
-// since another platform builds the other one. A call that names no resolved
-// declaration runs the one.
-func copiesOf(name string, c *fnRefusals, head pkgFuncs) []*fnRefusals {
-	if !strings.HasPrefix(name, "\x00") {
-		return []*fnRefusals{c}
-	}
+// since another platform builds the other one.
+func copiesOf(c *fnRefusals, head pkgFuncs) []*fnRefusals {
 	var out []*fnRefusals
 	for _, file := range slices.Sorted(maps.Keys(head)) {
 		if o := head[file][c.key]; o != nil {
