@@ -200,6 +200,101 @@ func TestAGuardMovedIntoAHelperOfThePlatformFile(t *testing.T) {
 	}
 }
 
+// A selector call is followed to a method only where no platform can make it run
+// another: the type of its operand is declared by files every platform builds, and
+// it embeds nothing that could stand in for a method one platform does not declare.
+// Anything else is followed to nothing, so the push is refused.
+func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
+	const (
+		tag  = "mutsweeptag"
+		notg = "!mutsweeptag"
+		both = "type S struct{}\n\ntype U struct{}\n\nfunc (U) check" + declPlain + "\n"
+	)
+	// fn is F with a guard or without, and what it takes and calls.
+	fn := func(params, call string, guarded bool) string {
+		g := ""
+		if guarded {
+			g = declGuard
+		}
+		return "func F(" + params + "n int) error {\n" + g + "\treturn " + call + "\n}\n"
+	}
+	type files = map[string]string
+	// promoted: S has its method on one platform, and on the other the one that its
+	// embedded type has.
+	promoted := func(name, embed, other, params, call string) (string, files, files) {
+		file := "m_a.go"
+		if other == "" { // no tag: the name of the file is the constraint
+			file = "m_linux.go"
+		}
+		decl := "type E struct{}\n\nfunc (E) check" + declPlain + "\ntype I interface{ check(int) error }\n\ntype S struct{ " + embed + " }\n\n"
+		b := files{"g.go": declFile("", decl+fn(params, call, true))}
+		h := files{"g.go": declFile("", decl+fn(params, call, false)), file: declFile(other, "func (S) check"+declChk)}
+		return name, b, h
+	}
+	// varies: two types have the method, and the type of the operand is one or the
+	// other by platform, spelled by a, for the platform without the tag, and by b.
+	varies := func(name, a, b, params, call string, sInG bool) (string, files, files) {
+		recv := func(chk string) string { return "func (S) check" + chk }
+		mk := func(chk string, guarded bool) files {
+			g := both + fn(params, call, guarded)
+			m := files{"p_a.go": declFile(notg, a), "p_b.go": declFile(tag, b)}
+			if sInG {
+				g += "\n" + recv(chk)
+			} else {
+				m["m.go"] = declFile("", recv(chk))
+			}
+			m["g.go"] = declFile("", g)
+			return m
+		}
+		return name, mk(declPlain, true), mk(declChk, false)
+	}
+	var cases []struct {
+		name       string
+		base, head files
+	}
+	add := func(name string, b, h files) {
+		cases = append(cases, struct {
+			name       string
+			base, head files
+		}{name, b, h})
+	}
+	add(promoted("the method of the other platform is promoted from an embedded type, by a tag", "E", notg, "s S, ", "s.check(n)"))
+	add(promoted("the method of the other platform is promoted from an embedded pointer, by a file name", "*E", "", "s S, ", "s.check(n)"))
+	add(promoted("the method of the other platform is promoted from an embedded interface", "I", notg, "s S, ", "s.check(n)"))
+	add(promoted("the method of the other platform is promoted, called as a method expression", "E", notg, "s S, ", "S.check(s, n)"))
+	add(varies("the operand is of a type that an alias names by platform", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", false))
+	add(varies("the operand is of a type that an alias names by platform, the method in the caller's file", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", true))
+	add(varies("the operand is the result of a function that each platform declares", "func impl() S { return S{} }\n", "func impl() U { return U{} }\n", "", "impl().check(n)", false))
+	add(varies("the operand is a variable that each platform declares", "var impl = S{}\n", "var impl = U{}\n", "", "impl.check(n)", false))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := declVerdict(t, tc.base, tc.head); got != declWant {
+				t.Errorf("removed = %q, want %q", got, declWant)
+			}
+		})
+	}
+}
+
+// Only what a package declares at its scope can mean a name where a file is built: a
+// field of a type no declaration names at package scope, or a local, is not the
+// function a call in another file runs.
+func TestOnlyAPackageScopeDeclarationShadowsAHelper(t *testing.T) {
+	call := "func F(n int) error {\n%s\treturn check(n)\n}\n"
+	for _, tc := range []struct{ name, other string }{
+		{"a field of a type", "type opts struct{ check bool }\n"},
+		{"a local variable", "func w() { var check = 1; _ = check }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := func(g string) string { return declFile("", strings.Replace(call, "%s", g, 1)) }
+			base := map[string]string{"g.go": f(declGuard), "h.go": declFile("", "func check"+declPlain)}
+			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), "z_windows.go": declFile("", tc.other)}
+			if got := declVerdict(t, base, head); got != "" {
+				t.Errorf("removed = %q, want none: the guard moved into the helper", got)
+			}
+		})
+	}
+}
+
 // What a function that vanished held is not new in the function that took its place.
 func TestWhatAVanishedFunctionHeldIsNotNew(t *testing.T) {
 	const (
@@ -359,7 +454,7 @@ func TestACallOfNoFunctionHasNoKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &resolver{info: &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}, keys: map[token.Pos]string{}}
-	if got := r.callee(e.(*ast.CallExpr)); got != "" {
+	if got := r.callee(e.(*ast.CallExpr), func() bool { return true }); got != "" {
 		t.Errorf("callee = %q, want none", got)
 	}
 }

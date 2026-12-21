@@ -85,6 +85,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -179,41 +180,64 @@ type fnRefusals struct {
 // methods, variables, constants and types.
 type declaredIn struct {
 	funcs map[string]map[string]bool // name -> funcKeys
-	names map[string]bool
+	names map[string]bool            // variables, constants and types: what a bare name can mean
+	// members is the fields and interface methods of the package's types: what a
+	// selector can mean, and never a bare name.
+	members map[string]bool
 }
 
 func declsOf(files []*ast.File) declaredIn {
-	d := declaredIn{funcs: map[string]map[string]bool{}, names: map[string]bool{}}
+	d := declaredIn{funcs: map[string]map[string]bool{}, names: map[string]bool{}, members: map[string]bool{}}
 	fields := func(l *ast.FieldList) {
 		if l != nil {
 			for _, f := range l.List {
 				for _, n := range f.Names {
-					d.names[n.Name] = true
+					d.members[n.Name] = true
 				}
 			}
 		}
 	}
-	for _, f := range files {
-		ast.Inspect(f, func(n ast.Node) bool {
+	// The fields and methods a declared type spells, however deep in its type.
+	typeFields := func(t ast.Expr) {
+		if t == nil {
+			return
+		}
+		ast.Inspect(t, func(n ast.Node) bool {
 			switch n := n.(type) {
-			case *ast.FuncDecl:
-				if d.funcs[n.Name.Name] == nil {
-					d.funcs[n.Name.Name] = map[string]bool{}
-				}
-				d.funcs[n.Name.Name][funcKey(n)] = true
 			case *ast.StructType:
 				fields(n.Fields)
 			case *ast.InterfaceType:
 				fields(n.Methods)
-			case *ast.ValueSpec:
-				for _, id := range n.Names {
-					d.names[id.Name] = true
-				}
-			case *ast.TypeSpec:
-				d.names[n.Name.Name] = true
 			}
 			return true
 		})
+	}
+	// Only what is declared at package scope can mean a name where the file is
+	// built: a local, or a field of a type no declaration of the package names, is
+	// never what a call of that name in another file runs.
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if d.funcs[decl.Name.Name] == nil {
+					d.funcs[decl.Name.Name] = map[string]bool{}
+				}
+				d.funcs[decl.Name.Name][funcKey(decl)] = true
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						for _, id := range spec.Names {
+							d.names[id.Name] = true
+						}
+						typeFields(spec.Type)
+					case *ast.TypeSpec:
+						d.names[spec.Name.Name] = true
+						typeFields(spec.Type)
+					}
+				}
+			}
+		}
 	}
 	return d
 }
@@ -231,7 +255,8 @@ func (d declaredIn) shadows(fr *fnRefusals) bool {
 		}
 	}
 	recv, _, isMethod := strings.Cut(fr.key, ".")
-	return isMethod && d.names[recv]
+	// A field can be what a selector means, not what a bare name does.
+	return isMethod && (d.names[recv] || d.members[fr.bare])
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -481,6 +506,108 @@ type resolver struct {
 	files map[string]*ast.File // repo-relative name -> the file the checker read
 	info  *types.Info
 	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
+	// always is the files, as fset names them, that every platform builds: no
+	// build constraint in their name or in their header.
+	always map[string]bool
+	// untyped is where a package variable is named that declares no type: what its
+	// type is depends on its initializer.
+	untyped map[token.Pos]bool
+}
+
+// constrained says whether a platform may leave the file out: a GOOS or GOARCH suffix
+// in its name, or a build line in its header. A file that does not parse is one.
+func constrained(name string, src []byte) bool {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH = "zzz", "zzz" // a platform that no suffix names
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("package p\n")), nil
+	}
+	if ok, err := ctx.MatchFile(".", name); err != nil || !ok {
+		return true
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		return true
+	}
+	for _, g := range f.Comments {
+		if g.End() >= f.Package {
+			break
+		}
+		for _, c := range g.List {
+			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// always says whether every platform builds the file that declares obj.
+func (r *resolver) alwaysDeclared(obj types.Object) bool {
+	return obj != nil && obj.Pkg() != nil && r.always[r.fset.Position(obj.Pos()).Filename]
+}
+
+// fixedType says whether the methods a value of type t has cannot vary with the
+// platform: every named type and alias on the path to it is declared in an always
+// built file, and the type the method is looked up in embeds nothing, so no promoted
+// method can stand in for one that a platform does not declare.
+func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
+	if depth > 16 {
+		return false
+	}
+	switch t := t.(type) {
+	case *types.Pointer:
+		return r.fixedType(t.Elem(), depth+1, top)
+	case *types.Alias:
+		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top)
+	case *types.Named:
+		if !r.alwaysDeclared(t.Obj()) {
+			return false
+		}
+		for i := range t.TypeArgs().Len() {
+			if !r.fixedType(t.TypeArgs().At(i), depth+1, false) {
+				return false
+			}
+		}
+		if !top {
+			return true
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Struct:
+			for i := range u.NumFields() {
+				if u.Field(i).Embedded() {
+					return false
+				}
+			}
+		case *types.Interface:
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// fixedIn says whether fd names no package-level object that some platform may
+// declare otherwise: none of a file that is left out somewhere, and no variable whose
+// type its initializer makes. A local, a parameter or an operand then gets its type
+// from declarations of every platform.
+func (r *resolver) fixedIn(fd *ast.FuncDecl) bool {
+	ok := true
+	ast.Inspect(fd, func(n ast.Node) bool {
+		id, isID := n.(*ast.Ident)
+		if !isID || !ok {
+			return ok
+		}
+		obj := r.info.Uses[id]
+		if obj == nil || obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+			return true
+		}
+		if !r.alwaysDeclared(obj) || r.untyped[obj.Pos()] {
+			ok = false
+		}
+		return ok
+	})
+	return ok
 }
 
 // calledExpr is what a call calls, without its parentheses and the instantiation or
@@ -507,10 +634,17 @@ func calledExpr(fun ast.Expr) ast.Expr {
 // does not see an imported embedded type, so a promoted name could be the wrong one.
 // It is the one declaration, in its own file: a copy in a file the build leaves out
 // is another declaration.
-func (r *resolver) callee(c *ast.CallExpr) string {
+//
+// A selector call is followed only when no platform can make it run another method:
+// the type of its operand and every type on the path to it are declared in files that
+// every platform builds, the type embeds nothing, and the function it is in names no
+// object of a file that some platform leaves out (fixedIn, given as fixed). Otherwise
+// the operand's type, or the method it has, is not the one the checker saw there.
+func (r *resolver) callee(c *ast.CallExpr, fixed func() bool) string {
 	switch f := calledExpr(c.Fun).(type) {
 	case *ast.SelectorExpr:
-		if s := r.info.Selections[f]; s == nil || len(s.Index()) > 1 {
+		s := r.info.Selections[f]
+		if s == nil || len(s.Index()) > 1 || !r.fixedType(s.Recv(), 0, true) || !fixed() {
 			return ""
 		}
 	case *ast.Ident:
@@ -532,13 +666,20 @@ func (r *resolver) callee(c *ast.CallExpr) string {
 func bodyCalls(fd *ast.FuncDecl, res *resolver) []string {
 	var out []string
 	locals := localNames(fd)
+	var fixed, known bool
+	fixedIn := func() bool {
+		if !known {
+			fixed, known = res.fixedIn(fd), true
+		}
+		return fixed
+	}
 	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
 		if id, ok := calledExpr(c.Fun).(*ast.Ident); ok && locals[id.Name] {
 			return // a local closure or parameter, not the package's function
 		}
 		name := calleeName(c.Fun)
 		if res != nil {
-			if k := res.callee(c); k != "" {
+			if k := res.callee(c, fixedIn); k != "" {
 				name = "\x00" + k
 			} else if !strings.HasPrefix(name, ".") {
 				name = "." + name
@@ -1162,7 +1303,8 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 				}
 			}
 		}
-		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{}}
+		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
+			always: map[string]bool{}, untyped: map[token.Pos]bool{}}
 		res.info = &types.Info{
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
@@ -1178,10 +1320,20 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 			if res != nil {
 				res.files[path.Join(dir, path.Base(n))] = f
+				res.always[path.Join(dir, path.Base(n))] = !constrained(path.Base(n), all[n])
 				for _, d := range f.Decls {
-					if fd, ok := d.(*ast.FuncDecl); ok {
-						if k := funcKey(fd); per[k] == 1 {
-							res.keys[fd.Name.Pos()] = n + "\x00" + k
+					switch d := d.(type) {
+					case *ast.FuncDecl:
+						if k := funcKey(d); per[k] == 1 {
+							res.keys[d.Name.Pos()] = n + "\x00" + k
+						}
+					case *ast.GenDecl:
+						for _, spec := range d.Specs {
+							if vs, ok := spec.(*ast.ValueSpec); ok && vs.Type == nil {
+								for _, id := range vs.Names {
+									res.untyped[id.Pos()] = true
+								}
+							}
 						}
 					}
 				}
