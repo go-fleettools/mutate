@@ -219,7 +219,10 @@ func funcKey(fd *ast.FuncDecl) string {
 	}
 	recv := strings.TrimLeft(types.ExprString(fd.Recv.List[0].Type), "(*")
 	recv, _, _ = strings.Cut(recv, "[")
-	return strings.TrimRight(recv, ")") + "." + fd.Name.Name
+	if recv = strings.TrimRight(recv, ")"); recv == "" {
+		recv = "_" // a receiver text with no type name: its key must not read as ".name", a call of no function
+	}
+	return recv + "." + fd.Name.Name
 }
 
 // calleeName is the name a call spells, or "" for a call of anything else (a

@@ -75,6 +75,13 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			},
 		},
 		{
+			name: "the guard sits in a declaration the checker rejects",
+			head: map[string]string{
+				"g.go": declFile("", fS("s.check(n)", false)+"\nfunc (s []S) check"+declChk),
+			},
+			want: declWant,
+		},
+		{
 			name: "the guard sits in a file of another package name that the build leaves out",
 			head: map[string]string{
 				"g.go":    declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain),
@@ -216,5 +223,39 @@ func TestTheBaseSideIsNotTypeChecked(t *testing.T) {
 	}
 	if n := runs.Load(); n != 1 {
 		t.Errorf("the checker ran %d times, want 1 (the pushed side)", n)
+	}
+}
+
+// A key is never read as the name of a call that runs no function (".name"), whatever
+// the text of the receiver, and a call that runs no function has no key.
+func TestAKeyIsNeverTheSpellingOfNoFunction(t *testing.T) {
+	for _, recv := range []string{"[]T", "(*[]T)", "[3]T", "*T", "T", "G[int]"} {
+		src := "package g\n\nfunc (s " + recv + ") m() {}\n"
+		f, err := parser.ParseFile(token.NewFileSet(), "g.go", src, 0)
+		if err != nil {
+			continue // not a declaration the parser takes: nothing to key
+		}
+		key := funcKey(f.Decls[0].(*ast.FuncDecl))
+		if strings.HasPrefix(key, ".") || !strings.HasSuffix(key, ".m") {
+			t.Errorf("funcKey of receiver %q = %q", recv, key)
+		}
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "g.go", "package g\n\nfunc (s []T) m() {}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := funcKey(f.Decls[0].(*ast.FuncDecl)); got != "_.m" {
+		t.Errorf("funcKey = %q, want _.m", got)
+	}
+}
+
+func TestACallOfNoFunctionHasNoKey(t *testing.T) {
+	e, err := parser.ParseExpr("g(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &resolver{info: &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}, keys: map[token.Pos]string{}}
+	if got := r.callee(e.(*ast.CallExpr)); got != "" {
+		t.Errorf("callee = %q, want none", got)
 	}
 }
