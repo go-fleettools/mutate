@@ -57,59 +57,75 @@ package main
 import (
 	"go/ast"
 	"go/token"
+	"reflect"
 )
 
-// bodySide is one refusal's body as parsed (its statements), with the bytes that
-// give their tokens. It is a value: the zero one has no statements, and narrowed
-// answers false for it without any test of "is there a body".
+// bodySide is one refusal's body as parsed, with the bytes that give its tokens.
 type bodySide struct {
 	fset *token.FileSet
 	src  []byte
-	list []ast.Stmt
+	blk  *ast.BlockStmt
 }
 
 // text is the tokens (tokensOf) of the source from a to b.
-func (s bodySide) text(a, b token.Pos) string {
+func (s *bodySide) text(a, b token.Pos) string {
 	return tokensOf(s.src[s.fset.Position(a).Offset:s.fset.Position(b).Offset])
 }
 
-func (s bodySide) stmt(n ast.Node) string { return s.text(n.Pos(), n.End()) }
+func (s *bodySide) stmt(n ast.Node) string { return s.text(n.Pos(), n.End()) }
 
 // narrowed says whether head is base with statements or clauses added and its
 // refusal still reachable (see the top of this file).
 func narrowed(base, head ref) bool {
-	b, h := base.side.list, head.side.list
-	// The last statement of each, when there is one: a slice of at most one.
-	lb, lh := b[max(len(b)-1, 0):], h[max(len(h)-1, 0):]
+	if base.side == nil || head.side == nil {
+		return false
+	}
+	b, h := base.side.blk.List, head.side.blk.List
+	if len(b) == 0 || len(h) == 0 {
+		return false
+	}
 	m := matcher{base.side, head.side}
-	return len(lb) == 1 && len(lh) == 1 && m.b.stmt(lb[0]) == m.h.stmt(lh[0]) &&
-		m.stmts(b[:len(b)-1], h[:len(h)-1], true)
+	last := len(b) - 1
+	if m.b.stmt(b[last]) != m.h.stmt(h[len(h)-1]) {
+		return false
+	}
+	return m.stmts(b[:last], h[:len(h)-1], true)
 }
 
-type matcher struct{ b, h bodySide }
+type matcher struct{ b, h *bodySide }
+
+// alignCells counts the cells align evaluates, one per (i, j) it is asked and has
+// not answered before: a seam for the test that holds the memo (each cell once, so
+// the cost stays nb*nh where two ways to reach a cell would make it exponential).
+var alignCells int
 
 // align says whether the nb items of the base can each be paired with one of the nh
 // items of the head, in order, every head item left alone being one addOK accepts.
-// It fills the table from the end, one cell once: a pair of positions reached by two
-// paths is not walked twice, with nothing to remember it (the cost stays nb*nh).
 func align(nb, nh int, match func(i, j int) bool, addOK func(j int) bool) bool {
-	ok := make([]bool, (nb+1)*(nh+1)) // ok[i*(nh+1)+j]: base[i:] fits head[j:]
-	at := func(i, j int) bool { return ok[i*(nh+1)+j] }
-	for i := nb; i >= 0; i-- {
-		for j := nh; j >= 0; j-- {
-			var v bool
-			switch {
-			case j == nh:
-				v = i == nb
-			case i == nb:
-				v = at(i, j+1) && addOK(j)
-			default:
-				v = at(i+1, j+1) && match(i, j) || at(i, j+1) && addOK(j)
-			}
-			ok[i*(nh+1)+j] = v
+	memo := make([]int8, (nb+1)*(nh+1)) // 0 not asked, 1 yes, 2 no
+	var dp func(i, j int) bool
+	dp = func(i, j int) bool {
+		k := i*(nh+1) + j
+		if memo[k] != 0 {
+			return memo[k] == 1
 		}
+		alignCells++
+		var ok bool
+		switch {
+		case j == nh:
+			ok = i == nb
+		case i == nb:
+			ok = addOK(j) && dp(i, j+1)
+		default:
+			ok = match(i, j) && dp(i+1, j+1) || addOK(j) && dp(i, j+1)
+		}
+		memo[k] = 2
+		if ok {
+			memo[k] = 1
+		}
+		return ok
 	}
-	return at(0, 0)
+	return dp(0, 0)
 }
 
 // stmts matches a statement list; top says it is the body of the guard itself.
@@ -165,55 +181,62 @@ func (m matcher) stmt(b, h ast.Stmt, top bool) bool {
 }
 
 // header is a compound statement's text up to its body's opening brace.
-func (s bodySide) header(n ast.Node, body *ast.BlockStmt) string {
+func (s *bodySide) header(n ast.Node, body *ast.BlockStmt) string {
 	return s.text(n.Pos(), body.Lbrace)
 }
 
-// compound matches two statements of one kind that are not the same tokens. Each
-// case reads the head as the base's kind with a checked assertion, so a head of
-// another kind is false by its own `ok`, not by a test made before.
+// compound matches two statements of one kind that are not the same tokens.
 func (m matcher) compound(b, h ast.Stmt) bool {
+	if reflect.TypeOf(b) != reflect.TypeOf(h) {
+		return false
+	}
 	switch x := b.(type) {
 	case *ast.BlockStmt:
-		y, ok := h.(*ast.BlockStmt)
-		return ok && m.stmts(x.List, y.List, false)
+		return m.stmts(x.List, h.(*ast.BlockStmt).List, false)
 	case *ast.IfStmt:
-		y, ok := h.(*ast.IfStmt)
-		// An else the head adds, or drops, is not an insertion.
-		return ok && m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.stmts(x.Body.List, y.Body.List, false) &&
-			(x.Else == nil && y.Else == nil || x.Else != nil && y.Else != nil && m.stmt(x.Else, y.Else, false))
+		y := h.(*ast.IfStmt)
+		if m.b.header(x, x.Body) != m.h.header(y, y.Body) || !m.stmts(x.Body.List, y.Body.List, false) {
+			return false
+		}
+		if x.Else == nil || y.Else == nil {
+			return x.Else == nil && y.Else == nil // an else the head adds is not an insertion
+		}
+		return m.stmt(x.Else, y.Else, false)
 	case *ast.ForStmt:
-		y, ok := h.(*ast.ForStmt)
-		return ok && m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.stmts(x.Body.List, y.Body.List, false)
+		y := h.(*ast.ForStmt)
+		return m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.stmts(x.Body.List, y.Body.List, false)
 	case *ast.RangeStmt:
-		y, ok := h.(*ast.RangeStmt)
-		return ok && m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.stmts(x.Body.List, y.Body.List, false)
+		y := h.(*ast.RangeStmt)
+		return m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.stmts(x.Body.List, y.Body.List, false)
 	case *ast.SwitchStmt:
-		y, ok := h.(*ast.SwitchStmt)
-		return ok && m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.clauses(x.Body.List, y.Body.List, y.Tag == nil)
+		y := h.(*ast.SwitchStmt)
+		return m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.clauses(x.Body.List, y.Body.List, y.Tag == nil)
 	case *ast.TypeSwitchStmt:
-		y, ok := h.(*ast.TypeSwitchStmt)
-		return ok && m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.clauses(x.Body.List, y.Body.List, false)
+		y := h.(*ast.TypeSwitchStmt)
+		return m.b.header(x, x.Body) == m.h.header(y, y.Body) && m.clauses(x.Body.List, y.Body.List, false)
 	case *ast.SelectStmt:
-		y, ok := h.(*ast.SelectStmt)
-		return ok && m.clauses(x.Body.List, y.Body.List, false)
+		y := h.(*ast.SelectStmt)
+		return m.clauses(x.Body.List, y.Body.List, false)
 	}
 	return false
 }
 
 // clauseOf is a clause's header text, its statements, and whether adding it would
 // catch what no other clause did: `default`, or in a tagless switch a constant true.
-// Anything else than a clause (the body of a switch or select holds nothing else) has
-// no text and no statements, and is a catch-all, so it can neither match nor be added.
-func (s bodySide) clauseOf(c ast.Stmt, tagless bool) (head string, body []ast.Stmt, catchAll bool) {
-	switch x := c.(type) {
-	case *ast.CaseClause:
+// What is neither a case nor a comm clause (the body of a switch or select holds
+// nothing else) has no text and no statements, and is a catch-all, so it can neither
+// match nor be added. Each kind is tested with its own checked assertion, so that no
+// path asserts a kind the clause is not: a clause read as the wrong kind is a wrong
+// answer, never a panic.
+func (s *bodySide) clauseOf(c ast.Stmt, tagless bool) (head string, body []ast.Stmt, catchAll bool) {
+	if x, ok := c.(*ast.CaseClause); ok {
 		catchAll = x.List == nil
 		for _, e := range x.List {
 			catchAll = catchAll || tagless && alwaysTrue(e)
 		}
 		return s.text(x.Case, x.Colon), x.Body, catchAll
-	case *ast.CommClause:
+	}
+	if x, isComm := c.(*ast.CommClause); isComm {
 		return s.text(x.Case, x.Colon), x.Body, x.Comm == nil
 	}
 	return "", nil, true

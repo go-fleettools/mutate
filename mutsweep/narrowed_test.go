@@ -48,6 +48,61 @@ func narrowRef(t *testing.T, src string) ref {
 	return fn.refs[0]
 }
 
+// narrowedOf is narrowed(base, head). A guard that is gone from narrowed makes it index
+// or dereference what is not there: that is a WRONG ANSWER, and is reported as one
+// here (an assertion line), where the bare crash would be a red that only luck makes.
+func narrowedOf(t *testing.T, name string, base, head ref) bool {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: narrowed crashed (recovered): %v, want a verdict", name, r)
+		}
+	}()
+	return narrowed(base, head)
+}
+
+// align walks a table of nb*nh cells reached by many paths; each cell is evaluated
+// once. Without the memory the same instance is exponential: the callbacks stop
+// answering past a budget, so that the failure is a count and never a hang.
+func TestAlignEvaluatesEachCellOnce(t *testing.T) {
+	const n = 24
+	cells := (n + 1) * (n + 1)
+	budget := 4 * cells
+	calls := 0
+	spend := func() bool { calls++; return calls <= budget }
+	// Every item pairs and every head item may be added, but the last base item pairs
+	// with nothing: the answer is no, after every path has been tried.
+	alignCells = 0
+	got := align(n, n, func(i, j int) bool { return spend() && i != n-1 }, func(int) bool { return spend() })
+	if got {
+		t.Error("align paired a base item that pairs with nothing")
+	}
+	if alignCells > cells {
+		t.Errorf("align evaluated %d cells of a table of %d", alignCells, cells)
+	}
+	if calls > budget {
+		t.Errorf("align asked its callbacks %d times, over the budget of %d for %d cells", calls, budget, cells)
+	}
+	// The answers themselves: the base items in order among the head's, the rest addable.
+	for name, tc := range map[string]struct {
+		nb, nh int
+		add    bool
+		want   bool
+	}{
+		"one to one":           {2, 2, false, true},
+		"one to one, no extra": {2, 3, false, false},
+		"extra addable":        {2, 3, true, true},
+		"fewer head items":     {3, 2, true, false},
+		"empty both":           {0, 0, false, true},
+		"only additions":       {0, 2, true, true},
+		"additions refused":    {0, 2, false, false},
+	} {
+		if got := align(tc.nb, tc.nh, func(i, j int) bool { return i == j }, func(int) bool { return tc.add }); got != tc.want {
+			t.Errorf("%s: align = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestNarrowedIsInsertionOnlyAndLeavesTheRefusalReachable(t *testing.T) {
 	// Two statements in the base, so that one added at the top still leaves a guard
 	// (guardsOfIf: a body of at most three statements).
@@ -98,7 +153,7 @@ func TestNarrowedIsInsertionOnlyAndLeavesTheRefusalReachable(t *testing.T) {
 		base := narrowRef(t, narrowSrc(sw("")))
 		if tc.body == "" {
 			// An empty guard is not a guard at all: nothing to compare.
-			if narrowed(base, ref{}) {
+			if narrowedOf(t, name, base, ref{}) {
 				t.Errorf("%s: narrowed against nothing", name)
 			}
 			continue
@@ -111,7 +166,7 @@ func TestNarrowedIsInsertionOnlyAndLeavesTheRefusalReachable(t *testing.T) {
 		if fn := fns["F"]; fn != nil && len(fn.refs) > 0 {
 			head = fn.refs[0]
 		}
-		if got := narrowed(base, head); got != tc.want {
+		if got := narrowedOf(t, name, base, head); got != tc.want {
 			t.Errorf("%s: narrowed = %v, want %v", name, got, tc.want)
 		}
 	}
@@ -125,11 +180,11 @@ func TestNarrowedAlignsARepeatedClauseEitherWay(t *testing.T) {
 	}
 	dup := "\t\tswitch {\n\t\tcase k == 1:\n\t\t\treturn 1, 1\n\t\tcase k == 1:\n\t\t\treturn 1, 1\n\t\tcase k == 2:\n\t\t\treturn 2, 3\n\t\t}\n\t\treturn 0, 0"
 	base := narrowRef(t, narrowSrc(sw("1, 1", "2, 2")))
-	if narrowed(base, narrowRef(t, narrowSrc(dup))) {
+	if narrowedOf(t, "edited clause", base, narrowRef(t, narrowSrc(dup))) {
 		t.Error("an edited clause behind a repeated one is narrowed")
 	}
 	dup = "\t\tswitch {\n\t\tcase k == 1:\n\t\t\treturn 1, 1\n\t\tcase k == 1:\n\t\t\treturn 1, 1\n\t\tcase k == 2:\n\t\t\treturn 2, 2\n\t\t}\n\t\treturn 0, 0"
-	if !narrowed(base, narrowRef(t, narrowSrc(dup))) {
+	if !narrowedOf(t, "repeated clause", base, narrowRef(t, narrowSrc(dup))) {
 		t.Error("a repeated exit clause is not narrowed")
 	}
 }
@@ -138,15 +193,20 @@ func TestNarrowedAlignsARepeatedClauseEitherWay(t *testing.T) {
 // base the parser gave no body for, answer false.
 func TestNarrowedWantsBothBodiesAndANonEmptyOne(t *testing.T) {
 	r := narrowRef(t, narrowBase)
-	if narrowed(r, ref{}) || narrowed(ref{}, r) {
-		t.Error("narrowed without a body to read")
+	// Each side of each pair is asked on its own, so that no verdict hides another.
+	for name, p := range map[string][2]ref{"no head": {r, ref{}}, "no base": {ref{}, r}, "neither": {ref{}, ref{}}} {
+		if narrowedOf(t, name, p[0], p[1]) {
+			t.Errorf("%s: narrowed without a body to read", name)
+		}
 	}
 	empty := r
-	empty.side = bodySide{fset: r.side.fset, src: r.side.src}
-	if narrowed(empty, r) || narrowed(r, empty) || narrowed(empty, empty) || narrowed(ref{}, ref{}) {
-		t.Error("narrowed with an empty body")
+	empty.side = &bodySide{fset: r.side.fset, src: r.side.src, blk: &ast.BlockStmt{}}
+	for name, p := range map[string][2]ref{"empty head": {r, empty}, "empty base": {empty, r}, "both empty": {empty, empty}} {
+		if narrowedOf(t, name, p[0], p[1]) {
+			t.Errorf("%s: narrowed with an empty body", name)
+		}
 	}
-	if !narrowed(r, r) {
+	if !narrowedOf(t, "identical", r, r) {
 		t.Error("an identical body is not narrowed")
 	}
 }
@@ -175,12 +235,12 @@ func TestNarrowedAHeadOfAnotherKindIsNotMatched(t *testing.T) {
 	for i, b := range kinds {
 		for j, h := range kinds {
 			// The same kind with the same tokens is the same statement; another kind is not narrowed.
-			if got, want := narrowed(get(b), get(h)), i == j; got != want {
+			if got, want := narrowedOf(t, "kinds", get(b), get(h)), i == j; got != want {
 				t.Errorf("kind %d against kind %d: narrowed = %v, want %v", i, j, got, want)
 			}
 		}
 	}
-	if _, body, catchAll := (bodySide{}).clauseOf(&ast.ExprStmt{}, false); body != nil || !catchAll {
+	if _, body, catchAll := (&bodySide{}).clauseOf(&ast.ExprStmt{}, false); body != nil || !catchAll {
 		t.Errorf("a statement that is not a clause: body %v, catch-all %v", body, catchAll)
 	}
 }
@@ -226,7 +286,7 @@ func TestNarrowedWalksEveryCompoundStatement(t *testing.T) {
 			}
 			return fns["F"].refs[0]
 		}
-		if got := narrowed(src(tc.base), src(tc.head)); got != tc.want {
+		if got := narrowedOf(t, name, src(tc.base), src(tc.head)); got != tc.want {
 			t.Errorf("%s: narrowed = %v, want %v", name, got, tc.want)
 		}
 	}

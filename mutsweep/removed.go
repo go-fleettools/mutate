@@ -118,7 +118,7 @@ type ref struct {
 	skel string
 	rets []retRes
 	// side is the body as parsed, for narrowed.
-	side bodySide
+	side *bodySide
 	// noRes says the function around it has no results: what it "returns" is then
 	// only what its body does.
 	noRes bool
@@ -475,7 +475,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			}
 		}
 		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, bodySide{fset, src, ifs.Body.List}, noRes})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, &bodySide{fset, src, ifs.Body}, noRes})
 	}
 	return out, nil
 }
