@@ -238,6 +238,9 @@ func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
 		mk := func(chk string, guarded bool) files {
 			g := both + fn(params, call, guarded)
 			m := files{"p_a.go": declFile(notg, a), "p_b.go": declFile(tag, b)}
+			if strings.HasSuffix(name, "by a file name") { // no tag: the names are the constraint
+				m = files{"p_linux.go": declFile("", a), "p_windows.go": declFile("", b)}
+			}
 			if sInG {
 				g += "\n" + recv(chk)
 			} else {
@@ -263,6 +266,7 @@ func TestASelectorIsFollowedOnlyWhereNoPlatformChangesTheMethod(t *testing.T) {
 	add(promoted("the method of the other platform is promoted from an embedded interface", "I", notg, "s S, ", "s.check(n)"))
 	add(promoted("the method of the other platform is promoted, called as a method expression", "E", notg, "s S, ", "S.check(s, n)"))
 	add(varies("the operand is of a type that an alias names by platform", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", false))
+	add(varies("the operand is of a type that an alias names by platform, by a file name", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", false))
 	add(varies("the operand is of a type that an alias names by platform, the method in the caller's file", "type P = S\n", "type P = U\n", "p P, ", "p.check(n)", true))
 	add(varies("the operand is the result of a function that each platform declares", "func impl() S { return S{} }\n", "func impl() U { return U{} }\n", "", "impl().check(n)", false))
 	add(varies("the operand is a variable that each platform declares", "var impl = S{}\n", "var impl = U{}\n", "", "impl.check(n)", false))
@@ -290,6 +294,26 @@ func TestOnlyAPackageScopeDeclarationShadowsAHelper(t *testing.T) {
 			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), "z_windows.go": declFile("", tc.other)}
 			if got := declVerdict(t, base, head); got != "" {
 				t.Errorf("removed = %q, want none: the guard moved into the helper", got)
+			}
+		})
+	}
+}
+
+// A variable, a constant or a type that another platform's file names as the helper
+// does is what the call means there: the guard may not have moved into the helper.
+func TestAHelperNamedByAnotherPlatformAsAValueIsNotFollowed(t *testing.T) {
+	call := "func F(n int) error {\n%s\treturn check(n)\n}\n"
+	for _, tc := range []struct{ name, other string }{
+		{"a variable", "var check = 1\n"},
+		{"a constant", "const check = 1\n"},
+		{"a type", "type check int\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := func(g string) string { return declFile("", strings.Replace(call, "%s", g, 1)) }
+			base := map[string]string{"g.go": f(declGuard), "h.go": declFile("", "func check"+declPlain)}
+			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), "z_windows.go": declFile("", tc.other)}
+			if got := declVerdict(t, base, head); got != declWant {
+				t.Errorf("removed = %q, want %q", got, declWant)
 			}
 		})
 	}
