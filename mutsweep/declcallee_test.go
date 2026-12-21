@@ -145,6 +145,15 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			want: declWant,
 		},
 		{
+			name: "the other platform declares the name as the field of another type: not shown to be the one that runs",
+			head: map[string]string{
+				"g.go":   declFile("", fS("s.check(n)", false)),
+				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
+				"m_b.go": declFile("mutsweeptag", "type U struct{ check func(int) error }\n"),
+			},
+			want: declWant,
+		},
+		{
 			name: "the guard sits in a file of another package name that the build leaves out",
 			head: map[string]string{
 				"g.go":    declFile("", fS("s.check(n)", false)+"\nfunc (S) check"+declPlain),
