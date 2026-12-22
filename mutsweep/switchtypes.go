@@ -83,7 +83,15 @@ func readSibling(path string) []byte {
 	// (a test holds an unreadable file to nil).
 	fh, _ := os.Open(path)
 	defer fh.Close()
-	text, err := io.ReadAll(io.LimitReader(fh, siblingBytes+1))
+	return readSiblingBounded(fh)
+}
+
+// readSiblingBounded is what r holds, nil when it holds more than siblingBytes or fails. At
+// most siblingBytes+1 bytes are ever asked of r: the limit is on the memory held, not
+// on a length looked at after the whole of r was read (#91 N4; a test counts the bytes
+// asked of a reader that has no end).
+func readSiblingBounded(r io.Reader) []byte {
+	text, err := io.ReadAll(io.LimitReader(r, siblingBytes+1))
 	if err != nil || len(text) > siblingBytes {
 		return nil
 	}
