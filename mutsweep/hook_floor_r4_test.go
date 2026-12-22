@@ -176,3 +176,20 @@ func TestTheFloorMessageNamesTheDirectoryItJudged(t *testing.T) {
 		t.Errorf("the floor message names the cwd, not the directory it judged:\n%s", why)
 	}
 }
+
+// A line made only of runner wrappers leaves no program to model: it must be
+// refused by value, never by an index panic.
+func TestModelledAnswersFalseWhenOnlyWrappersRemain(t *testing.T) {
+	for _, line := range []string{"time", "brief --", "nice -n 5", "timeout 60"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("modelled(%q) panicked: %v", line, r)
+				}
+			}()
+			if modelled(line, strings.Fields(line)) {
+				t.Errorf("modelled(%q) = true, want false", line)
+			}
+		}()
+	}
+}
