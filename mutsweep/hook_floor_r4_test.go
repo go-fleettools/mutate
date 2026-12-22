@@ -193,3 +193,25 @@ func TestModelledAnswersFalseWhenOnlyWrappersRemain(t *testing.T) {
 		}()
 	}
 }
+
+// `--` ends a wrapper's options: what follows it is the program, even when it
+// looks like an option or a number.
+func TestUnwrapStopsAtTheOptionTerminator(t *testing.T) {
+	for _, c := range []struct {
+		line     string
+		want     string
+		onlyTime bool
+	}{
+		{"brief -- -x gitpush", "-x gitpush", false},
+		{"timeout -- 60 gitpush", "60 gitpush", false},
+		{"time -- 5 cd W", "5 cd W", true},
+		{"time cd W", "cd W", true},
+		{"brief cd W", "cd W", false},
+		{"time brief cd W", "cd W", false},
+	} {
+		eff, onlyTime := unwrap(strings.Fields(c.line))
+		if got := strings.Join(eff, " "); got != c.want || onlyTime != c.onlyTime {
+			t.Errorf("unwrap(%q) = %q, onlyTime %v; want %q, %v", c.line, got, onlyTime, c.want, c.onlyTime)
+		}
+	}
+}

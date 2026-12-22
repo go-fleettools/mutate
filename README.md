@@ -770,11 +770,23 @@ correct code. A gate that must always be waived teaches waiving.
   unrelated histories, several push URLs). **The directory is a whitelist:** the
   reader follows a line only through `cd <literal path>` to a directory that
   exists now, and simple commands whose first word is one it knows (`git`, `go`,
-  `gotest`, `ls`, `grep`, `echo`, `brief`, `timeout`, …) with no assignment, no
-  `$` `` ` `` `(` `)` `{` `}` and no `-C`, `--git-dir`, `--work-tree` word.
-  Anything else (a subshell or group, `pushd`, `env`, `GIT_DIR=…`, `bash -c`, a
-  `cd` to what an earlier segment creates) makes the directory **unknown**, and a
-  floor push in an unknown directory is **refused**. The floor passes unjudged
+  `gotest`, `ls`, `grep`, `echo`, …) with no assignment, no unbalanced quote, no
+  `$` `` ` `` `(` `)` `{` `}` and no `-C`, `--git-dir`, `--work-tree`, `--chdir`,
+  `--cwd`, `--directory` word. **Runner wrappers are transparent** (`brief`,
+  `time`, `nice`, `nohup`, `timeout`, with their options and `--`): the wrapper
+  is stripped and the program behind it must itself be modelled, so
+  `brief -- find r -execdir gitpush …` and `timeout 60 make --directory=r …` are
+  floor pushes in an unknown directory. `time` is a shell keyword, so
+  `time cd W` **is** a `cd`; behind any other wrapper a `cd` moves nothing and is
+  not followed. Anything else (a subshell or group, `pushd`, `env`, `GIT_DIR=…`,
+  `bash -c`, a `cd` to what an earlier segment creates) makes the directory
+  **unknown**. The same holds for a **plain** `gitpush` that follows such a line
+  (`(cd W && gitpush o x)`, `pushd W && gitpush o x`) or carries a `GIT_*`
+  assignment: it is **refused** as unknown, never judged from the starting
+  directory. Lines are cut at `;`, `&&`, `||`, `|` and `&` **outside quotes**, so
+  `sh -c 'cd W && gitpush o x'` is one segment, not two. A floor push in an
+  unknown directory is **refused**, and its message names the directory it
+  judged, not the hook's cwd. The floor passes unjudged
   only on **proof** that the directory is no repository: `git rev-parse` exits
   128 with "not a git repository", and the hook's own environment sets no
   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` or
