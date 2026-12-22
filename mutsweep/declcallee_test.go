@@ -30,6 +30,17 @@ func declFile(tag, body string) string {
 	return tag + declTop + body
 }
 
+// notBuiltHere is the name of a file the build of the host leaves out, by the name
+// alone: one for a system that is not the host's (android and ios would be read as
+// linux and darwin).
+func notBuiltHere() string {
+	elsewhere := "plan9"
+	if runtime.GOOS == elsewhere {
+		elsewhere = "windows"
+	}
+	return "z_" + elsewhere + ".go"
+}
+
 func declVerdict(t *testing.T, base, head map[string]string) string {
 	t.Helper()
 	v := judged(t, removalRepo(t, base, head))
@@ -152,6 +163,15 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 				"g.go":   declFile("", fS("s.check(n)", false)),
 				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
 				"m_b.go": declFile("mutsweeptag", "type U struct{ check func(int) error }\n"),
+			},
+			want: declWant,
+		},
+		{
+			name: "the other platform declares the name as the method of an interface: not shown to be the one that runs",
+			head: map[string]string{
+				"g.go":   declFile("", fS("s.check(n)", false)),
+				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
+				"m_b.go": declFile("mutsweeptag", "type I interface{ check(int) error }\n"),
 			},
 			want: declWant,
 		},
@@ -302,7 +322,7 @@ func TestOnlyAPackageScopeDeclarationShadowsAHelper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := func(g string) string { return declFile("", strings.Replace(call, "%s", g, 1)) }
 			base := map[string]string{"g.go": f(declGuard), "h.go": declFile("", "func check"+declPlain)}
-			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), "z_windows.go": declFile("", tc.other)}
+			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), notBuiltHere(): declFile("", tc.other)}
 			if got := declVerdict(t, base, head); got != "" {
 				t.Errorf("removed = %q, want none: the guard moved into the helper", got)
 			}
@@ -322,7 +342,7 @@ func TestAHelperNamedByAnotherPlatformAsAValueIsNotFollowed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := func(g string) string { return declFile("", strings.Replace(call, "%s", g, 1)) }
 			base := map[string]string{"g.go": f(declGuard), "h.go": declFile("", "func check"+declPlain)}
-			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), "z_windows.go": declFile("", tc.other)}
+			head := map[string]string{"g.go": f(""), "h.go": declFile("", "func check"+declChk), notBuiltHere(): declFile("", tc.other)}
 			if got := declVerdict(t, base, head); got != declWant {
 				t.Errorf("removed = %q, want %q", got, declWant)
 			}

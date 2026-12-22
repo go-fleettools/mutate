@@ -251,3 +251,34 @@ func TestFreshConditionsAreCountedPerFunction(t *testing.T) {
 		t.Errorf("the new method gained %d, want 1", n)
 	}
 }
+
+// Of the copies a call may run, only what every one of them gained counts, as many
+// times as the one that gained the least, and it is taken out of what is left.
+func TestOnlyWhatEveryCopyGainedIsCommonToThem(t *testing.T) {
+	a := &fnRefusals{key: "k", file: "a.go", refs: []ref{{cond: "c"}, {cond: "c"}}}
+	b := &fnRefusals{key: "k", file: "b.go", refs: []ref{{cond: "c"}, {cond: "d"}}}
+	left := map[string]int{"a.go\x00k\x00c": 2, "b.go\x00k\x00c": 1, "b.go\x00k\x00d": 1}
+	got := commonFresh([]*fnRefusals{a, b}, left)
+	if len(got) != 1 || got["c"] != 1 {
+		t.Errorf("common = %v, want map[c:1]", got)
+	}
+	if left["a.go\x00k\x00c"] != 1 || left["b.go\x00k\x00c"] != 0 || left["b.go\x00k\x00d"] != 1 {
+		t.Errorf("left = %v, want a.go c 1, b.go c 0, b.go d 1", left)
+	}
+}
+
+// The type of anything but a variable or a function is the invalid type: no name is
+// found in it. No call reaches this with a method that was found (alwaysDeclared
+// refuses anything else first), so it is pinned here.
+func TestTheTypeOfAnythingButAVariableOrAFunctionIsInvalid(t *testing.T) {
+	c := types.NewConst(token.NoPos, nil, "c", types.Typ[types.Int], nil)
+	for name, o := range map[string]types.Object{"nil": nil, "a constant": c} {
+		if got := objType(o); got != types.Typ[types.Invalid] {
+			t.Errorf("objType(%s) = %v, want invalid", name, got)
+		}
+	}
+	v := types.NewVar(token.NoPos, nil, "v", types.Typ[types.Int])
+	if got := objType(v); got != types.Typ[types.Int] {
+		t.Errorf("objType(variable) = %v, want int", got)
+	}
+}

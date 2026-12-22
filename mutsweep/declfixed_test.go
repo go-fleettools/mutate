@@ -91,6 +91,10 @@ func TestASelectorCallIsFollowedOnlyOnTheReceiverOfTheMethodItIsIn(t *testing.T)
 		notg = "!mutsweeptag"
 	)
 	type files = map[string]string
+	// A type W of a parameter of the method: declared otherwise by a platform, or the
+	// same by all of them.
+	wVaries := files{"w_a.go": declFile(notg, "type W struct{}\n"), "w_b.go": declFile(tag, "type W struct{ a int }\n")}
+	wFixed := files{"w.go": declFile("", "type W struct{}\n")}
 	for _, tc := range []struct {
 		name   string
 		decl   string // the declarations before the method, with S the receiver
@@ -120,6 +124,18 @@ func TestASelectorCallIsFollowedOnlyOnTheReceiverOfTheMethodItIsIn(t *testing.T)
 			files{"e_b.go": declFile(tag, "type error int\n")}, declWant},
 		{"a signature with an any that a platform declares", "type S struct{}\n\n", "s S", ", xs ...any", "\treturn s.check(n)\n",
 			files{"e_b.go": declFile(tag, "type any int\n")}, declWant},
+		// The type of a parameter is looked into however it is built from another.
+		{"a signature with a pointer to a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w *W", "\treturn s.check(n, nil)\n", wVaries, declWant},
+		{"a signature with a pointer to a type every platform declares alike", "type S struct{}\n\n", "s S", ", w *W", "\treturn s.check(n, nil)\n", wFixed, ""},
+		{"a signature with an array of a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w [2]W", "\treturn s.check(n, [2]W{})\n", wVaries, declWant},
+		{"a signature with an array of a type every platform declares alike", "type S struct{}\n\n", "s S", ", w [2]W", "\treturn s.check(n, [2]W{})\n", wFixed, ""},
+		{"a signature with a channel of a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w chan W", "\treturn s.check(n, nil)\n", wVaries, declWant},
+		{"a signature with a channel of a type every platform declares alike", "type S struct{}\n\n", "s S", ", w chan W", "\treturn s.check(n, nil)\n", wFixed, ""},
+		{"a signature with a map to a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w map[int]W", "\treturn s.check(n, nil)\n", wVaries, declWant},
+		{"a signature with a map to a type every platform declares alike", "type S struct{}\n\n", "s S", ", w map[int]W", "\treturn s.check(n, nil)\n", wFixed, ""},
+		// An interface written out is not shown to be the same on every platform: it may
+		// embed a type that a platform declares otherwise.
+		{"a signature with an interface written out", "type S struct{}\n\n", "s S", ", w interface{ M() }", "\treturn s.check(n, nil)\n", nil, declWant},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mk := func(chk string, guarded bool) files {
