@@ -106,6 +106,10 @@ var unmodelledLines = []string{
 	"bash -c 'cd /r && gitpush'",
 	"{ cd W; brief -- gitpush; }",
 	"brief -C W -- gitpush origin x",
+	"brief -- gitpush $R x",
+	"brief -- gitpush `pwd` x",
+	"brief -- gitpush 'origin x",
+	"brief -- gitpush \"origin x",
 }
 
 func TestTheFloorRefusesAWrappedPushWithARemovedGuard(t *testing.T) {
