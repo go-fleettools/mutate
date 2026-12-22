@@ -503,16 +503,35 @@ func guardsInSites(dir, p string, src []byte, boundary, all bool) ([]guard, erro
 	if err != nil {
 		return nil, err
 	}
-	return guardsOfFile(dir, p, fset, f, src, boundary, all), nil
+	return guardsOfFile(dir, p, fset, f, src, boundary, all, true), nil
+}
+
+// guardsInUntyped is guardsIn for a caller that only counts or locates the guards.
+func guardsInUntyped(dir, p string, src []byte) ([]guard, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filepath.Join(dir, p), src, parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	return guardsOfFile(dir, p, fset, f, src, false, false, false), nil
 }
 
 // guardsOfFile is the walk itself, over a file already parsed: the push gate's
 // removal check (removed.go) needs the same tree for the functions around the
 // guards, and a second parse there would be a second chance to disagree.
-func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, boundary, all bool) []guard {
+//
+// typed says whether the type checker may be asked (#91 N3): the walks that read only
+// the conditions and the lines of the guards (the removal check, a count) pass false
+// and never read the package; the guards they name are the same, only the judgement
+// of a default's zero goes without the types.
+func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, boundary, all, typed bool) []guard {
 	var out []guard
-	// The package is read and checked once for the file, not once for each clause.
-	view := &pkgView{load: func() *types.Info { return pkgInfo(dir, p, fset, f) }}
+	// The package is read and checked once for the whole directory, and a file asks
+	// for it only when a clause does.
+	view := &pkgView{load: func() *types.Info { return typedInfo(dir, p, fset, f, src) }}
+	if !typed {
+		view = &pkgView{load: func() *types.Info { return nil }}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		// A statement list is not always a BlockStmt: a case in a switch
 		// and a comm clause in a select hold bare []ast.Stmt, and a walk

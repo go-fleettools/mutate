@@ -452,7 +452,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
-	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
+	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found; a guard that is no `if` is a clause (#90).
 		// A clause and an `if` on one line with the same text must not share an entry:
