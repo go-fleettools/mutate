@@ -581,7 +581,8 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 			(r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
 	case *ast.CallExpr:
 		fn := calleeOf(r.info, x)
-		if fn == nil || fn.Type().(*types.Signature).Recv() != nil {
+		// A method is no stable declaration (it has a receiver), so it is refused below.
+		if fn == nil {
 			return false
 		}
 		fd := r.decls[fn]
@@ -601,10 +602,8 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 		next[fd] = true
 		// The body is return statements and nothing else (no defer, no go, no
 		// assignment, no call statement), each returning a string shown never empty.
-		// A body with none proves nothing. Nothing else in it can run.
-		if len(fd.Body.List) == 0 {
-			return false
-		}
+		// Nothing else in it can run. (A function with a result has at least one
+		// statement, or it does not type-check.)
 		for _, st := range fd.Body.List {
 			ret, ok := st.(*ast.ReturnStmt)
 			if !ok || len(ret.Results) != 1 || !r.nonEmptyString(ret.Results[0], depth+1, next) {
