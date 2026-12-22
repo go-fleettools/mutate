@@ -1,0 +1,115 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Round 13: the clauses of the NOT JUDGED reader and of the package cache that a
+// sweep found nothing holding, each asserted by the value it returns.
+
+func clauseOf(t *testing.T, body string) *ast.CaseClause {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n\nfunc F(n int) {\n\tswitch {\n\tdefault:\n"+body+"\n\t}\n}\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cc *ast.CaseClause
+	ast.Inspect(f, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CaseClause); ok {
+			cc = c
+		}
+		return true
+	})
+	if cc == nil {
+		t.Fatal("no clause")
+	}
+	return cc
+}
+
+var intResult = fnResult{typ: types.Typ[types.Int]}
+
+func TestADefaultShapeThatIsNotAReturnOfTheResultsIsNeverUnknown(t *testing.T) {
+	f, _ := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n", 0)
+	unk := "time.Duration(0)"
+	for _, tt := range []struct {
+		name string
+		cc   *ast.CaseClause
+		rs   []fnResult
+	}{
+		{"an empty body", &ast.CaseClause{}, []fnResult{intResult}},
+		{"no result to return", clauseOf(t, "return"), nil},
+		{"a last statement that is not a return", clauseOf(t, "_ = n"), []fnResult{intResult}},
+		{"fewer values than results", clauseOf(t, "return "+unk), []fnResult{intResult, intResult}},
+		{"more values than results", clauseOf(t, "return "+unk+", "+unk), []fnResult{intResult}},
+		{"a statement before the return that does something", clauseOf(t, "n++\nreturn "+unk), []fnResult{intResult}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if zeroDefaultUnknown(tt.cc, tt.rs, f, nil) {
+				t.Fatalf("want false")
+			}
+		})
+	}
+	if !zeroDefaultUnknown(clauseOf(t, "return "+unk), []fnResult{intResult}, f, nil) {
+		t.Fatalf("the control (one result, one value, a conversion the checker cannot read) is unknown")
+	}
+}
+
+func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeForIt(t *testing.T) {
+	id := ast.NewIdent("Unknown")
+	err := fnResult{typ: types.Universe.Lookup("error").Type()}
+	// Nothing declares it, no type: unknown (the interface result rules the later
+	// fallbacks out, so only this clause can say so).
+	if k := zeroKind(id, err, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}, nil); k != kindUnknown {
+		t.Fatalf("an undeclared name the checker has nothing on: kind %d, want unknown %d", k, kindUnknown)
+	}
+	// Nothing declares it but the checker has a type for it: a value of the code.
+	typed := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{id: {Type: types.Typ[types.Int]}},
+		Uses:  map[*ast.Ident]types.Object{},
+	}
+	if k := zeroKind(id, intResult, typed, nil); k != kindNonZero {
+		t.Fatalf("a typed name with no object: kind %d, want non-zero %d", k, kindNonZero)
+	}
+	// Declared (a variable) and the checker has no type for it: a variable, non-zero.
+	declared := &types.Info{
+		Types: map[ast.Expr]types.TypeAndValue{},
+		Uses:  map[*ast.Ident]types.Object{id: types.NewVar(token.NoPos, nil, "Unknown", types.Typ[types.Int])},
+	}
+	if k := zeroKind(id, err, declared, nil); k != kindNonZero {
+		t.Fatalf("a declared variable: kind %d, want non-zero %d", k, kindNonZero)
+	}
+}
+
+func TestANilSetOfBareVariablesHoldsNone(t *testing.T) {
+	var b *bareSet
+	if b.has(ast.NewIdent("zero"), nil) {
+		t.Fatalf("a nil set holds nothing")
+	}
+}
+
+func TestAFileOutsideThePackageHasNoCachedEntry(t *testing.T) {
+	dir := t.TempDir()
+	for n, src := range map[string]string{
+		"a.go": "package x\n\nvar A = 1\n",
+		"b.go": "package y\n\nvar B = 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e := packageOf(dir, "a.go", "x"); e == nil || e.files["a.go"] == nil || e.files["b.go"] != nil {
+		t.Fatalf("a.go is a file of package x, got %+v", e)
+	}
+	if e := packageOf(dir, "b.go", "x"); e != nil {
+		t.Fatalf("b.go is a file of package y, want no entry for x, got %+v", e)
+	}
+	if e := packageOf(dir, "missing.go", "x"); e != nil {
+		t.Fatalf("a file that is not there has no entry, got %+v", e)
+	}
+}
