@@ -806,6 +806,29 @@ func TestWhenNeitherMutationCompilesTheNoteSaysBothWereTried(t *testing.T) {
 	}
 }
 
+// sweep.go: a guard with one mutation that does not build and a remedy leads with
+// the remedy; the build error follows in parentheses, so it is not read as the
+// thing to act on.
+func TestTheRemedyLeadsTheNoteOfAGuardWhoseOnlyMutationDoesNotBuild(t *testing.T) {
+	bin := stubMutate(t)
+	t.Setenv("STUB_EXIT", "2")
+	t.Setenv("STUB_OUT", "DID NOT COMPILE\nx.go:3:1: broken\n")
+	dir := t.TempDir()
+	write(t, dir, "x.go", oneGuard)
+	g := oneGuardOf(t, dir)[0]
+	g.mustJudge, g.remedy, g.altFrom, g.altTo = true, "assert the answer by name", "", ""
+	got := one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
+	want := "NOT JUDGED: assert the answer by name (its only mutation did not build: x.go:3:1: broken)"
+	if got.verdict != noVerdict || got.note != want {
+		t.Errorf("verdict %q, note %q, want %q", got.verdict, got.note, want)
+	}
+	g.remedy = ""
+	got = one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
+	if got.verdict != noVerdict || got.note != "the only mutation of it does not compile: x.go:3:1: broken" {
+		t.Errorf("without a remedy: verdict %q, note %q", got.verdict, got.note)
+	}
+}
+
 func TestFirstBuildErrorFallsBackToASentence(t *testing.T) {
 	if got := firstBuildError("DID NOT COMPILE\nnothing with a position\n"); got != "did not compile" {
 		t.Errorf("got %q", got)

@@ -8,24 +8,28 @@ import (
 	"strings"
 )
 
-// A default whose zero is not recognised must never get a mutant equal to its own
-// source (#91 N1): the fallback returns the zero of every result in place of the body,
-// and where the body already did, no test can tell the two apart, a survivor with no
-// remedy. Imports are not resolved, so `time.Time{}`, `token.ILLEGAL` and
-// `time.Duration(0)` are values the checker has nothing on, and a zero can hide in a
-// parenthesis or in a `var zero T` that is returned. Where it cannot be told, the
-// guard is NOT JUDGED, with the remedy below, and refuses: it never accepts.
+// A default whose value is not PROVEN to differ from the zero must never get a mutant
+// equal to its own source (#91 N1, and its review M1): the fallback returns the zero
+// of every result in place of the body, and where the body already did, no test can
+// tell the two apart, a survivor with no remedy. Imports are not resolved, so
+// `time.Time{}`, `token.ILLEGAL` and `time.Duration(0)` are values the checker has
+// nothing on, and a zero hides as easily in a parenthesis, in a `var zero T`, in
+// `z := P{}`, in `*new(P)`, in a variable of the package or in `[]int(nil)`. The
+// decision is the inverse of listing those spellings: the fallback is a mutant only
+// where the value is shown to be something else (a non-zero constant, a literal that
+// holds values, a parameter, what a call returns); any other value the guard is NOT
+// JUDGED, with the remedy below, and refuses: it never accepts.
 
 // unknownRemedy is what a NOT JUDGED default of this kind says to do about it.
 const unknownRemedy = "its default returns a value this tool cannot show to be zero or not (an import is not " +
-	"resolved, a file of the package is constrained by a build tag): return a constant or a literal the " +
-	"package declares, or `nil`, so that the zero is spelled where it can be read"
+	"resolved, a variable or a conversion holds it, a file of the package is constrained by a build tag): " +
+	"return a constant or a literal the package declares, or `nil`, so that the zero is spelled where it can be read"
 
 // zeroDefaultUnknown says whether the default clause cc, which is not shown to be a
 // zero return, may still be one: its last statement is a return of results each of
 // which is a zero or a value this tool cannot tell from one, and one at least is the
-// latter. A result that is plainly something else (a parameter, a call of a function of
-// the package, a non-zero constant) makes the fallback a mutant, as before.
+// latter. A result that is shown to be something else (a parameter, what a call of
+// the package returns, a non-zero constant) makes the fallback a mutant, as before.
 func zeroDefaultUnknown(cc *ast.CaseClause, rs []fnResult, f *ast.File, info *types.Info) bool {
 	if len(cc.Body) == 0 || len(rs) == 0 {
 		return false
@@ -36,14 +40,17 @@ func zeroDefaultUnknown(cc *ast.CaseClause, rs []fnResult, f *ast.File, info *ty
 	}
 	// What comes before the return must not do anything a test sees but declare.
 	for _, s := range cc.Body[:len(cc.Body)-1] {
-		if d, ok := s.(*ast.DeclStmt); !ok || d.Decl.(*ast.GenDecl).Tok != token.VAR {
+		if !declaresOnly(s, info) {
 			return false
 		}
 	}
-	bare := bareVars(f)
+	params := paramsAt(f, cc.Pos(), info)
+	for obj := range sentinelsOf(f, info) {
+		params[obj] = true
+	}
 	unknown := false
 	for i, e := range ret.Results {
-		switch zeroKind(e, rs[i], info, bare) {
+		switch zeroKind(e, rs[i], info, params) {
 		case kindNonZero:
 			return false
 		case kindUnknown:
@@ -51,6 +58,157 @@ func zeroDefaultUnknown(cc *ast.CaseClause, rs []fnResult, f *ast.File, info *ty
 		}
 	}
 	return unknown
+}
+
+// declaresOnly says whether s only declares variables from values that run no code:
+// `var z T`, `var z = P{}`, `z := P{}`.
+func declaresOnly(s ast.Stmt, info *types.Info) bool {
+	var values []ast.Expr
+	switch x := s.(type) {
+	case *ast.DeclStmt:
+		gd, ok := x.Decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			return false
+		}
+		for _, sp := range gd.Specs {
+			values = append(values, sp.(*ast.ValueSpec).Values...)
+		}
+	case *ast.AssignStmt:
+		if x.Tok != token.DEFINE {
+			return false
+		}
+		values = x.Rhs
+	default:
+		return false
+	}
+	for _, v := range values {
+		if runsCode(v, info) {
+			return false
+		}
+	}
+	return true
+}
+
+// runsCode says whether evaluating e calls anything but a conversion or the builtin
+// `new`, which a test could see.
+func runsCode(e ast.Expr, info *types.Info) bool {
+	runs := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && !conversionOrNew(c, info) {
+			runs = true
+		}
+		return !runs
+	})
+	return runs
+}
+
+// conversionOrNew says whether the call c is a conversion to a type or a call of
+// the builtin `new`.
+func conversionOrNew(c *ast.CallExpr, info *types.Info) bool {
+	if info == nil {
+		return false
+	}
+	if info.Types[c.Fun].IsType() {
+		return true
+	}
+	id, ok := ast.Unparen(c.Fun).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	b, isBuiltin := info.Uses[id].(*types.Builtin)
+	return isBuiltin && b.Name() == "new"
+}
+
+// paramsAt is the parameters of the innermost function that holds pos, by object: the
+// values the caller of the function chooses.
+func paramsAt(f *ast.File, pos token.Pos, info *types.Info) map[types.Object]bool {
+	params := map[types.Object]bool{}
+	if info == nil {
+		return params
+	}
+	var ft *ast.FuncType
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			if x.Pos() <= pos && pos < x.End() {
+				ft = x.Type
+			}
+		case *ast.FuncLit:
+			if x.Pos() <= pos && pos < x.End() {
+				ft = x.Type
+			}
+		}
+		return true
+	})
+	if ft == nil || ft.Params == nil {
+		return params
+	}
+	for _, fld := range ft.Params.List {
+		for _, id := range fld.Names {
+			if obj := info.Defs[id]; obj != nil {
+				params[obj] = true
+			}
+		}
+	}
+	return params
+}
+
+// sentinelsOf is the package-level variables of f that are shown not to be nil: each
+// is declared from `errors.New(...)` or `fmt.Errorf(...)`, which never return nil. A
+// variable declared any other way holds whatever was put in it, so it is not here.
+func sentinelsOf(f *ast.File, info *types.Info) map[types.Object]bool {
+	out := map[types.Object]bool{}
+	if info == nil {
+		return out
+	}
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			vs := sp.(*ast.ValueSpec)
+			if len(vs.Values) != len(vs.Names) {
+				continue
+			}
+			for i, v := range vs.Values {
+				if !neverNilConstructor(v, info) {
+					continue
+				}
+				if obj := info.Defs[vs.Names[i]]; obj != nil {
+					out[obj] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// neverNilConstructor says whether e is a call of errors.New or fmt.Errorf.
+func neverNilConstructor(e ast.Expr, info *types.Info) bool {
+	c, ok := ast.Unparen(e).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	// The imports are not read (noImports), so the call itself is unresolved: the
+	// package it names is, by the import the file declares.
+	x, ok := ast.Unparen(sel.X).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	pn, ok := info.Uses[x].(*types.PkgName)
+	if !ok {
+		return false
+	}
+	switch pn.Imported().Path() + "." + sel.Sel.Name {
+	case "errors.New", "fmt.Errorf":
+		return true
+	}
+	return false
 }
 
 type zeroness int
@@ -61,9 +219,9 @@ const (
 	kindNonZero
 )
 
-// zeroKind classifies e, the value of result r: its zero, a value that is not, or one
-// this tool cannot say.
-func zeroKind(e ast.Expr, r fnResult, info *types.Info, bare *bareSet) zeroness {
+// zeroKind classifies e, the value of result r: its zero, a value that is shown not
+// to be, or one this tool cannot say. params is the set of parameters of the function.
+func zeroKind(e ast.Expr, r fnResult, info *types.Info, params map[types.Object]bool) zeroness {
 	if staticZero(e, r, info) {
 		return kindZero
 	}
@@ -78,20 +236,23 @@ func zeroKind(e ast.Expr, r fnResult, info *types.Info, bare *bareSet) zeroness 
 		if info != nil {
 			obj = info.Uses[id]
 		}
-		if bare.has(id, obj) {
-			return kindUnknown
-		}
 		if obj == nil && !resolved {
 			return kindUnknown // a name nothing declares here: a constant of a file left out
 		}
+		if _, isFunc := obj.(*types.Func); isFunc && resolved {
+			return kindNonZero // a function of the package is never nil
+		}
 		if _, isVar := obj.(*types.Var); isVar {
-			return kindNonZero // a parameter or a variable: its value comes from the caller
+			if params[obj] {
+				return kindNonZero // its value comes from the caller
+			}
+			// A local or a variable of the package holds whatever was put in it: `var
+			// zero T`, `z := P{}`, `var pz = P{}`.
+			return kindUnknown
 		}
 	}
 	if resolved {
-		// A constant that is no zero (staticZero said so), or what the checker has the
-		// type of and no constant for: a value of the code.
-		return kindNonZero
+		return resolvedKind(e, r, tv, info, params)
 	}
 	// The checker has nothing on e. A value put in an interface is no zero of it.
 	if _, iface := r.typ.Underlying().(*types.Interface); iface {
@@ -116,36 +277,58 @@ func zeroKind(e ast.Expr, r fnResult, info *types.Info, bare *bareSet) zeroness 
 	return kindNonZero
 }
 
-// bareSet holds the variables of a file that are declared with no value: `var zero T`.
-type bareSet struct {
-	pos   map[token.Pos]bool
-	names map[string]bool
+// resolvedKind is zeroKind for an expression the checker has the type of, which
+// staticZero did not show to be a zero: non-zero only where something shows it.
+func resolvedKind(e ast.Expr, r fnResult, tv types.TypeAndValue, info *types.Info, params map[types.Object]bool) zeroness {
+	if tv.Value != nil {
+		return kindNonZero // a constant, and staticZero said it is no zero of this result
+	}
+	switch x := e.(type) {
+	case *ast.CompositeLit, *ast.FuncLit:
+		return kindNonZero // a literal that holds values, a slice or a map (never nil), a function
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return kindNonZero // the address of something is no nil
+		}
+	case *ast.CallExpr:
+		// A conversion keeps what it converts: `[]int(nil)` is the zero its operand is.
+		if len(x.Args) == 1 && info.Types[x.Fun].IsType() {
+			if _, iface := r.typ.Underlying().(*types.Interface); iface {
+				return kindNonZero // a typed value in an interface is no nil
+			}
+			if zeroKind(x.Args[0], r, info, params) == kindNonZero {
+				return kindNonZero
+			}
+			// A zero the conversion hides is not one staticZero reads, so the clause
+			// is no zero return that can be taken out: it is not judged either.
+			return kindUnknown
+		}
+	}
+	if dependsOnInput(e, info, params) {
+		return kindNonZero
+	}
+	return kindUnknown
 }
 
-func bareVars(f *ast.File) *bareSet {
-	b := &bareSet{pos: map[token.Pos]bool{}, names: map[string]bool{}}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Values) == 0 {
-			for _, id := range vs.Names {
-				b.pos[id.Pos()] = true
-				b.names[id.Name] = true
+// dependsOnInput says whether e reads a parameter or runs a call (other than `new`
+// and the conversions): a value a test can choose or that code decides, not one fixed
+// by the source, which `*new(P)` and a package variable are.
+func dependsOnInput(e ast.Expr, info *types.Info, params map[types.Object]bool) bool {
+	depends := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Ident:
+			if params[info.Uses[x]] {
+				depends = true
+			}
+		case *ast.CallExpr:
+			if !conversionOrNew(x, info) {
+				depends = true
 			}
 		}
-		return true
+		return !depends
 	})
-	return b
-}
-
-// has says whether id names such a variable: by where the checker says it is declared,
-// by its name where the checker did not resolve it.
-func (b *bareSet) has(id *ast.Ident, obj types.Object) bool {
-	if b == nil {
-		return false
-	}
-	if obj != nil {
-		return b.pos[obj.Pos()]
-	}
-	return b.names[id.Name]
+	return depends
 }
 
 // platformFile says whether a file is read for one platform only: by the build

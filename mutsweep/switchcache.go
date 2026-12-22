@@ -37,6 +37,12 @@ const pkgCacheMax = 64
 // packageOf is the entry for the package called name in the directory of p, nil when
 // p is not one of its files (a file the native build leaves out, a file that cannot
 // be read): the caller then reads the package for that file alone.
+//
+// BOUND, stated and tested: the entry holds the first siblingFiles+1 names of the
+// directory in name order, the same bound a read of one file alone puts on its
+// siblings. A file beyond them has no entry and is read, with the bounded siblings it
+// has there, once for each time it is asked about: the cost of a directory that is
+// untrusted input is capped, a package of more files is slower, never unbounded.
 func packageOf(dir, p, name string) *pkgEntry {
 	where := filepath.Dir(filepath.Join(dir, p))
 	ents, _ := os.ReadDir(where) // a directory that cannot be read has no siblings
@@ -113,28 +119,40 @@ func translate(info *types.Info, from, to *ast.File) *types.Info {
 	if info == nil {
 		return nil
 	}
-	exprs := func(f *ast.File) (out []ast.Expr) {
+	nodes := func(f *ast.File) (out []ast.Node) {
 		ast.Inspect(f, func(n ast.Node) bool {
-			if e, ok := n.(ast.Expr); ok {
-				out = append(out, e)
+			switch n.(type) {
+			case nil:
+			case *ast.Comment, *ast.CommentGroup:
+				return false // a parse may or may not keep comments: they carry no type
+			default:
+				out = append(out, n)
 			}
 			return true
 		})
 		return out
 	}
-	a, b := exprs(from), exprs(to)
+	a, b := nodes(from), nodes(to)
 	if len(a) != len(b) {
 		return nil
 	}
-	out := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	out := newInfo()
 	for i := range a {
-		if tv, ok := info.Types[a[i]]; ok {
-			out.Types[b[i]] = tv
+		if e, ok := a[i].(ast.Expr); ok {
+			if tv, ok := info.Types[e]; ok {
+				out.Types[b[i].(ast.Expr)] = tv
+			}
 		}
 		if id, ok := a[i].(*ast.Ident); ok {
 			if obj, ok := info.Uses[id]; ok {
 				out.Uses[b[i].(*ast.Ident)] = obj
 			}
+			if obj, ok := info.Defs[id]; ok {
+				out.Defs[b[i].(*ast.Ident)] = obj
+			}
+		}
+		if obj, ok := info.Implicits[a[i]]; ok {
+			out.Implicits[b[i]] = obj
 		}
 	}
 	return out

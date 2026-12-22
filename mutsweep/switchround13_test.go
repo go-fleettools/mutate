@@ -78,32 +78,30 @@ func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeFor
 	err := fnResult{typ: types.Universe.Lookup("error").Type()}
 	// Nothing declares it, no type: unknown (the interface result rules the later
 	// fallbacks out, so only this clause can say so).
-	if k := zeroKind(id, err, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}, bareVars(&ast.File{})); k != kindUnknown {
+	if k := zeroKind(id, err, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}, nil); k != kindUnknown {
 		t.Fatalf("an undeclared name the checker has nothing on: kind %d, want unknown %d", k, kindUnknown)
 	}
-	// Nothing declares it but the checker has a type for it: a value of the code.
+	// Nothing declares it but the checker has a type for it: nothing shows it to be
+	// anything but a value fixed by the source, so it is not shown to differ either.
 	typed := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{id: {Type: types.Typ[types.Int]}},
 		Uses:  map[*ast.Ident]types.Object{},
 	}
-	if k := zeroKind(id, intResult, typed, bareVars(&ast.File{})); k != kindNonZero {
-		t.Fatalf("a typed name with no object: kind %d, want non-zero %d", k, kindNonZero)
+	if k := zeroKind(id, intResult, typed, nil); k != kindUnknown {
+		t.Fatalf("a typed name with no object: kind %d, want unknown %d", k, kindUnknown)
 	}
-	// Declared (a variable) and the checker has no type for it: a variable, non-zero.
+	// Declared (a variable) and the checker has no type for it: a parameter is the
+	// caller's value, any other variable holds whatever was put in it.
+	v := types.NewVar(token.NoPos, nil, "Unknown", types.Typ[types.Int])
 	declared := &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{},
-		Uses:  map[*ast.Ident]types.Object{id: types.NewVar(token.NoPos, nil, "Unknown", types.Typ[types.Int])},
+		Uses:  map[*ast.Ident]types.Object{id: v},
 	}
-	if k := zeroKind(id, err, declared, bareVars(&ast.File{})); k != kindNonZero {
-		t.Fatalf("a declared variable: kind %d, want non-zero %d", k, kindNonZero)
+	if k := zeroKind(id, err, declared, map[types.Object]bool{v: true}); k != kindNonZero {
+		t.Fatalf("a parameter: kind %d, want non-zero %d", k, kindNonZero)
 	}
-}
-
-func TestANilSetOfBareVariablesHoldsNone(t *testing.T) {
-	var b *bareSet
-	got := mustAnswer(t, "bareSet.has", func() bool { return b.has(ast.NewIdent("zero"), nil) })
-	if got {
-		t.Fatalf("bareSet.has = true on a nil set, want false: a nil set holds nothing")
+	if k := zeroKind(id, err, declared, map[types.Object]bool{}); k != kindUnknown {
+		t.Fatalf("a variable that is no parameter: kind %d, want unknown %d", k, kindUnknown)
 	}
 }
 

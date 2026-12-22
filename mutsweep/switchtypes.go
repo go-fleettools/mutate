@@ -99,10 +99,23 @@ func readSiblingBounded(r io.Reader) []byte {
 	return text
 }
 
+// newInfo is what the checks record: the type of each expression, the object each name
+// uses or declares, and the object a clause of a type switch declares for its variable.
+// Objects are compared by identity, never by their position: the package a file is read
+// with may be parsed into a file set of its own (#91 review of 3bac6ec, H1).
+func newInfo() *types.Info {
+	return &types.Info{
+		Types:     map[ast.Expr]types.TypeAndValue{},
+		Uses:      map[*ast.Ident]types.Object{},
+		Defs:      map[*ast.Ident]types.Object{},
+		Implicits: map[ast.Node]types.Object{},
+	}
+}
+
 // checkedInfo type-checks files and returns what it recorded, nil when the checker
 // did not finish or failed.
 func checkedInfo(name string, fset *token.FileSet, files []*ast.File) *types.Info {
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}
+	info := newInfo()
 	if checked(name, fset, files, info) != nil {
 		return nil
 	}
@@ -249,9 +262,23 @@ func staticNil(e ast.Expr, info *types.Info) bool {
 }
 
 // usesOutside says whether every name e uses is one the checker resolved to something
-// declared outside cl, so that the expression means the same in another clause of the
+// declared outside cl (by identity: no object the clause itself declares), so that the expression means the same in another clause of the
 // switch. A name it did not resolve is not one.
 func usesOutside(e ast.Expr, cl *ast.CaseClause, info *types.Info) bool {
+	inside := map[types.Object]bool{}
+	ast.Inspect(cl, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.Ident:
+			if obj := info.Defs[x]; obj != nil {
+				inside[obj] = true
+			}
+		case *ast.CaseClause:
+			if obj := info.Implicits[x]; obj != nil {
+				inside[obj] = true
+			}
+		}
+		return true
+	})
 	ok := true
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch x := n.(type) {
@@ -259,7 +286,7 @@ func usesOutside(e ast.Expr, cl *ast.CaseClause, info *types.Info) bool {
 			ok = false
 		case *ast.Ident:
 			obj := info.Uses[x]
-			if obj == nil || (obj.Pos() >= cl.Pos() && obj.Pos() < cl.End()) {
+			if obj == nil || inside[obj] {
 				ok = false
 			}
 		}

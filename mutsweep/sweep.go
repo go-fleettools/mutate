@@ -286,10 +286,13 @@ func one(cfg config, g guard, cmd []string) result {
 	r := oneMutation(cfg, g, cmd)
 	if r.verdict == noBuild && r.compileFail && g.altFrom == "" && g.mustJudge {
 		// A guard with no second mutation whose only one does not compile.
-		r.verdict, r.note = noVerdict, "the only mutation of it does not compile: "+r.note
+		// The remedy comes FIRST when there is one: a reader must not take the
+		// build error for the thing to act on.
 		if g.remedy != "" {
-			r.note += "; " + g.remedy
+			r.verdict, r.note = noVerdict, "NOT JUDGED: "+g.remedy+" (its only mutation did not build: "+r.note+")"
+			return r
 		}
+		r.verdict, r.note = noVerdict, "the only mutation of it does not compile: "+r.note
 		return r
 	}
 	if r.verdict != noBuild || !r.compileFail || g.altFrom == "" {
