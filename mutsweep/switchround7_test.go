@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/ast"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,5 +79,28 @@ func TestThePackageIsReadOnceForAFileWhateverItsClauses(t *testing.T) {
 	}
 	if runs := pkgInfoRuns.Load() - before; runs != 1 {
 		t.Errorf("the package was read and checked %d times for %d guards, want once", runs, len(gs))
+	}
+}
+
+// An empty literal of a struct is the zero of a result of that struct, and none of a
+// result that is an interface: `MyErr{}` as an `error` is a value that is not nil.
+func TestAnEmptyLiteralIsNoZeroOfAnInterfaceResult(t *testing.T) {
+	for _, tt := range []struct {
+		name, result, value string
+		want                bool
+	}{
+		{"a struct result", "MyErr", "MyErr{}", true},
+		{"an error result", "error", "MyErr{}", false},
+		{"an empty interface result", "any", "MyErr{}", false},
+		{"a constant of an empty interface result", "any", "0", false},
+		{"a constant of an int result", "int", "0", true},
+	} {
+		fset, f := parsed(t, "package g\n\ntype MyErr struct{}\n\nfunc (MyErr) Error() string { return \"\" }\n\nfunc F() "+tt.result+" { return "+tt.value+" }\n")
+		info := checkedInfo("g", fset, []*ast.File{f})
+		fd := f.Decls[2].(*ast.FuncDecl)
+		rs := resultsIn(fd.Type.Results, info)
+		if got := staticZero(fd.Body.List[0].(*ast.ReturnStmt).Results[0], rs[0], info); got != tt.want {
+			t.Errorf("%s: staticZero = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }

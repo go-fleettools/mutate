@@ -115,8 +115,8 @@ func constZero(v constant.Value) bool {
 // staticZero says whether e, as the value of result r, is shown by the type checker to
 // be its zero value: nil, a constant that is zero (a named one included, whatever
 // its type is called and wherever it is declared), or an empty composite literal of a
-// struct or an array. A constant is no zero of an interface (`return 0` of an `any`
-// is the int 0), and an expression the checker has nothing on is no answer.
+// struct or an array. A constant or a literal is no zero of an interface (`return 0`
+// of an `any` is the int 0, `return T{}` of an `error` a non-nil one), and an expression the checker has nothing on is no answer.
 func staticZero(e ast.Expr, r fnResult, info *types.Info) bool {
 	if info == nil {
 		return false
@@ -128,9 +128,13 @@ func staticZero(e ast.Expr, r fnResult, info *types.Info) bool {
 	if tv.IsNil() {
 		return true
 	}
+	// A value put in an interface is not the zero of it, which is nil: neither a
+	// constant nor a literal of a type that implements it is.
+	if _, iface := r.typ.Underlying().(*types.Interface); iface {
+		return false
+	}
 	if tv.Value != nil {
-		_, iface := r.typ.Underlying().(*types.Interface)
-		return !iface && constZero(tv.Value)
+		return constZero(tv.Value)
 	}
 	if lit, isLit := e.(*ast.CompositeLit); isLit && len(lit.Elts) == 0 && tv.Type != nil {
 		switch tv.Type.Underlying().(type) {
