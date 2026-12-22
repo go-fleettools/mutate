@@ -58,9 +58,10 @@ func TestTheFloorRefusesWhatItCannotJudge(t *testing.T) {
 	if code, _, why := hookOn(t, work, "brief -n 60 -- gitpush origin x"); code != 2 || !strings.Contains(why, "cannot be read") {
 		t.Errorf("an unreachable origin: exit %d\n%s", code, why)
 	}
-	// The same line with no origin at all has no push to judge.
+	// "No such remote" is NEVER a pass: the floor cannot know which remote the
+	// push names, and a push to `fork` would go out while the hook looked at origin.
 	gitIn(t, work, "remote", "remove", "origin")
-	if code, _, why := hookOn(t, work, "brief -n 60 -- gitpush origin x"); code != 0 {
+	if code, _, why := hookOn(t, work, "brief -n 60 -- gitpush origin x"); code != 2 || !strings.Contains(why, "not a configured remote") {
 		t.Errorf("no origin: exit %d\n%s", code, why)
 	}
 }

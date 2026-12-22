@@ -164,8 +164,8 @@ func pushesIn(command, cwd string) []push {
 // often than the push the reader found in it, a floor push, carrying the directory
 // and the HEAD-moving command the reader had reached AT THAT SEGMENT (a `cd` and a
 // `git commit` earlier in the chain apply to a wrapped push as to a plain one).
-// A directory it cannot follow (`cd $X`, a glob, `cd -`) is marked unknown, and
-// the floor refuses it instead of guessing.
+// A directory it cannot follow (anything outside modelledForms) is marked
+// unknown, and the floor refuses it instead of guessing.
 func readLine(command, cwd string) (out, floors []push) {
 	dir := cwd
 	known := true
@@ -175,19 +175,24 @@ func readLine(command, cwd string) (out, floors []push) {
 		f := strings.Fields(seg)
 		named := namesGitpush(seg)
 		skip := false
+		assigned := false
 		for len(f) > 0 && isAssignment(f[0]) {
+			assigned = true
 			if f[0] == skipEnv+"=1" {
 				skip = true
 			}
 			f = f[1:]
 		}
 		read := 0
+		isCd := false
 		if len(f) > 0 {
 			switch {
 			case f[0] == "cd":
-				if len(f) > 1 && followable(f[1]) {
+				isCd = true
+				if len(f) > 1 {
 					dir = resolveDir(dir, f[1])
-				} else {
+				}
+				if assigned || len(f) != 2 || !followable(f[1]) || !isDir(dir) {
 					known = false
 				}
 			case filepath.Base(f[0]) == "gitpush":
@@ -200,6 +205,14 @@ func readLine(command, cwd string) (out, floors []push) {
 				}
 			}
 		}
+		// ⛔ A WHITELIST, not a list of forms to refuse: the directory stays known
+		// only while every segment of the line is a form the reader models (see
+		// modelledForms). Anything else (a subshell, pushd, env, GIT_DIR=…, bash -c,
+		// a `cd` to a directory that does not exist yet) loses it for the rest of the
+		// line, and a floor push whose directory is lost is refused.
+		if !isCd && (assigned || !modelled(seg, f)) {
+			known = false
+		}
 		if named > read {
 			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: !known})
 		}
@@ -211,6 +224,59 @@ func readLine(command, cwd string) (out, floors []push) {
 // from the text: no expansion, substitution, glob or `cd -` in it.
 func followable(arg string) bool {
 	return arg != "-" && !strings.ContainsAny(arg, "$`*?[{(")
+}
+
+// isDir reports whether path is a directory NOW. The hook runs before the line,
+// so a `cd` to what an earlier segment creates (`git clone u d && cd d`) names a
+// directory that does not exist yet: its place is unknown, not "not a repository".
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// modelledForms is the CLOSED set of forms the reader can follow through a line
+// (POSIX Shell Command Language 2.9: a simple command only changes the shell's
+// own directory or environment through a special builtin or an assignment, and a
+// subshell or compound list scopes them; git(1): GIT_DIR, GIT_WORK_TREE, -C,
+// --git-dir and --work-tree choose the repository whatever the directory is):
+//
+//   - `cd <literal path>` to a directory that exists now, alone on its segment;
+//   - a simple command whose FIRST word is in modelledFirst, with no assignment
+//     before it, quotes balanced inside the segment, none of $ ` ( ) { }, and no
+//     word that selects a directory or repository (-C…, --git-dir…, --work-tree…,
+//     --chdir…, --cwd…).
+//
+// Everything else (pushd, popd, env, eval, exec, source, export, bash -c, a
+// subshell, a group, an assignment, an unknown command) makes the directory
+// UNKNOWN for the rest of the line, and an unknown directory is refused.
+var modelledFirst = map[string]bool{
+	"git": true, "go": true, "gofmt": true, "gotest": true, "ls": true, "cat": true,
+	"echo": true, "pwd": true, "true": true, "test": true, "grep": true, "make": true,
+	"mkdir": true, "brief": true, "time": true, "nice": true, "nohup": true, "timeout": true,
+}
+
+func modelled(seg string, f []string) bool {
+	if len(f) == 0 {
+		return strings.TrimSpace(seg) == ""
+	}
+	// The empty ANSI-C and locale quotes spell nothing: they are not an expansion.
+	empty := strings.NewReplacer(`$''`, "", `$""`, "")
+	seg = empty.Replace(seg)
+	if strings.Count(seg, `'`)%2 != 0 || strings.Count(seg, `"`)%2 != 0 || strings.ContainsAny(seg, "$`(){}") {
+		return false
+	}
+	first := strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(empty.Replace(f[0])))
+	if !modelledFirst[first] && filepath.Base(first) != "gitpush" {
+		return false
+	}
+	for _, w := range f[1:] {
+		for _, sel := range []string{"-C", "--git-dir", "--work-tree", "--chdir", "--cwd"} {
+			if strings.HasPrefix(w, sel) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // namesGitpush counts how many times a command line names gitpush, in any case
@@ -801,13 +867,38 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
-// nothingToJudge is the one case where the floor passes on a judge error: the
-// floor only guesses at a push, and where the directory is not a repository or
-// the remote the push would use is not configured, there is no push to judge.
-// Every other error (a shallow clone, an unreachable or stale remote, unrelated
-// histories, several push URLs) is refused, as for a plain push.
-func nothingToJudge(ps push, err error) bool {
-	return ps.floor && (errors.Is(err, errNotRepo) || errors.Is(err, errNoRemote))
+// provenNoRepo is the ONLY way a floor push passes without being judged: it
+// proves that the directory the reader reached is not inside a git repository.
+// The floor cannot know which remote a wrapped push names, so "no such remote" is
+// never a pass; an error of any other kind is no proof either. It answers true
+// only when ALL hold:
+//
+//   - the hook's own environment names no repository (GIT_DIR, GIT_WORK_TREE,
+//     GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM), which would
+//     change what git finds from the directory (git(1) ENVIRONMENT VARIABLES);
+//   - `git rev-parse --show-toplevel` ran and exited 128 with git's own
+//     "not a git repository" on stderr, read under LC_ALL=C so the words are not
+//     translated. Dubious ownership ("detected dubious ownership in repository"),
+//     an unreadable directory, a git that is not installed, a timeout: each is a
+//     different message or no exit status, so each is "cannot prove", refused.
+func provenNoRepo(dir string) bool {
+	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"} {
+		if os.Getenv(v) != "" {
+			return false
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 128 {
+		return false
+	}
+	return strings.Contains(stderr.String(), "not a git repository")
 }
 
 // hookRun is hookMain without the budget.
@@ -863,11 +954,12 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			unjudgeable(ps, errors.New("this line names gitpush after a `cd` the hook cannot follow, so the directory it runs in is unknown"))
 			continue
 		}
+		// A guess at a push passes unjudged only on a proof that nothing is there.
+		if ps.floor && provenNoRepo(ps.dir) {
+			continue
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir, ps.remote); err != nil {
-				if nothingToJudge(ps, err) {
-					continue
-				}
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
@@ -888,9 +980,6 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		v, err := judge(ps.dir, ps.remote)
 		if err != nil {
-			if nothingToJudge(ps, err) {
-				continue
-			}
 			unjudgeable(ps, err)
 			continue
 		}

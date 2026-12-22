@@ -766,13 +766,26 @@ correct code. A gate that must always be waived teaches waiving.
   **floor**: the segment is judged as a push, in the directory and after the
   `git commit` the reader had reached at that segment, and `MUTSWEEP_SKIP` does
   not waive it. The floor refuses on every judge error a plain push is refused on
-  (a shallow clone, an unreachable or stale origin, unrelated histories, several
-  push URLs, a `cd` it cannot follow); it passes only where the directory is not
-  a repository or the remote is not configured. **Accepted false reds:** a
-  segment that merely names the word (`grep gitpush f`, `echo gitpush`, a branch
-  called `gitpush-x`) in a repository with a removed guard. **Not closed by text
-  matching, and allowed:** `${E}` and `$(…)` expansions, variables, globs,
-  aliases, symlinks, scripts that call `gitpush`, and a plain `git push`.
+  (a shallow clone, an unreachable or stale origin, a remote not named `origin`,
+  unrelated histories, several push URLs). **The directory is a whitelist:** the
+  reader follows a line only through `cd <literal path>` to a directory that
+  exists now, and simple commands whose first word is one it knows (`git`, `go`,
+  `gotest`, `ls`, `grep`, `echo`, `brief`, `timeout`, …) with no assignment, no
+  `$` `` ` `` `(` `)` `{` `}` and no `-C`, `--git-dir`, `--work-tree` word.
+  Anything else (a subshell or group, `pushd`, `env`, `GIT_DIR=…`, `bash -c`, a
+  `cd` to what an earlier segment creates) makes the directory **unknown**, and a
+  floor push in an unknown directory is **refused**. The floor passes unjudged
+  only on **proof** that the directory is no repository: `git rev-parse` exits
+  128 with "not a git repository", and the hook's own environment sets no
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` or
+  `GIT_DISCOVERY_ACROSS_FILESYSTEM`; dubious ownership, an unreadable directory
+  or a missing git are not proof. **Accepted false reds:** any floor segment
+  outside that set (`env X=1 gitpush`, a subshell that merely mentions the word),
+  and a segment that merely names the word (`grep gitpush f`, `echo gitpush`, a
+  branch called `gitpush-x`) in a repository with a removed guard or no `origin`.
+  **Not closed by text matching, and allowed:** `${E}` and `$(…)` expansions,
+  variables, globs, aliases, symlinks, scripts that call `gitpush`, and a plain
+  `git push`.
 
 **When it cannot read a payload** — one it cannot parse, so there is no push to
 name — it **allows, and says so** to the user through the hook's `systemMessage`.

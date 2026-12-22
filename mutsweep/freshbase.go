@@ -1,18 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"strings"
-)
-
-// The two answers of hookBaseOf that mean "there is no push here to judge", told
-// apart from every other failure by errors.Is and never by the text of a message:
-// the directory is not a git repository, or the remote the push would go to is
-// not configured. Only the floor (a guess at a push) passes on them.
-var (
-	errNotRepo  = errors.New("not a git repository")
-	errNoRemote = errors.New("no such remote")
 )
 
 // silentExit1 ends the text gitOut gives a git that exited with status 1 and said
@@ -49,7 +39,7 @@ const silentExit1 = ": exit status 1: "
 func hookBaseOf(dir, remote string) (root, base string, err error) {
 	top, err := gitOut(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %v", errNotRepo, err)
+		return "", "", err
 	}
 	root = strings.TrimSpace(string(top))
 	shallow, err := gitOut(root, "rev-parse", "--is-shallow-repository")
@@ -110,7 +100,7 @@ func defaultPushRemote(root string) string {
 func remoteDefaultTip(root, remote string) (string, error) {
 	url, err := pushURLOf(root, remote)
 	if err != nil {
-		return "", fmt.Errorf("the remote's default branch cannot be read (%s: %w), so the base of the push cannot be told", remote, err)
+		return "", fmt.Errorf("the remote's default branch cannot be read (%s: %v), so the base of the push cannot be told", remote, err)
 	}
 	out, err := gitOut(root, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=20",
 		"ls-remote", "--", url, "HEAD")
@@ -130,7 +120,7 @@ func remoteDefaultTip(root, remote string) (string, error) {
 func pushURLOf(root, remote string) (string, error) {
 	out, err := gitOut(root, "remote", "get-url", "--push", "--all", "--", remote)
 	if err != nil {
-		return "", fmt.Errorf("%q is not a configured remote (name one of `git remote`, not a URL): %w: %v", remote, errNoRemote, err)
+		return "", fmt.Errorf("%q is not a configured remote (name one of `git remote`, not a URL): %v", remote, err)
 	}
 	urls := strings.Fields(string(out))
 	if len(urls) != 1 {

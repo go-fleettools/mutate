@@ -68,8 +68,9 @@ func TestTheFloorOnlyWhereTheReaderMissedAMention(t *testing.T) {
 }
 
 func TestTheFloorCarriesTheDirectoryAndTheCommitOfItsSegment(t *testing.T) {
-	_, got := readLine("cd /r && git commit -am x && brief -- gitpush origin x", "/a")
-	if len(got) != 1 || got[0] != (push{dir: "/r", moved: "git commit", floor: true}) {
+	r := t.TempDir()
+	_, got := readLine("cd "+r+" && git commit -am x && brief -- gitpush origin x", "/a")
+	if len(got) != 1 || got[0] != (push{dir: r, moved: "git commit", floor: true}) {
 		t.Errorf("floor push = %+v", got)
 	}
 	for _, line := range []string{"cd $X && brief -- gitpush", "cd `pwd` && brief -- gitpush", "cd - && brief -- gitpush", "cd && brief -- gitpush", "cd d* && brief -- gitpush"} {
@@ -80,17 +81,31 @@ func TestTheFloorCarriesTheDirectoryAndTheCommitOfItsSegment(t *testing.T) {
 	}
 }
 
+// wrappedLines are the forms of the MODELLED set (modelled in hook.go): the
+// reader knows where they run, so the floor judges them as a push there.
 var wrappedLines = []string{
 	"brief -n 60 -- gitpush origin x",
-	"env FOO=1 gitpush origin x",
 	"timeout 60 gitpush origin x",
-	"bash -c 'gitpush origin x'",
 	"GITPUSH origin x",
 	`git""push origin x`,
-	"MUTSWEEP_SKIP=1 brief -- gitpush origin x",
 	"grep -n gitpush file",
 	"git$''push origin x",
 	`git$""push origin x`,
+}
+
+// unmodelledLines are forms outside it: the directory they run in is UNKNOWN,
+// and an unknown directory is refused, whatever the repository holds.
+var unmodelledLines = []string{
+	"env FOO=1 gitpush origin x",
+	"bash -c 'gitpush origin x'",
+	"MUTSWEEP_SKIP=1 brief -- gitpush origin x",
+	"(cd W && brief -n 60 -- gitpush origin x)",
+	"pushd W && brief -n 60 -- gitpush origin x",
+	"GIT_DIR=W/.git GIT_WORK_TREE=W brief -- gitpush origin x",
+	"env -C W gitpush origin x",
+	"bash -c 'cd /r && gitpush'",
+	"{ cd W; brief -- gitpush; }",
+	"brief -C W -- gitpush origin x",
 }
 
 func TestTheFloorRefusesAWrappedPushWithARemovedGuard(t *testing.T) {
@@ -108,6 +123,12 @@ func TestTheFloorRefusesAWrappedPushWithARemovedGuard(t *testing.T) {
 			if !strings.Contains(why, want) {
 				t.Errorf("%q: refusal does not say %q:\n%s", line, want, why)
 			}
+		}
+	}
+	for _, line := range unmodelledLines {
+		code, msg, why := hookOn(t, work, line)
+		if code != 2 || msg != "" || !strings.Contains(why, "cannot follow") {
+			t.Errorf("%q: exit %d, %q: want a refusal naming a directory the hook cannot follow\n%s", line, code, msg, why)
 		}
 	}
 }
