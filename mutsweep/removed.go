@@ -731,10 +731,10 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	// no parameter is it.
 	id, _ := f.X.(*ast.Ident)
 	v := r.info.Uses[id]
+	// spelled is nil for anything that is no parameter of fd; namedPlain(nil) is false,
+	// so such an operand is refused by the last conjunct, and the lookups before it
+	// only read.
 	spelled := r.paramSpelling(fd, v)
-	if spelled == nil {
-		return false
-	}
 	// The name is looked up in the parameter's own type; a name nothing declares is nil.
 	// A field of function type is found too, and callee then finds no function for it.
 	// fixedType of that type refuses an interface, a type parameter and a type that
