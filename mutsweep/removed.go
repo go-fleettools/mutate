@@ -1772,6 +1772,16 @@ func mergeSwept(gone, swept []removal) []removal {
 	return gone
 }
 
+// answerThenMerge drops what the head answers, THEN merges the ledger's removals
+// in: a removal the ledger says, equal on file, function and condition to one
+// dropped here, is a refusal of its own that this answer does not excuse.
+func answerThenMerge(v *verdictOf, base string, worktree bool, gone, swept []removal) []removal {
+	gone = slices.DeleteFunc(gone, func(r removal) bool {
+		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
+	})
+	return mergeSwept(gone, swept)
+}
+
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
 // deletes. With worktree the HEAD side is the working tree, for a push the hook
 // meets before the commit it sends exists.
@@ -1811,10 +1821,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	gone = mergeSwept(gone, swept)
-	gone = slices.DeleteFunc(gone, func(r removal) bool {
-		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
-	})
+	gone = answerThenMerge(v, base, worktree, gone, swept)
 	if len(gone) == 0 {
 		return
 	}

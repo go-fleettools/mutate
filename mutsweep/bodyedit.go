@@ -27,10 +27,12 @@ package main
 import (
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // Seams: the tests replace them to force the error paths a real file system and a
@@ -62,7 +64,7 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 		return false
 	}
 	inserted, ok := insertedConds(r, was, now)
-	if !ok {
+	if !ok || !bodyKept(r, was, now) {
 		return false
 	}
 	return heldByAssertion(v, r.file, now, append([]int{r.edit.now}, inserted...))
@@ -84,12 +86,16 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if worktree {
 		headRef = ""
 	}
+	// A source that cannot be read judges nothing: the removal stays refused.
 	was, err := editRead(source{root: v.root, ref: base}, r.file)
 	if err != nil {
-		return true
+		return false
 	}
 	now, err := editRead(source{root: v.root, ref: headRef}, r.file)
-	if err != nil || isGenerated(now) {
+	if err != nil {
+		return false
+	}
+	if isGenerated(now) {
 		return true
 	}
 	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
@@ -193,6 +199,97 @@ func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 	return lines, len(lines) > 0
 }
 
+// guardAt is the first `if` of f that starts on line with the condition cond, or nil.
+func guardAt(fset *token.FileSet, f *ast.File, line int, cond string) *ast.IfStmt {
+	var guard *ast.IfStmt
+	ast.Inspect(f, func(n ast.Node) bool {
+		if ifs, is := n.(*ast.IfStmt); is && guard == nil && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {
+			guard = ifs
+		}
+		return guard == nil
+	})
+	return guard
+}
+
+// stmtText is a statement as the printer writes it, on one line.
+func stmtText(fset *token.FileSet, n ast.Node) string {
+	var b strings.Builder
+	printer.Fprint(&b, fset, n)
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// guardBody is the statements of the body of the guard of cond at line in src, with
+// the file set their positions belong to; none when src does not parse or holds no
+// such guard.
+func guardBody(file string, src []byte, line int, cond string) (*token.FileSet, []ast.Stmt) {
+	fset := token.NewFileSet()
+	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
+	if err != nil {
+		return fset, nil
+	}
+	if guard := guardAt(fset, f, line, cond); guard != nil {
+		return fset, guard.Body.List
+	}
+	return fset, nil
+}
+
+// lastAndRest is the text of the last statement of list and the texts of the others;
+// the last is "" for an empty list.
+func lastAndRest(fset *token.FileSet, list []ast.Stmt) (last string, rest []string) {
+	for i, s := range list {
+		if i == len(list)-1 {
+			last = stmtText(fset, s)
+		} else {
+			rest = append(rest, stmtText(fset, s))
+		}
+	}
+	return last, rest
+}
+
+// bodyKept says whether the head's body of the guard still does everything the
+// base's did: its last statement (the refusal's return, with its value) is the same
+// text, and every other statement of the base's body is still in the head's, in
+// place or inside a condition the head inserted. Compared by printed node, never by
+// line: a sweep that holds the inserted condition holds nothing about a statement
+// that went missing from the body (a `w.WriteHeader(403)` dropped beside a decoy
+// `if verbose {...}` is a refusal that lost its answer).
+func bodyKept(r removal, was, now []byte) bool {
+	wf, wl := guardBody(r.file, was, r.edit.was, r.cond)
+	nf, nl := guardBody(r.file, now, r.edit.now, r.cond)
+	wlast, wrest := lastAndRest(wf, wl)
+	nlast, _ := lastAndRest(nf, nl)
+	if wlast == "" || wlast != nlast {
+		return false
+	}
+	old := map[string]bool{}
+	for _, s := range wl {
+		ast.Inspect(s, func(n ast.Node) bool {
+			if ifs, is := n.(*ast.IfStmt); is {
+				old[norm(wf, ifs.Cond)] = true
+			}
+			return true
+		})
+	}
+	have := map[string]int{}
+	var collect func(list []ast.Stmt)
+	collect = func(list []ast.Stmt) {
+		for _, s := range list {
+			have[stmtText(nf, s)]++
+			if ifs, is := s.(*ast.IfStmt); is && !old[norm(nf, ifs.Cond)] {
+				collect(ifs.Body.List)
+			}
+		}
+	}
+	collect(nl)
+	for _, text := range wrest {
+		if have[text] == 0 {
+			return false
+		}
+		have[text]--
+	}
+	return true
+}
+
 // innerIfs lists the conditions of the `if` statements inside the body of the guard
 // at line whose condition is cond, at any depth, with the line each starts on.
 func innerIfs(file string, src []byte, line int, cond string) (conds []string, lines []int, ok bool) {
@@ -201,13 +298,7 @@ func innerIfs(file string, src []byte, line int, cond string) (conds []string, l
 	if err != nil {
 		return nil, nil, false
 	}
-	var guard *ast.IfStmt
-	ast.Inspect(f, func(n ast.Node) bool {
-		if ifs, is := n.(*ast.IfStmt); is && guard == nil && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {
-			guard = ifs
-		}
-		return guard == nil
-	})
+	guard := guardAt(fset, f, line, cond)
 	if guard != nil {
 		ast.Inspect(guard.Body, func(n ast.Node) bool {
 			if ifs, is := n.(*ast.IfStmt); is {

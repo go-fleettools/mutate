@@ -328,13 +328,16 @@ func TestKeptGuardHeldDropsWhatIsNotTheShapeAndRefusesWhatIsNotHeld(t *testing.T
 		t.Error("a removal that is not kept is dropped")
 	}
 	for name, r := range map[string]removal{
-		"a file the base lacks":        {file: "nope.go", fn: "T", cond: "hasTestMain(dir)", changed: true, edit: editSite{was: 4, kept: true}},
 		"a function the head has not":  {file: "f.go", fn: "U", cond: "hasTestMain(dir)", changed: true, edit: editSite{was: 4, kept: true}},
 		"a condition the head has not": {file: "f.go", fn: "T", cond: "zz", changed: true, edit: editSite{was: 4, kept: true}},
 	} {
 		if !keptGuardHeld(v, base, false, r) {
 			t.Errorf("%s: refused, but there is no kept guard to judge", name)
 		}
+	}
+	// A file the base cannot read is no judgement: refused.
+	if keptGuardHeld(v, base, false, removal{file: "nope.go", fn: "T", cond: "hasTestMain(dir)", changed: true, edit: editSite{was: 4, kept: true}}) {
+		t.Error("a file the base lacks, yet dropped")
 	}
 	// Nothing inserted into the kept guard: not the shape.
 	w2 := beRepo(t, beWrite, beWriteLess)
@@ -491,8 +494,8 @@ func TestAnUnreadSourceOfABodyEditIsRefused(t *testing.T) {
 	}
 }
 
-func TestAnUnreadSourceOfAKeptGuardIsDroppedNotJudged(t *testing.T) {
-	// No sweep: judged, the kept guard is NOT held. Unread, it is dropped.
+func TestAnUnreadSourceOfAKeptGuardIsRefused(t *testing.T) {
+	// A source that cannot be read judges nothing: the removal stays refused.
 	work := beRepo(t, beTriBase, beTriHead)
 	v := &verdictOf{root: work}
 	_, base, err := hookBaseOf(work, "")
@@ -503,10 +506,15 @@ func TestAnUnreadSourceOfAKeptGuardIsDroppedNotJudged(t *testing.T) {
 	if keptGuardHeld(v, base, false, kept) {
 		t.Fatal("the control is held without a sweep")
 	}
+	// Swept, the kept guard is held: unread, it is no longer.
+	beSweep(t, beTriHead, []int{4, 5, 8, 11})
+	if !keptGuardHeld(v, base, false, kept) {
+		t.Fatal("the control is refused with a sweep")
+	}
 	for name, failHead := range map[string]bool{"the base": false, "the head": true} {
 		beRead(t, base, failHead)
-		if !keptGuardHeld(v, base, false, kept) {
-			t.Errorf("%s unread, yet judged", name)
+		if keptGuardHeld(v, base, false, kept) {
+			t.Errorf("%s unread, yet dropped", name)
 		}
 	}
 }
