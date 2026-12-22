@@ -65,9 +65,10 @@ package main
 //     call of a package whose checker fails or is over budget (an error elsewhere
 //     in the package does not matter). The imports are not read, so a receiver of
 //     an imported type is never a method of the package's.
-//     A function with one copy per platform is answered for by the copy the native
-//     build includes: a copy in a file the build leaves out, or of another package
-//     name, is another declaration. The counters are per declaration, and what a
+//     A function with one copy per platform is answered for only by what EVERY
+//     copy holds: each copy, built or not, must keep the guard. A name another
+//     platform declares as a non-function is not followed, and a copy of another
+//     package name is another declaration. The counters are per declaration, and what a
 //     function that vanished held is netted against what a new one holds before it
 //     is called new (a rename, a function made a method). A call from a file the
 //     build leaves out follows only the plain function of that name in its file.

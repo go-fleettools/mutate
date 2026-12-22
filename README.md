@@ -938,9 +938,10 @@ reason without rewriting history.
   the build leaves out, must keep the guard, or the guard is read as removed.
   A name that another platform declares as something other than a function (a
   variable, a constant, a type) is not followed either. A copy in a file of
-  another package name is another declaration and answers for nothing. The counters are per declaration. What a function that vanished
-  held is netted against what a new function holds before it is called new, so
-  a rename, or a function made a method, moves no guard;
+  another package name is another declaration and answers for nothing. The
+  counters are per declaration. What a function that vanished held
+  is netted against what a new function holds before it is called new, so a
+  rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);
