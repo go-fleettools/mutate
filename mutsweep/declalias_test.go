@@ -4,6 +4,51 @@ import (
 	"testing"
 )
 
+// A name that the receiver's name is redeclared as in an inner scope is a variable that
+// is no parameter: a call on it runs the method of ITS type, which may well hold the
+// moved guard, and is still not followed, because only a parameter is.
+func TestACallOnALocalThatTakesTheNameOfTheReceiverIsNotFollowed(t *testing.T) {
+	mk := func(chk string, guarded bool) map[string]string {
+		g := ""
+		if guarded {
+			g = declGuard
+		}
+		return map[string]string{"g.go": declFile("", "type S struct{}\n\ntype T struct{}\n\n"+
+			"func (S) check"+declPlain+"\nfunc (T) check"+chk+"\n"+
+			"func (s S) F(n int) error {\n"+g+"\t{\n\t\ts := T{}\n\t\treturn s.check(n)\n\t}\n}\n")}
+	}
+	if got, want := declVerdict(t, mk(declPlain, true), mk(declChk, false)), "g.go:S.F  if n < 0"; got != want {
+		t.Errorf("removed = %q, want %q", got, want)
+	}
+}
+
+// A function of another file is followed only where no file a platform builds can
+// mean its name otherwise. A method of that name which such a file declares is not what
+// a bare call runs, so this is more than is needed: it is the contract, and the row
+// pins it (shadows, removed.go).
+func TestACalleeOfAnotherFileIsNotFollowedWhenAPlatformDeclaresAMethodOfItsName(t *testing.T) {
+	mk := func(chk string, guarded bool, other bool) map[string]string {
+		g := ""
+		if guarded {
+			g = declGuard
+		}
+		m := map[string]string{
+			"g.go": declFile("", "func F(n int) error {\n"+g+"\treturn check(n)\n}\n"),
+			"h.go": declFile("", "func check"+chk),
+		}
+		if other {
+			m["t_b.go"] = declFile("mutsweeptag", "type T struct{}\n\nfunc (T) check"+declPlain)
+		}
+		return m
+	}
+	if got := declVerdict(t, mk(declPlain, true, false), mk(declChk, false, false)); got != "" {
+		t.Errorf("control: removed = %q, want none", got)
+	}
+	if got := declVerdict(t, mk(declPlain, true, true), mk(declChk, false, true)); got != declWant {
+		t.Errorf("removed = %q, want %q", got, declWant)
+	}
+}
+
 // A method is followed only where the receiver of its declaration, and the type of the
 // parameter the call is made on, are written as the type's own name. An alias in either
 // is another type on a platform whose file declares it otherwise, and the method the

@@ -812,9 +812,9 @@ func varType(v types.Object) (types.Type, *types.Package) {
 
 // paramSpelling is the type expression, as written, of the receiver or of the parameter
 // fd declares that is v (a result is not one: it is assigned to); nil when v is none.
-// A nil v matches no name, a blank one included, which the checker defines as a
-// variable: were it to match, the invalid type of nil has no method, and the lookup
-// in it finds nil, which alwaysDeclared refuses.
+// In type-checked code a nil v matches no name, a blank one included, which the checker
+// defines as a variable: were it to match, the invalid type of nil has no method, and
+// the lookup in it finds nil, which alwaysDeclared refuses.
 func (r *resolver) paramSpelling(fd *ast.FuncDecl, v types.Object) ast.Expr {
 	for _, fl := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
 		if fl == nil {
