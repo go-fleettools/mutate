@@ -78,7 +78,7 @@ func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeFor
 	err := fnResult{typ: types.Universe.Lookup("error").Type()}
 	// Nothing declares it, no type: unknown (the interface result rules the later
 	// fallbacks out, so only this clause can say so).
-	if k := zeroKind(id, err, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}, nil); k != kindUnknown {
+	if k := zeroKind(id, err, &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}}, bareVars(&ast.File{})); k != kindUnknown {
 		t.Fatalf("an undeclared name the checker has nothing on: kind %d, want unknown %d", k, kindUnknown)
 	}
 	// Nothing declares it but the checker has a type for it: a value of the code.
@@ -86,7 +86,7 @@ func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeFor
 		Types: map[ast.Expr]types.TypeAndValue{id: {Type: types.Typ[types.Int]}},
 		Uses:  map[*ast.Ident]types.Object{},
 	}
-	if k := zeroKind(id, intResult, typed, nil); k != kindNonZero {
+	if k := zeroKind(id, intResult, typed, bareVars(&ast.File{})); k != kindNonZero {
 		t.Fatalf("a typed name with no object: kind %d, want non-zero %d", k, kindNonZero)
 	}
 	// Declared (a variable) and the checker has no type for it: a variable, non-zero.
@@ -94,7 +94,7 @@ func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeFor
 		Types: map[ast.Expr]types.TypeAndValue{},
 		Uses:  map[*ast.Ident]types.Object{id: types.NewVar(token.NoPos, nil, "Unknown", types.Typ[types.Int])},
 	}
-	if k := zeroKind(id, err, declared, nil); k != kindNonZero {
+	if k := zeroKind(id, err, declared, bareVars(&ast.File{})); k != kindNonZero {
 		t.Fatalf("a declared variable: kind %d, want non-zero %d", k, kindNonZero)
 	}
 }
