@@ -78,10 +78,10 @@ func readSibling(path string) []byte {
 	if li, err := os.Lstat(path); err != nil || !li.Mode().IsRegular() {
 		return nil
 	}
-	fh, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
+	// A file that cannot be opened is a nil *os.File, whose Read fails with
+	// os.ErrInvalid: the read below refuses it, so the open has no check of its own
+	// (a test holds an unreadable file to nil).
+	fh, _ := os.Open(path)
 	defer fh.Close()
 	text, err := io.ReadAll(io.LimitReader(fh, siblingBytes+1))
 	if err != nil || len(text) > siblingBytes {

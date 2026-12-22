@@ -104,3 +104,21 @@ func TestAnEmptyLiteralIsNoZeroOfAnInterfaceResult(t *testing.T) {
 		}
 	}
 }
+
+// A file that exists but cannot be opened has no content to read: nil, not a panic.
+func TestReadSiblingOfAFileThatCannotBeOpenedIsNil(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "locked.go")
+	if err := os.WriteFile(p, []byte("package g\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Skipf("no modes here: %v", err)
+	}
+	if fh, err := os.Open(p); err == nil {
+		fh.Close()
+		t.Skip("the file opens anyway (root?)")
+	}
+	if got := readSibling(p); got != nil {
+		t.Errorf("an unreadable file read as %d bytes", len(got))
+	}
+}
