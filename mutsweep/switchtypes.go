@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 // siblingLimits bound what the package view reads next to a file: a directory is
@@ -19,6 +20,25 @@ const (
 	siblingBytes = 1 << 20
 )
 
+// pkgInfoRuns counts the package reads and checks, which a test holds to one for each file.
+var pkgInfoRuns atomic.Int64
+
+// pkgView is the answer of pkgInfo for one file, asked for at most once: it costs a
+// read of the siblings and a type check of the package, and a switch asks for it once
+// for each of its clauses.
+type pkgView struct {
+	load func() *types.Info
+	info *types.Info
+	done bool
+}
+
+func (v *pkgView) get() *types.Info {
+	if !v.done {
+		v.info, v.done = v.load(), true
+	}
+	return v.info
+}
+
 // pkgInfo is what the type checker says of f read together with the other non-test
 // files of its package in its directory, nil where it could not say: the package did
 // not check within its budget, or was a bomb, or the checker failed. Nil is "unknown",
@@ -27,6 +47,7 @@ const (
 // Imports are not resolved, so a type from another package stays the invalid type and
 // what is written with it is read from its constants alone.
 func pkgInfo(dir, p string, fset *token.FileSet, f *ast.File) *types.Info {
+	pkgInfoRuns.Add(1)
 	files := []*ast.File{f}
 	where := filepath.Dir(filepath.Join(dir, p))
 	ents, _ := os.ReadDir(where) // a directory that cannot be read has no siblings

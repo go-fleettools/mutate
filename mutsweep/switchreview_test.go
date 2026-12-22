@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"strings"
 	"testing"
 )
@@ -231,10 +232,11 @@ func takenOutOf(t *testing.T, src string) string {
 		t.Fatal(err)
 	}
 	var alt string
+	view := &pkgView{load: func() *types.Info { return pkgInfo(".", "g.go", fset, f) }}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if sw, ok := n.(*ast.SwitchStmt); ok {
 			for _, cg := range caseGuards(fset, sw) {
-				for _, g := range guardsOfCase(".", "g.go", fset, f, []byte(src), cg, false) {
+				for _, g := range guardsOfCase(".", "g.go", fset, f, []byte(src), cg, false, view) {
 					alt = g.altTo
 				}
 			}

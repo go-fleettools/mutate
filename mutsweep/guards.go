@@ -509,6 +509,8 @@ func guardsInSites(dir, p string, src []byte, boundary, all bool) ([]guard, erro
 // guards, and a second parse there would be a second chance to disagree.
 func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, boundary, all bool) []guard {
 	var out []guard
+	// The package is read and checked once for the file, not once for each clause.
+	view := &pkgView{load: func() *types.Info { return pkgInfo(dir, p, fset, f) }}
 	ast.Inspect(f, func(n ast.Node) bool {
 		// A statement list is not always a BlockStmt: a case in a switch
 		// and a comm clause in a select hold bare []ast.Stmt, and a walk
@@ -525,7 +527,7 @@ func guardsOfFile(dir, p string, fset *token.FileSet, f *ast.File, src []byte, b
 			// The clauses that refuse are guards (#90); their bodies are
 			// still walked, as those of any case.
 			for _, cg := range caseGuards(fset, v) {
-				out = append(out, guardsOfCase(dir, p, fset, f, src, cg, boundary)...)
+				out = append(out, guardsOfCase(dir, p, fset, f, src, cg, boundary, view)...)
 			}
 			return true
 		case *ast.ForStmt:
@@ -1300,7 +1302,7 @@ func takenOut(fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, body s
 // `false && (C)`, the body of a tagged one or a default is made unreachable and
 // followed by a return of the zero value of every result. In boundary mode
 // the comparisons of its values are moved; a default has none.
-func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, boundary bool) []guard {
+func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, cg caseGuard, boundary bool, view *pkgView) []guard {
 	if boundary {
 		var out []guard
 		for _, e := range cg.exprs {
@@ -1347,7 +1349,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 		// catch (#91 F1). Where the checker has nothing, the spelling decides, as before.
 		var info *types.Info
 		if res != nil {
-			info = pkgInfo(dir, p, fset, f)
+			info = view.get()
 		}
 		rs := resultsIn(res, info)
 		zero := zeroReturn(cg.clause, res) || typedZero(cg.clause, rs, info)
