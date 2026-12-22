@@ -133,6 +133,8 @@ type guard struct {
 	// not "not a mutant": a refusal of the switch's `default` that returns the zero
 	// value of every result (#91).
 	mustJudge bool
+	// remedy is what a NOT JUDGED report says to do about the guard, "" for none.
+	remedy string
 	// caseKey is what finds the clause of a switch again from its guard (see
 	// caseGuard.key); "" for the guard of an `if`.
 	caseKey string
@@ -1376,6 +1378,11 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 				g.altFrom, _ = unique(string(src), rs, re)
 				g.altTo = g.altFrom[:len(g.altFrom)-(re-rs)] + "return " + strings.Join(vals, ", ")
 			}
+			return []guard{g}
+		}
+		if cg.clause.List == nil && zeroDefaultUnknown(cg.clause, rs, f, info) {
+			// The fallback below could be equal to the source: no mutant is made of it.
+			g.mustJudge, g.remedy = true, unknownRemedy
 			return []guard{g}
 		}
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset

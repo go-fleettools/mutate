@@ -62,8 +62,8 @@ func pkgInfo(dir, p string, fset *token.FileSet, f *ast.File) *types.Info {
 		if text == nil {
 			continue
 		}
-		sib, err := parser.ParseFile(fset, full, text, parser.SkipObjectResolution)
-		if err == nil && sib.Name.Name == f.Name.Name {
+		sib, err := parser.ParseFile(fset, full, text, parser.SkipObjectResolution|parser.ParseComments)
+		if err == nil && sib.Name.Name == f.Name.Name && !platformFile(n, sib) {
 			files = append(files, sib)
 		}
 	}
@@ -136,7 +136,7 @@ func staticZero(e ast.Expr, r fnResult, info *types.Info) bool {
 	if tv.Value != nil {
 		return constZero(tv.Value)
 	}
-	if lit, isLit := e.(*ast.CompositeLit); isLit && len(lit.Elts) == 0 && tv.Type != nil {
+	if lit, isLit := ast.Unparen(e).(*ast.CompositeLit); isLit && len(lit.Elts) == 0 && tv.Type != nil {
 		switch tv.Type.Underlying().(type) {
 		case *types.Struct, *types.Array:
 			return true

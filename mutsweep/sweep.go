@@ -287,6 +287,9 @@ func one(cfg config, g guard, cmd []string) result {
 	if r.verdict == noBuild && r.compileFail && g.altFrom == "" && g.mustJudge {
 		// A guard with no second mutation whose only one does not compile.
 		r.verdict, r.note = noVerdict, "the only mutation of it does not compile: "+r.note
+		if g.remedy != "" {
+			r.note += "; " + g.remedy
+		}
 		return r
 	}
 	if r.verdict != noBuild || !r.compileFail || g.altFrom == "" {
