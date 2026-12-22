@@ -743,7 +743,7 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	m, _, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
 	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true) &&
 		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v) &&
-		r.namedAsItself(spelled, typ) && r.namedAsItself(r.recvSpelling(m), typ)
+		r.namedPlain(spelled) && r.namedPlain(r.recvSpelling(m))
 }
 
 // recvSpelling is the receiver type as the declaration of the method m writes it; nil
@@ -763,17 +763,14 @@ func (r *resolver) recvSpelling(m types.Object) ast.Expr {
 	return nil
 }
 
-// namedAsItself says whether the type expression e, as written, names the very type
-// that typ is, or a pointer to it, by that type's own name: no alias stands between,
-// since a file the build leaves out may declare an alias another way, and the method
-// found for typ is then another one on that platform. An expression that is no name,
-// optionally a pointer or an instantiation, is not shown to be it.
-func (r *resolver) namedAsItself(e ast.Expr, typ types.Type) bool {
-	t := typ
-	if p, ok := t.(*types.Pointer); ok {
-		t = p.Elem()
-	}
-	n, _ := t.(*types.Named) // nil for an alias: the name that spells it is refused below too
+// namedPlain says whether the type expression e, as written, is the name of a type
+// itself, optionally behind a pointer or an instantiation, and no alias: a file the
+// build leaves out may declare an alias another way, and the method a call finds
+// through it is then another one on that platform. Of a type that is no alias the
+// name is the type the method is looked up in (fixedType has shown it a named type
+// that embeds nothing), so the receiver of the method found is that very type. A
+// qualified name, a parenthesis and any other expression are not shown to be one.
+func (r *resolver) namedPlain(e ast.Expr) bool {
 	for {
 		switch x := e.(type) {
 		case *ast.StarExpr:
@@ -783,8 +780,8 @@ func (r *resolver) namedAsItself(e ast.Expr, typ types.Type) bool {
 		case *ast.IndexListExpr:
 			e = x.X
 		case *ast.Ident:
-			tn, _ := r.info.Uses[x].(*types.TypeName) // nil for anything else: never n's name
-			return n != nil && tn == n.Obj() && !tn.IsAlias()
+			tn, _ := r.info.Uses[x].(*types.TypeName) // nil for anything else
+			return tn != nil && !tn.IsAlias()
 		default:
 			return false
 		}
