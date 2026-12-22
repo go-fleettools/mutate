@@ -933,10 +933,12 @@ reason without rewriting history.
   field, a method promoted through an embedded field, a local closure or an
   element of a local, and every selector call of a package whose checker fails
   or is over its time budget (a type error elsewhere in the package does not
-  matter). A function with one copy per platform is answered for by the copy the
-  native build includes, and only by that one: a copy in a file the build leaves
-  out, or in a file of another package name, is another declaration and answers
-  for nothing. The counters are per declaration. What a function that vanished
+  matter). A function with one copy per platform is answered for only by what
+  EVERY copy holds: each copy, whether the native build includes it or a file
+  the build leaves out, must keep the guard, or the guard is read as removed.
+  A name that another platform declares as something other than a function (a
+  variable, a constant, a type) is not followed either. A copy in a file of
+  another package name is another declaration and answers for nothing. The counters are per declaration. What a function that vanished
   held is netted against what a new function holds before it is called new, so
   a rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
