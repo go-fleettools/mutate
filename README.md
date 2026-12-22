@@ -782,7 +782,16 @@ correct code. A gate that must always be waived teaches waiving.
   list of directory options cannot hold (GNU `make` accepts abbreviated
   options), hence a whitelist. **Accepted cost:** `echo gitpush` and
   `grep gitpush f` are refused too, in a repository where a push would be
-  refused. **Runner wrappers are transparent** (`brief`,
+  refused. **The place is followed only on a line the reader fully lexes.** A
+  `cd` is followed, and a directory other than the hook's own trusted, only
+  when EVERY token of the WHOLE line is in the subset it lexes: plain words,
+  terminated quotes, the modelled operators (`;` `&&` `||` `|` `&`, newline)
+  and the modelled first words. Anything else anywhere in the line (a comment
+  `#`, a here-document or here-string `<<` `<<<`, `$(`, a backtick, `<(` `>(`,
+  `(` `)`, a `{` or `}` group, `;;`, a non-empty `$'…'`, an unterminated quote)
+  makes the directory unknown, and the push is refused. **Accepted cost:** a
+  plain push on such a line is refused too (`gitpush o x # note`), where it
+  would be refused. **Runner wrappers are transparent** (`brief`,
   `time`, `nice`, `nohup`, `timeout`, with their options and `--`): the wrapper
   is stripped and the program behind it must itself be `gitpush`, so
   `brief -- find r -execdir gitpush …` and `timeout 60 make --directory=r …` are

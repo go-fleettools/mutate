@@ -172,10 +172,14 @@ func readLine(command, cwd string) (out, floors []push) {
 	// line is (a form outside modelledForms). A plain push is refused when the
 	// place is lost; a floor push when it is lost or does not exist yet.
 	known := true
-	lost := false
 	moved := ""
 	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
-	for _, sg := range splitOps(strings.ReplaceAll(command, "\\\n", "")) {
+	command = strings.ReplaceAll(command, "\\\n", "")
+	// ⛔ The place is followed only on a line whose every token the reader lexes
+	// (see lexable): a comment or a here-document makes it read text the shell
+	// never runs, or skip text it does.
+	lost := !lexable(command)
+	for _, sg := range splitOps(command) {
 		seg := sg.text
 		f := strings.Fields(seg)
 		named := namesGitpush(seg)
