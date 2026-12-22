@@ -161,7 +161,7 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			name: "the other platform declares the name as the field of another type: not shown to be the one that runs",
 			head: map[string]string{
 				"g.go":   declFile("", fS("s.check(n)", false)),
-				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
+				"m_a.go": declFile("", "func (S) check"+declChk), // built everywhere: only the name makes the push refused
 				"m_b.go": declFile("mutsweeptag", "type U struct{ check func(int) error }\n"),
 			},
 			want: declWant,
@@ -170,7 +170,7 @@ func TestACallRunsOnlyTheDeclarationTheCheckerResolved(t *testing.T) {
 			name: "the other platform declares the name as the method of an interface: not shown to be the one that runs",
 			head: map[string]string{
 				"g.go":   declFile("", fS("s.check(n)", false)),
-				"m_a.go": declFile("!mutsweeptag", "func (S) check"+declChk),
+				"m_a.go": declFile("", "func (S) check"+declChk), // built everywhere: only the name makes the push refused
 				"m_b.go": declFile("mutsweeptag", "type I interface{ check(int) error }\n"),
 			},
 			want: declWant,

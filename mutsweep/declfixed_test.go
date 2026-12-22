@@ -132,6 +132,8 @@ func TestASelectorCallIsFollowedOnlyOnTheReceiverOfTheMethodItIsIn(t *testing.T)
 		{"a signature with a channel of a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w chan W", "\treturn s.check(n, nil)\n", wVaries, declWant},
 		{"a signature with a channel of a type every platform declares alike", "type S struct{}\n\n", "s S", ", w chan W", "\treturn s.check(n, nil)\n", wFixed, ""},
 		{"a signature with a map to a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w map[int]W", "\treturn s.check(n, nil)\n", wVaries, declWant},
+		{"a signature with a map keyed by a type that a platform declares otherwise, the value fixed", "type S struct{}\n\n", "s S", ", w map[W]int", "\treturn s.check(n, nil)\n", wVaries, declWant},
+		{"a signature with a map keyed by a type every platform declares alike, the value fixed", "type S struct{}\n\n", "s S", ", w map[W]int", "\treturn s.check(n, nil)\n", wFixed, ""},
 		{"a signature with a map to a type every platform declares alike", "type S struct{}\n\n", "s S", ", w map[int]W", "\treturn s.check(n, nil)\n", wFixed, ""},
 		// An interface written out is not shown to be the same on every platform: it may
 		// embed a type that a platform declares otherwise.
