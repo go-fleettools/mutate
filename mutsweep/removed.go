@@ -87,6 +87,7 @@ import (
 	"go/ast"
 	"go/build"
 	"go/build/constraint"
+	"go/constant"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -418,13 +419,17 @@ func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
 type retRes struct {
 	toks  []string
 	zeros []bool
+	// lit says, per result, that it is a string literal that is not empty (a refusal
+	// message); full says that it is a string expression the checker proves is not
+	// empty (see nonEmptyString). A literal may become such an expression.
+	lit, full []bool
 }
 
 // bodyShape is a refusal's block with the results of its returns taken out: the
 // block as tokens with each return's results replaced by a mark (skel), and the
 // results of each return, in walk order. A block whose returns hold a function
 // literal has no shape (skel is empty): it is compared exactly.
-func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []retRes) {
+func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt, res *resolver) (string, []retRes) {
 	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
 	var text []byte
 	var rets []retRes
@@ -445,6 +450,8 @@ func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []ret
 			})
 			rr.toks = append(rr.toks, tokensOf(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]))
 			rr.zeros = append(rr.zeros, zeroResult(e))
+			rr.lit = append(rr.lit, fullLiteral(e))
+			rr.full = append(rr.full, res.nonEmptyString(e, 0, nil))
 		}
 		rets = append(rets, rr)
 		if len(r.Results) > 0 {
@@ -491,11 +498,82 @@ func sameBody(base, head ref) bool {
 			return false
 		}
 		extra := len(h.toks) - len(b.toks)
-		if !slices.Equal(b.toks, h.toks[extra:]) || slices.Contains(h.zeros[:extra], false) {
+		if slices.Contains(h.zeros[:extra], false) {
 			return false
+		}
+		for j, t := range b.toks {
+			// A message literal may become an expression shown never empty: the
+			// refusal still carries a message (#233). Every other result is the same.
+			if t != h.toks[extra+j] && !(b.lit[j] && h.full[extra+j]) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// fullLiteral says whether e is a string literal that is not empty.
+func fullLiteral(e ast.Expr) bool {
+	l, ok := e.(*ast.BasicLit)
+	if !ok || l.Kind != token.STRING {
+		return false
+	}
+	s, err := strconv.Unquote(l.Value)
+	return err == nil && s != ""
+}
+
+// maxProofDepth bounds how many helper calls nonEmptyString follows.
+const maxProofDepth = 8
+
+// nonEmptyString says whether e is a string the checker shows is never empty: a
+// constant that is not empty; a `+` with one operand that is; a call to a function
+// of this package (not a method, not a func value) every return of which gives such
+// a string. seen (nil: none) holds the functions being read: a cycle proves nothing,
+// and is cut at once, not after maxProofDepth levels of fan-out. A resolver the package did not check (nil) proves nothing.
+func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]bool) bool {
+	if r == nil || depth > maxProofDepth {
+		return false
+	}
+	e = ast.Unparen(e)
+	tv, ok := r.info.Types[e]
+	if b, isBasic := tv.Type.(*types.Basic); !ok || !isBasic || b.Info()&types.IsString == 0 {
+		return false
+	}
+	if tv.Value != nil {
+		return constant.StringVal(tv.Value) != ""
+	}
+	switch x := e.(type) {
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && (r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
+	case *ast.CallExpr:
+		fn := calleeOf(r.info, x)
+		if fn == nil || fn.Type().(*types.Signature).Recv() != nil {
+			return false
+		}
+		fd := r.decls[fn.Pos()]
+		if fd == nil || fd.Body == nil || seen[fd] {
+			return false
+		}
+		next := maps.Clone(seen)
+		if next == nil {
+			next = map[*ast.FuncDecl]bool{}
+		}
+		next[fd] = true
+		returns := false
+		proven := true
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				returns = true
+				proven = proven && len(n.Results) == 1 && r.nonEmptyString(n.Results[0], depth+1, next)
+			}
+			return proven
+		})
+		return returns && proven
+	}
+	return false
 }
 
 // resolver is what the type checker made of the built files of one package: which
@@ -504,6 +582,9 @@ type resolver struct {
 	fset  *token.FileSet
 	files map[string]*ast.File // repo-relative name -> the file the checker read
 	info  *types.Info
+	// decls is where a function is named -> its declaration, for the proof that a
+	// helper never returns an empty string.
+	decls map[token.Pos]*ast.FuncDecl
 	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
 	// always is the files, as fset names them, that every platform builds: no
 	// build constraint in their name or in their header.
@@ -998,7 +1079,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 				in = nest[fd][ifs]
 			}
 		}
-		skel, rets := bodyShape(fset, src, ifs.Body)
+		skel, rets := bodyShape(fset, src, ifs.Body, res)
 		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
 	}
 	return out, nil
@@ -1551,12 +1632,14 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
+			decls:  map[token.Pos]*ast.FuncDecl{},
 			always: map[string]bool{}, declared: declared,
 			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Types:      map[ast.Expr]types.TypeAndValue{},
 		}
 		// A package the checker does not answer for resolves nothing: its selector
 		// calls are followed to nothing, so the push is refused, never released.
@@ -1578,6 +1661,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 				})
 				for _, d := range f.Decls {
 					if fd, ok := d.(*ast.FuncDecl); ok {
+						res.decls[fd.Name.Pos()] = fd
 						if k := funcKey(fd); per[k] == 1 {
 							res.keys[fd.Name.Pos()] = n + "\x00" + k
 						}
