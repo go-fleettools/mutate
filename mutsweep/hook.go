@@ -107,6 +107,9 @@ type push struct {
 	// remoteErr is why the line's destination cannot be read the way git reads it
 	// (an option the gate does not model): the push is refused as unread.
 	remoteErr error
+	// floor marks the push the line was judged as because it names gitpush through
+	// a form pushesIn does not parse.
+	floor bool
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -175,6 +178,28 @@ func pushesIn(command, cwd string) []push {
 		}
 	}
 	return out
+}
+
+// namesGitpush counts how many times a command line names gitpush, in any case
+// (APFS is case-insensitive: GITPUSH runs it) and with quote and backslash
+// characters removed, so `git""push`-style splits are read as the word they spell.
+// It parses no shell grammar: it is a floor under pushesIn, not a reader.
+func namesGitpush(command string) int {
+	plain := strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(command))
+	return strings.Count(plain, "gitpush")
+}
+
+// floorPush is the push the hook judges when the line names gitpush more often
+// than pushesIn found a push in it: the line wraps the push in a form the reader
+// does not parse (`brief -- gitpush`, `env X=1 gitpush`, `bash -c '…'`, `GITPUSH`).
+// It is judged where the hook runs, as a plain push: not waivable (skip is never
+// set), no remote named. Over-matching (`grep gitpush f`) is a false red on a
+// dirty repository, and accepted: #58 and #78 are the precise readers.
+func floorPush(command, cwd string, found int) []push {
+	if namesGitpush(command) <= found {
+		return nil
+	}
+	return []push{{dir: cwd, floor: true}}
 }
 
 // splitSegments cuts a command at its control operators. The two-character
@@ -768,6 +793,11 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	// No push in the command: the loop below has nothing to judge, and the
 	// answer is the plain 0 at the end.
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
+	floored := false
+	if fl := floorPush(p.ToolInput.Command, p.Cwd, len(pushes)); len(fl) > 0 {
+		pushes = append(pushes, fl...)
+		floored = true
+	}
 	var refusal, waived, said []string
 	var removals []removal
 	var broken, unread, failed, stray []string
@@ -824,6 +854,11 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		v, err := judge(ps.dir, ps.remote)
 		if err != nil {
+			// The floor guesses at a push; where there is no repository or no origin
+			// to judge against, there is nothing it can say, and it passes.
+			if ps.floor {
+				continue
+			}
 			unjudgeable(ps, err)
 			continue
 		}
@@ -860,6 +895,12 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+		if floored {
+			fmt.Fprintln(stderr, "⛔ mutsweep gate: this line names gitpush through a form the hook does not parse (a wrapper, a")
+			fmt.Fprintln(stderr, "quoted or re-cased spelling), so it was judged as a push, in "+p.Cwd+". Run the push as a plain")
+			fmt.Fprintln(stderr, "`gitpush …` command to be judged precisely; "+skipEnv+" does not waive this.")
+			fmt.Fprintln(stderr)
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 			for _, k := range stray {
