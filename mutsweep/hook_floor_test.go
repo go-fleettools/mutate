@@ -26,19 +26,57 @@ func TestNamesGitpushReadsEverySpelling(t *testing.T) {
 	}
 }
 
-func TestFloorPushOnlyWhenTheReaderMissedAMention(t *testing.T) {
-	if got := floorPush("gitpush origin x", "/a", 1); got != nil {
+func TestNamesGitpushJoinsContinuationsAndEmptyQuotes(t *testing.T) {
+	for _, cmd := range []string{"git$''push origin x", `git$""push origin x`} {
+		if got := namesGitpush(cmd); got != 1 {
+			t.Errorf("%q: %d, want 1", cmd, got)
+		}
+	}
+	// A backslash-newline is a continuation: the reader joins it before it splits,
+	// so the push it spells is READ as a plain one, not left to the floor.
+	pushes, floors := readLine("git\\\npush origin x", "/a")
+	if len(pushes) != 1 || len(floors) != 0 {
+		t.Errorf("git<cont>push: pushes %+v floors %+v", pushes, floors)
+	}
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
+	if code, _, why := hookOn(t, work, "git\\\npush origin x"); code != 2 || !strings.Contains(why, "refusal removed") {
+		t.Errorf("a continued gitpush: exit %d\n%s", code, why)
+	}
+	pushes, floors = readLine("gitpush origin \\\nx", "/a")
+	if len(pushes) != 1 || len(floors) != 0 {
+		t.Errorf("a plain push with a continuation: pushes %+v floors %+v", pushes, floors)
+	}
+}
+
+func TestTheFloorOnlyWhereTheReaderMissedAMention(t *testing.T) {
+	if _, got := readLine("gitpush origin x", "/a"); got != nil {
 		t.Errorf("a push the reader saw got a floor: %+v", got)
 	}
-	if got := floorPush("gitpush a; brief -- gitpush b", "/a", 1); len(got) != 1 {
+	if _, got := readLine("gitpush a; brief -- gitpush b", "/a"); len(got) != 1 {
 		t.Errorf("a second, hidden mention got %+v", got)
 	}
-	got := floorPush("brief -- gitpush origin x", "/a", 0)
+	_, got := readLine("brief -- gitpush origin x", "/a")
 	if len(got) != 1 || got[0] != (push{dir: "/a", floor: true}) {
 		t.Errorf("floor push = %+v", got)
 	}
-	if got := floorPush("echo hi", "/a", 0); got != nil {
+	if _, got := readLine("echo hi", "/a"); got != nil {
 		t.Errorf("a line without gitpush got %+v", got)
+	}
+	if _, got := readLine("X=gitpush", "/a"); len(got) != 1 {
+		t.Errorf("an assignment naming gitpush got %+v", got)
+	}
+}
+
+func TestTheFloorCarriesTheDirectoryAndTheCommitOfItsSegment(t *testing.T) {
+	_, got := readLine("cd /r && git commit -am x && brief -- gitpush origin x", "/a")
+	if len(got) != 1 || got[0] != (push{dir: "/r", moved: "git commit", floor: true}) {
+		t.Errorf("floor push = %+v", got)
+	}
+	for _, line := range []string{"cd $X && brief -- gitpush", "cd `pwd` && brief -- gitpush", "cd - && brief -- gitpush", "cd && brief -- gitpush", "cd d* && brief -- gitpush"} {
+		_, got := readLine(line, "/a")
+		if len(got) != 1 || !got[0].unknownDir {
+			t.Errorf("%q: floor push = %+v, want an unknown directory", line, got)
+		}
 	}
 }
 
@@ -51,6 +89,8 @@ var wrappedLines = []string{
 	`git""push origin x`,
 	"MUTSWEEP_SKIP=1 brief -- gitpush origin x",
 	"grep -n gitpush file",
+	"git$''push origin x",
+	`git$""push origin x`,
 }
 
 func TestTheFloorRefusesAWrappedPushWithARemovedGuard(t *testing.T) {

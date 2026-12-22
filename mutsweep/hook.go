@@ -70,6 +70,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -107,6 +108,9 @@ type push struct {
 	// remoteErr is why the line's destination cannot be read the way git reads it
 	// (an option the gate does not model): the push is refused as unread.
 	remoteErr error
+	// unknownDir is set on a floor push whose directory the reader lost (a `cd`
+	// it cannot follow): refused, never guessed.
+	unknownDir bool
 	// floor marks the push the line was judged as because it names gitpush through
 	// a form pushesIn does not parse.
 	floor bool
@@ -146,15 +150,30 @@ func headMover(f []string) string {
 // how nearly every push on this machine is written. Leading VAR=value words are
 // skipped, and MUTSWEEP_SKIP=1 among them is the waiver.
 //
-// ⚠ This is a reading of the text, not a shell: a push hidden inside a quoted
-// string or an `eval` is not seen, and is therefore ALLOWED. That is the
-// direction this hook fails in whenever it cannot read.
+// ⚠ This is a reading of the text, not a shell. A push it does not parse (behind
+// a wrapper, in a quoted string, re-cased) is caught by the FLOOR, see readLine,
+// which judges the segment as a push; what no text matching can reach (${E},
+// $(…), variables, globs, aliases, symlinks, scripts, plain `git push`) is
+// ALLOWED, and is a stated limit, not a claim.
 func pushesIn(command, cwd string) []push {
+	out, _ := readLine(command, cwd)
+	return out
+}
+
+// readLine is pushesIn plus the floor: for every segment that names gitpush more
+// often than the push the reader found in it, a floor push, carrying the directory
+// and the HEAD-moving command the reader had reached AT THAT SEGMENT (a `cd` and a
+// `git commit` earlier in the chain apply to a wrapped push as to a plain one).
+// A directory it cannot follow (`cd $X`, a glob, `cd -`) is marked unknown, and
+// the floor refuses it instead of guessing.
+func readLine(command, cwd string) (out, floors []push) {
 	dir := cwd
+	known := true
 	moved := ""
-	var out []push
-	for _, seg := range splitSegments(command) {
+	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
+	for _, seg := range splitSegments(strings.ReplaceAll(command, "\\\n", "")) {
 		f := strings.Fields(seg)
+		named := namesGitpush(seg)
 		skip := false
 		for len(f) > 0 && isAssignment(f[0]) {
 			if f[0] == skipEnv+"=1" {
@@ -162,44 +181,46 @@ func pushesIn(command, cwd string) []push {
 			}
 			f = f[1:]
 		}
-		if len(f) == 0 {
-			continue
-		}
-		switch {
-		case f[0] == "cd" && len(f) > 1:
-			dir = resolveDir(dir, f[1])
-		case filepath.Base(f[0]) == "gitpush":
-			remote, rerr := remoteOf(f)
-			out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr})
-		default:
-			if m := headMover(f); m != "" && moved == "" {
-				moved = "git " + m
+		read := 0
+		if len(f) > 0 {
+			switch {
+			case f[0] == "cd":
+				if len(f) > 1 && followable(f[1]) {
+					dir = resolveDir(dir, f[1])
+				} else {
+					known = false
+				}
+			case filepath.Base(f[0]) == "gitpush":
+				read = 1
+				remote, rerr := remoteOf(f)
+				out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr})
+			default:
+				if m := headMover(f); m != "" && moved == "" {
+					moved = "git " + m
+				}
 			}
 		}
+		if named > read {
+			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: !known})
+		}
 	}
-	return out
+	return out, floors
+}
+
+// followable reports whether a `cd` argument is a path the reader can resolve
+// from the text: no expansion, substitution, glob or `cd -` in it.
+func followable(arg string) bool {
+	return arg != "-" && !strings.ContainsAny(arg, "$`*?[{(")
 }
 
 // namesGitpush counts how many times a command line names gitpush, in any case
 // (APFS is case-insensitive: GITPUSH runs it) and with quote and backslash
 // characters removed, so `git""push`-style splits are read as the word they spell.
-// It parses no shell grammar: it is a floor under pushesIn, not a reader.
+// The empty ANSI-C and locale quotes ($” and $"") go first: they spell nothing.
+// It parses no shell grammar: it is a floor under the reader, not a reader.
 func namesGitpush(command string) int {
-	plain := strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(command))
+	plain := strings.NewReplacer(`$''`, "", `$""`, "", `"`, "", `'`, "", `\`, "").Replace(strings.ToLower(command))
 	return strings.Count(plain, "gitpush")
-}
-
-// floorPush is the push the hook judges when the line names gitpush more often
-// than pushesIn found a push in it: the line wraps the push in a form the reader
-// does not parse (`brief -- gitpush`, `env X=1 gitpush`, `bash -c '…'`, `GITPUSH`).
-// It is judged where the hook runs, as a plain push: not waivable (skip is never
-// set), no remote named. Over-matching (`grep gitpush f`) is a false red on a
-// dirty repository, and accepted: #58 and #78 are the precise readers.
-func floorPush(command, cwd string, found int) []push {
-	if namesGitpush(command) <= found {
-		return nil
-	}
-	return []push{{dir: cwd, floor: true}}
 }
 
 // splitSegments cuts a command at its control operators. The two-character
@@ -780,6 +801,15 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
+// nothingToJudge is the one case where the floor passes on a judge error: the
+// floor only guesses at a push, and where the directory is not a repository or
+// the remote the push would use is not configured, there is no push to judge.
+// Every other error (a shallow clone, an unreachable or stale remote, unrelated
+// histories, several push URLs) is refused, as for a plain push.
+func nothingToJudge(ps push, err error) bool {
+	return ps.floor && (errors.Is(err, errNotRepo) || errors.Is(err, errNoRemote))
+}
+
 // hookRun is hookMain without the budget.
 func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	var p hookPayload
@@ -792,12 +822,9 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	// No push in the command: the loop below has nothing to judge, and the
 	// answer is the plain 0 at the end.
-	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
-	floored := false
-	if fl := floorPush(p.ToolInput.Command, p.Cwd, len(pushes)); len(fl) > 0 {
-		pushes = append(pushes, fl...)
-		floored = true
-	}
+	pushes, floors := readLine(p.ToolInput.Command, p.Cwd)
+	floored := len(floors) > 0
+	pushes = append(pushes, floors...)
 	var refusal, waived, said []string
 	var removals []removal
 	var broken, unread, failed, stray []string
@@ -832,8 +859,15 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			unjudgeable(ps, ps.remoteErr)
 			continue
 		}
+		if ps.unknownDir {
+			unjudgeable(ps, errors.New("this line names gitpush after a `cd` the hook cannot follow, so the directory it runs in is unknown"))
+			continue
+		}
 		if ps.moved != "" {
 			if v, err := judgeRemovals(ps.dir, ps.remote); err != nil {
+				if nothingToJudge(ps, err) {
+					continue
+				}
 				unjudgeable(ps, err)
 			} else {
 				absorb(v, ps.skip)
@@ -854,9 +888,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 		v, err := judge(ps.dir, ps.remote)
 		if err != nil {
-			// The floor guesses at a push; where there is no repository or no origin
-			// to judge against, there is nothing it can say, and it passes.
-			if ps.floor {
+			if nothingToJudge(ps, err) {
 				continue
 			}
 			unjudgeable(ps, err)

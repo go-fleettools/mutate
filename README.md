@@ -760,8 +760,19 @@ correct code. A gate that must always be waived teaches waiving.
   a guard does not invalidate the record — keying on every `_test.go` would
   invalidate every record on every test edit, and a gate re-sweeping for a typo
   in an unrelated test gets waived by habit;
-* it reads the command's text, not a shell: a push inside a quoted string or an
-  `eval` is not seen.
+* it reads the command's text, not a shell. A line that names `gitpush` through a
+  form the reader does not parse (`brief -n 60 -- gitpush …`, `env X=1 gitpush`,
+  `bash -c 'gitpush …'`, `GITPUSH`, `git""push`, `git$''push`) is caught by a
+  **floor**: the segment is judged as a push, in the directory and after the
+  `git commit` the reader had reached at that segment, and `MUTSWEEP_SKIP` does
+  not waive it. The floor refuses on every judge error a plain push is refused on
+  (a shallow clone, an unreachable or stale origin, unrelated histories, several
+  push URLs, a `cd` it cannot follow); it passes only where the directory is not
+  a repository or the remote is not configured. **Accepted false reds:** a
+  segment that merely names the word (`grep gitpush f`, `echo gitpush`, a branch
+  called `gitpush-x`) in a repository with a removed guard. **Not closed by text
+  matching, and allowed:** `${E}` and `$(…)` expansions, variables, globs,
+  aliases, symlinks, scripts that call `gitpush`, and a plain `git push`.
 
 **When it cannot read a payload** — one it cannot parse, so there is no push to
 name — it **allows, and says so** to the user through the hook's `systemMessage`.
