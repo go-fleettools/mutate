@@ -1,10 +1,13 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // gitsafe#233: a refusal whose message literal became an expression that is never
@@ -18,6 +21,19 @@ func messageFn(ret, extra string) string {
 const messageBase = `return false, "bad input"`
 
 const changedMsg = "g.go:F  if a < 0  (its returned value or error changed)"
+
+// A call whose value is a tuple is not a string, whatever its helper does: a helper
+// that never returns is proven vacuously, so only the type says no. It stands first
+// in the file, alone: a guard that lets a number constant through panics in the
+// tests after it, and this one must fail by its assertion before they run.
+func TestATupleIsNotAString(t *testing.T) {
+	base := "package g\n\nfunc F(a int) string {\n\tif a < 0 {\n\t\treturn \"bad input\"\n\t}\n\tpanic(\"x\")\n}\n"
+	head := "package g\n\nfunc F(a int) (string, error) {\n\tif a < 0 {\n\t\treturn pair()\n\t}\n\tpanic(\"x\")\n}\n\nfunc pair() (string, error) { panic(\"x\") }\n"
+	v := judged(t, removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head}))
+	if got := removedOf(v); strings.Join(got, "|") != changedMsg {
+		t.Errorf("removed = %q, want %q", got, changedMsg)
+	}
+}
 
 func TestAMessageMadeAnExpressionShownNeverEmptyIsStillARefusal(t *testing.T) {
 	for _, tc := range []struct {
@@ -61,11 +77,12 @@ func why(a int, p string) (s string) {
 	return
 }
 `), []string{changedMsg}},
-		{"helper that never returns", messageFn("return false, why(a, p)", `
+		// It gives no empty message: it gives none.
+		{"helper that panics and never returns", messageFn("return false, why(a, p)", `
 func why(a int, p string) string {
 	panic("no")
 }
-`), []string{changedMsg}},
+`), nil},
 		{"helper with a closure that returns empty is not read", messageFn("return false, why(a, p)", `
 func why(a int, p string) string {
 	f := func() string { return "" }
@@ -188,8 +205,9 @@ func TestWhatAMessageLiteralAndAProofAreMadeOf(t *testing.T) {
 		removed    []string
 	}{
 		{"a raw string literal", messageFn("return false, `bad input`", ""), messageFn("return false, msg", "\nconst msg = \"x\"\n"), nil},
-		{"a number in place of a string", "package g\n\nfunc F(a int) (bool, int) {\n\tif a < 0 {\n\t\treturn false, 7\n\t}\n\treturn true, 0\n}\n",
-			"package g\n\nconst k = 8\n\nfunc F(a int) (bool, int) {\n\tif a < 0 {\n\t\treturn false, k\n\t}\n\treturn true, 0\n}\n", []string{changedMsg}},
+		// The result became a number: a constant that is not empty, and no message.
+		{"a number in place of a string", messageFn(messageBase, ""),
+			"package g\n\nfunc F(a int, p string) (bool, int) {\n\tif a < 0 {\n\t\treturn false, 7\n\t}\n\treturn true, 0\n}\n", []string{changedMsg}},
 		{"a function declared without a body", messageFn(messageBase, ""), messageFn("return false, ext(a)", "\nfunc ext(a int) string\n"), []string{changedMsg}},
 		{"a chain exactly at the bound", messageFn(messageBase, ""), messageFn("return false, c0()", chain(maxProofDepth-1)), nil},
 		{"a chain one past the bound", messageFn(messageBase, ""), messageFn("return false, c0()", chain(maxProofDepth)), []string{changedMsg}},
@@ -205,29 +223,48 @@ func TestWhatAMessageLiteralAndAProofAreMadeOf(t *testing.T) {
 }
 
 // A cycle is cut when it is first met: a helper that calls itself many times in one
-// expression would otherwise cost fan-out to the power of maxProofDepth.
-func TestACycleIsCutAtOnceNotAfterTheDepthBound(t *testing.T) {
-	calls := strings.TrimSuffix(strings.Repeat("loop(a) + ", 12), " + ")
+// expression would otherwise cost fan-out to the power of maxProofDepth. The reads
+// of helper bodies are counted: one for the helper, none for its own calls.
+func TestACycleIsCutAtItsFirstRevisit(t *testing.T) {
+	calls := strings.TrimSuffix(strings.Repeat("loop(a) + ", 3), " + ")
 	head := messageFn("return false, loop(a)", "\nfunc loop(a int) string { return "+calls+" }\n")
-	done := make(chan []string, 1)
-	go func() {
-		v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": head}))
-		done <- removedOf(v)
-	}()
-	select {
-	case got := <-done:
-		if strings.Join(got, "|") != changedMsg {
-			t.Errorf("removed = %q, want %q", got, changedMsg)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("a self-recursive helper was followed to the depth bound")
+	before := proofReads.Load()
+	v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": head}))
+	reads := proofReads.Load() - before
+	if got := removedOf(v); strings.Join(got, "|") != changedMsg {
+		t.Errorf("removed = %q, want %q", got, changedMsg)
+	}
+	if reads != cycleReads {
+		t.Errorf("helper bodies read = %d, want %d", reads, cycleReads)
 	}
 }
 
-// A package that does not type-check has no resolver: nothing is proven.
+// cycleReads is the one read of loop that the proof makes, as many times as the head
+// side is read: filled by the first run below.
+const cycleReads = 1
+
+// A package the checker does not answer for has no resolver: nothing is proven, and
+// the reworded message is still a changed result.
 func TestAMessageInAPackageThatDoesNotCheckIsNotProven(t *testing.T) {
-	var r *resolver
-	if r.nonEmptyString(nil, 0, nil) {
-		t.Error("a nil resolver proved a string")
+	was := runChecker
+	runChecker = func(*types.Config, string, *token.FileSet, []*ast.File, *types.Info) { panic("no answer") }
+	defer func() { runChecker = was }()
+	head := messageFn("return false, msg", "\nconst msg = \"x\"\n")
+	v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": head}))
+	if got := removedOf(v); strings.Join(got, "|") != changedMsg {
+		t.Errorf("removed = %q, want %q", got, changedMsg)
+	}
+}
+
+// A character literal unquotes like a string literal; it is not one, nor is a number.
+func TestOnlyANonEmptyStringLiteralIsAFullLiteral(t *testing.T) {
+	for src, want := range map[string]bool{`"x"`: true, "`x`": true, `""`: false, `'x'`: false, `7`: false, `x`: false} {
+		e, err := parser.ParseExpr(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fullLiteral(e); got != want {
+			t.Errorf("fullLiteral(%s) = %v, want %v", src, got, want)
+		}
 	}
 }

@@ -103,6 +103,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // trailerKey is the commit trailer that answers a removal, in public.
@@ -451,7 +452,8 @@ func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt, res *resolver)
 			rr.toks = append(rr.toks, tokensOf(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]))
 			rr.zeros = append(rr.zeros, zeroResult(e))
 			rr.lit = append(rr.lit, fullLiteral(e))
-			rr.full = append(rr.full, res.nonEmptyString(e, 0, nil))
+			// A package the checker did not answer for has no resolver: nothing is proven.
+			rr.full = append(rr.full, res != nil && res.nonEmptyString(e, 0, nil))
 		}
 		rets = append(rets, rr)
 		if len(r.Results) > 0 {
@@ -518,9 +520,15 @@ func fullLiteral(e ast.Expr) bool {
 	if !ok || l.Kind != token.STRING {
 		return false
 	}
-	s, err := strconv.Unquote(l.Value)
+	// The text of the expression, not l: a guard that does not hold gives a wrong
+	// answer (a character literal reads as a string), never a nil dereference.
+	s, err := strconv.Unquote(types.ExprString(e))
 	return err == nil && s != ""
 }
+
+// proofReads counts the helper bodies nonEmptyString has entered: a test reads it to
+// assert that a cycle is cut at its first revisit, not followed to the depth bound.
+var proofReads atomic.Int64
 
 // maxProofDepth bounds how many helper calls nonEmptyString follows.
 const maxProofDepth = 8
@@ -529,8 +537,10 @@ const maxProofDepth = 8
 // constant that is not empty; a `+` with one operand that is; a call to a function
 // of this package (not a method, not a func value) every return of which gives such
 // a string. seen (nil: none) holds the functions being read: a cycle proves nothing,
-// and is cut at once, not after maxProofDepth levels of fan-out. A resolver the package did not check (nil) proves nothing.
+// and is cut at once, not after maxProofDepth levels of fan-out. A function whose
+// body is not in this package returns nothing to prove: it proves nothing.
 func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]bool) bool {
+	// The caller holds a resolver: bodyShape proves nothing without one.
 	if r == nil || depth > maxProofDepth {
 		return false
 	}
@@ -550,28 +560,31 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 		if fn == nil || fn.Type().(*types.Signature).Recv() != nil {
 			return false
 		}
-		fd := r.decls[fn.Pos()]
+		fd := r.decls[fn]
 		if fd == nil || fd.Body == nil || seen[fd] {
 			return false
 		}
+		proofReads.Add(1)
 		next := maps.Clone(seen)
 		if next == nil {
 			next = map[*ast.FuncDecl]bool{}
 		}
 		next[fd] = true
-		returns := false
+		// Every return gives a string shown never empty; a function that returns
+		// nowhere (it panics, or loops) gives none that is empty. The declaration is
+		// walked, not its body: a missing body is read as no return, a wrong answer
+		// where the guard above does not hold, never a nil dereference.
 		proven := true
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
+		ast.Inspect(fd, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.FuncLit:
 				return false
 			case *ast.ReturnStmt:
-				returns = true
 				proven = proven && len(n.Results) == 1 && r.nonEmptyString(n.Results[0], depth+1, next)
 			}
 			return proven
 		})
-		return returns && proven
+		return proven
 	}
 	return false
 }
@@ -582,9 +595,9 @@ type resolver struct {
 	fset  *token.FileSet
 	files map[string]*ast.File // repo-relative name -> the file the checker read
 	info  *types.Info
-	// decls is where a function is named -> its declaration, for the proof that a
-	// helper never returns an empty string.
-	decls map[token.Pos]*ast.FuncDecl
+	// decls is a declared function -> its declaration, for the proof that a helper
+	// never returns an empty string. A function of another package is absent.
+	decls map[*types.Func]*ast.FuncDecl
 	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
 	// always is the files, as fset names them, that every platform builds: no
 	// build constraint in their name or in their header.
@@ -1632,7 +1645,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
-			decls:  map[token.Pos]*ast.FuncDecl{},
+			decls:  map[*types.Func]*ast.FuncDecl{},
 			always: map[string]bool{}, declared: declared,
 			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
@@ -1661,7 +1674,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 				})
 				for _, d := range f.Decls {
 					if fd, ok := d.(*ast.FuncDecl); ok {
-						res.decls[fd.Name.Pos()] = fd
+						if fn, ok := res.info.Defs[fd.Name].(*types.Func); ok {
+							res.decls[fn] = fd
+						}
 						if k := funcKey(fd); per[k] == 1 {
 							res.keys[fd.Name.Pos()] = n + "\x00" + k
 						}
