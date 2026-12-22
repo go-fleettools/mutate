@@ -33,6 +33,15 @@ import (
 	"slices"
 )
 
+// Seams: the tests replace them to force the error paths a real file system and a
+// real parser reach only by accident, and assert the refusal each one gives.
+var (
+	editRead        = func(s source, file string) ([]byte, error) { return s.read(file) }
+	parseSource     = parser.ParseFile
+	guardsInSitesOf = guardsInSites
+	guardsInOf      = guardsIn
+)
+
 // bodyEditCaught says whether r is a guard edited in place that the sweep of the
 // head's bytes answers: see the top of this file. Anything it cannot read or
 // establish is false: the removal stays refused.
@@ -44,8 +53,11 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 	if worktree {
 		headRef = ""
 	}
-	was, _ := source{root: v.root, ref: base}.read(r.file) // unread: no guard in it, so nothing inserted
-	now, err := source{root: v.root, ref: headRef}.read(r.file)
+	was, err := editRead(source{root: v.root, ref: base}, r.file)
+	if err != nil {
+		return false
+	}
+	now, err := editRead(source{root: v.root, ref: headRef}, r.file)
 	if err != nil || isGenerated(now) {
 		return false
 	}
@@ -72,17 +84,21 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if worktree {
 		headRef = ""
 	}
-	was, _ := source{root: v.root, ref: base}.read(r.file) // unread: no guard in it, so nothing inserted
-	now, err := source{root: v.root, ref: headRef}.read(r.file)
+	was, err := editRead(source{root: v.root, ref: base}, r.file)
+	if err != nil {
+		return true
+	}
+	now, err := editRead(source{root: v.root, ref: headRef}, r.file)
 	if err != nil || isGenerated(now) {
 		return true
 	}
-	// A guard the head no longer has (line 0), or nothing inserted into it, is not
-	// the shape this answers: the sweep of the edited line judges it.
 	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
+	if r.edit.now == 0 {
+		return true // the guard is gone: the sweep of the edited line judges it
+	}
 	inserted, ok := insertedConds(r, was, now)
 	if !ok {
-		return true
+		return true // nothing inserted: not the shape this answers
 	}
 	return heldByAssertion(v, r.file, now, inserted)
 }
@@ -98,9 +114,14 @@ func heldByAssertion(v *verdictOf, file string, now []byte, lines []int) bool {
 	if err != nil || !found || rec.Version > recordVersion || len(rec.suspectCaught()) > 0 {
 		return false
 	}
-	// Bytes that do not parse give no sites, and no line is then held.
-	sites, _ := guardsInSites(dir, name, now, false, true)
-	plain, _ := guardsIn(dir, name, now, false)
+	sites, err := guardsInSitesOf(dir, name, now, false, true)
+	if err != nil {
+		return false
+	}
+	plain, err := guardsInOf(dir, name, now, false)
+	if err != nil {
+		return false
+	}
 	return caughtByAssertion(rec, sites, len(plain), lines)
 }
 
@@ -108,7 +129,10 @@ func heldByAssertion(v *verdictOf, file string, now []byte, lines []int) bool {
 // source src, or 0.
 func keptLine(file string, src []byte, key, cond string) int {
 	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, path.Clean(file), src, parser.ParseComments) // a syntax error leaves a partial tree: no guard found in it counts
+	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
+	if err != nil {
+		return 0
+	}
 	line := 0
 	for _, d := range f.Decls {
 		if fd, is := d.(*ast.FuncDecl); is && fd.Body != nil && funcKey(fd) == key {
@@ -173,7 +197,10 @@ func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 // at line whose condition is cond, at any depth, with the line each starts on.
 func innerIfs(file string, src []byte, line int, cond string) (conds []string, lines []int, ok bool) {
 	fset := token.NewFileSet()
-	f, _ := parser.ParseFile(fset, path.Clean(file), src, parser.ParseComments) // as in keptLine
+	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
+	if err != nil {
+		return nil, nil, false
+	}
 	var guard *ast.IfStmt
 	ast.Inspect(f, func(n ast.Node) bool {
 		if ifs, is := n.(*ast.IfStmt); is && guard == nil && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {

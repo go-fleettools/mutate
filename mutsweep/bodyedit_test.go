@@ -1,6 +1,10 @@
 package main
 
 import (
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -447,5 +451,103 @@ func TestBodyEditHelpersAnswerWhatTheyCannotParseOrFind(t *testing.T) {
 	}
 	if bodyEditCaught(&verdictOf{root: work}, base, false, removal{file: "f.go", fn: "F", cond: "a < 0", edit: editSite{was: 4, now: 4}}) {
 		t.Error("an unchanged removal was answered")
+	}
+}
+
+// seamErr runs a body with one seam replaced and restores it after.
+func beRead(t *testing.T, failRef string, failHead bool) {
+	t.Helper()
+	old := editRead
+	t.Cleanup(func() { editRead = old })
+	editRead = func(s source, file string) ([]byte, error) {
+		b, err := s.read(file)
+		if err != nil {
+			return b, err
+		}
+		if (failHead && s.ref != failRef) || (!failHead && s.ref == failRef) {
+			return b, errors.New("forced read error")
+		}
+		return b, nil
+	}
+}
+
+func TestAnUnreadSourceOfABodyEditIsRefused(t *testing.T) {
+	work := beRepo(t, beBase, beHead)
+	beSweep(t, beHead, []int{4, 5})
+	v := &verdictOf{root: work}
+	_, base, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := removal{file: "f.go", fn: "F", cond: "a < 0", changed: true, edit: editSite{was: 4, now: 4}}
+	if !bodyEditCaught(v, base, false, r) {
+		t.Fatal("the control is refused")
+	}
+	for name, failHead := range map[string]bool{"the base": false, "the head": true} {
+		beRead(t, base, failHead)
+		if bodyEditCaught(v, base, false, r) {
+			t.Errorf("%s unread, yet answered", name)
+		}
+	}
+}
+
+func TestAnUnreadSourceOfAKeptGuardIsDroppedNotJudged(t *testing.T) {
+	// No sweep: judged, the kept guard is NOT held. Unread, it is dropped.
+	work := beRepo(t, beTriBase, beTriHead)
+	v := &verdictOf{root: work}
+	_, base, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := removal{file: "f.go", fn: "T", cond: "hasTestMain(dir)", changed: true, edit: editSite{was: 4, kept: true}}
+	if keptGuardHeld(v, base, false, kept) {
+		t.Fatal("the control is held without a sweep")
+	}
+	for name, failHead := range map[string]bool{"the base": false, "the head": true} {
+		beRead(t, base, failHead)
+		if !keptGuardHeld(v, base, false, kept) {
+			t.Errorf("%s unread, yet judged", name)
+		}
+	}
+}
+
+func TestAParseErrorOfTheGuardSourcesIsNoGuard(t *testing.T) {
+	old := parseSource
+	t.Cleanup(func() { parseSource = old })
+	parseSource = func(fset *token.FileSet, name string, src any, mode parser.Mode) (*ast.File, error) {
+		f, _ := old(fset, name, src, mode)
+		return f, errors.New("forced parse error")
+	}
+	if got := keptLine("f.go", []byte(beTriHead), "T", "hasTestMain(dir)"); got != 0 {
+		t.Errorf("keptLine on a parse error = %d", got)
+	}
+	if _, _, ok := innerIfs("f.go", []byte(beHead), 4, "a < 0"); ok {
+		t.Error("innerIfs found a guard on a parse error")
+	}
+}
+
+func TestAnErrorReadingTheSitesRefusesTheBodyEdit(t *testing.T) {
+	work := beRepo(t, beBase, beHead)
+	beSweep(t, beHead, []int{4, 5})
+	v := &verdictOf{root: work}
+	if !heldByAssertion(v, "f.go", []byte(beHead), []int{4, 5}) {
+		t.Fatal("the control is not held")
+	}
+	oldS, oldP := guardsInSitesOf, guardsInOf
+	t.Cleanup(func() { guardsInSitesOf, guardsInOf = oldS, oldP })
+	guardsInSitesOf = func(dir, name string, src []byte, boundary, all bool) ([]guard, error) {
+		g, _ := oldS(dir, name, src, boundary, all)
+		return g, errors.New("forced")
+	}
+	if heldByAssertion(v, "f.go", []byte(beHead), []int{4, 5}) {
+		t.Error("sites unread, yet held")
+	}
+	guardsInSitesOf = oldS
+	guardsInOf = func(dir, name string, src []byte, boundary bool) ([]guard, error) {
+		g, _ := oldP(dir, name, src, boundary)
+		return g, errors.New("forced")
+	}
+	if heldByAssertion(v, "f.go", []byte(beHead), []int{4, 5}) {
+		t.Error("the plain walk unread, yet held")
 	}
 }
