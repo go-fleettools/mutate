@@ -1,0 +1,194 @@
+package main
+
+// # A BODY EDITED IN PLACE, AND CAUGHT
+//
+// The removal check (removed.go) reads a guard whose condition the head still has
+// but whose body is not the base's as "its returned value or error changed", and
+// refuses it: the body may have lost the refusal. One edit is no loss and is
+// answered here: a condition INSERTED into the body (the closed branch that
+// rebuilt an index unconditionally now rebuilds it only `if v.idx == nil || ...`),
+// when a sweep of the head's own bytes asked about the guard and about EVERY such
+// condition and a test failed on an ASSERTION for each. What the sweep holds is the
+// head's bytes, by content (record.go): a record of other bytes vouches for nothing.
+//
+// What is NOT answered, and stays refused:
+//
+//   - a body that only lost statements, with no condition inserted (a `return` the
+//     sweep never deleted in the new shape is not shown to be held);
+//   - an inserted condition that was caught by PANIC (the suite went red by luck, not
+//     by an assertion), survived, hung, or that no sweep of these bytes asked about;
+//   - a guard line that no sweep of these bytes caught;
+//   - a record of other bytes, one that cannot be read, or one whose statuses a runner
+//     uses for something else (judgeFile's reading, unchanged).
+//
+// The sites are those of `-sites all`: a guard whose body holds statements is a
+// [branch] site, visited by that sweep only.
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"path/filepath"
+	"slices"
+)
+
+// bodyEditCaught says whether r is a guard edited in place that the sweep of the
+// head's bytes answers: see the top of this file. Anything it cannot read or
+// establish is false: the removal stays refused.
+func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
+	if !r.changed || r.edit.was == 0 || r.edit.now == 0 {
+		return false
+	}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	was, _ := source{root: v.root, ref: base}.read(r.file) // unread: no guard in it, so nothing inserted
+	now, err := source{root: v.root, ref: headRef}.read(r.file)
+	if err != nil || isGenerated(now) {
+		return false
+	}
+	inserted, ok := insertedConds(r, was, now)
+	if !ok {
+		return false
+	}
+	return heldByAssertion(v, r.file, now, append([]int{r.edit.now}, inserted...))
+}
+
+// keptGuardHeld says whether r, a base refusal that the head answers only by a
+// refusal of the same body elsewhere in its function, is to be dropped from the
+// removals: it is, unless the head KEPT the guard (same condition, no longer a
+// refusal because its unconditional return went) and inserted conditions into it
+// that a sweep of the head's bytes does not hold by an assertion. The kept guard
+// is not a site itself (it no longer ends in a return): its inserted conditions
+// are, and each must be caught by an assertion, not by PANIC, or the guard falls
+// through on inputs nothing shows to be refused.
+func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
+	if !r.edit.kept {
+		return false
+	}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	was, _ := source{root: v.root, ref: base}.read(r.file) // unread: no guard in it, so nothing inserted
+	now, err := source{root: v.root, ref: headRef}.read(r.file)
+	if err != nil || isGenerated(now) {
+		return true
+	}
+	// A guard the head no longer has (line 0), or nothing inserted into it, is not
+	// the shape this answers: the sweep of the edited line judges it.
+	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
+	inserted, ok := insertedConds(r, was, now)
+	if !ok {
+		return true
+	}
+	return heldByAssertion(v, r.file, now, inserted)
+}
+
+// heldByAssertion says whether a sweep recorded for the bytes now of file holds
+// every line of lines by an assertion. Anything it cannot read or trust is false.
+func heldByAssertion(v *verdictOf, file string, now []byte, lines []int) bool {
+	dir, name := filepath.Join(v.root, filepath.Dir(file)), filepath.Base(file)
+	if in, _, err := partitionByBuild(dir, []string{name}); err != nil || len(in) == 0 {
+		return false
+	}
+	rec, found, err := lookupRecord(contentKey(now))
+	if err != nil || !found || rec.Version > recordVersion || len(rec.suspectCaught()) > 0 {
+		return false
+	}
+	// Bytes that do not parse give no sites, and no line is then held.
+	sites, _ := guardsInSites(dir, name, now, false, true)
+	plain, _ := guardsIn(dir, name, now, false)
+	return caughtByAssertion(rec, sites, len(plain), lines)
+}
+
+// keptLine is the line of the first `if` of cond in the function key of file's
+// source src, or 0.
+func keptLine(file string, src []byte, key, cond string) int {
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, path.Clean(file), src, parser.ParseComments) // a syntax error leaves a partial tree: no guard found in it counts
+	line := 0
+	for _, d := range f.Decls {
+		if fd, is := d.(*ast.FuncDecl); is && fd.Body != nil && funcKey(fd) == key {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if ifs, is := n.(*ast.IfStmt); is && line == 0 && norm(fset, ifs.Cond) == cond {
+					line = fset.PositionFor(ifs.Pos(), false).Line
+				}
+				return line == 0
+			})
+		}
+	}
+	return line
+}
+
+// caughtByAssertion says whether every one of lines is a site of the swept bytes
+// that the record's sweep asked about and held by an assertion: the record lists
+// what nothing holds (survived, hung, caught by PANIC), so a line it names is not.
+// plain is the number of refusals of the default walk, which a full default sweep
+// covers; the other sites ask for a sweep of their own shape.
+func caughtByAssertion(rec record, sites []guard, plain int, lines []int) bool {
+	for _, line := range lines {
+		i := slices.IndexFunc(sites, func(g guard) bool { return g.line == line })
+		site, found := guard{}, i >= 0
+		if found {
+			site = sites[i]
+		}
+		if !found {
+			return false
+		}
+		total := len(sites)
+		if site.kind == "" {
+			total = plain
+		}
+		if !rec.covers(line, total) || slices.ContainsFunc(rec.Needed, func(e entry) bool { return e.Line == line }) {
+			return false
+		}
+	}
+	return true
+}
+
+// insertedConds is the head lines of the conditions the head's guard holds in its
+// body that the base's did not: matched one for one by their text, so a condition
+// the base spelled once and the head twice is inserted once. ok is false when
+// either guard is not found, or when nothing was inserted.
+func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
+	oldConds, _, ok1 := innerIfs(r.file, was, r.edit.was, r.cond)
+	newConds, newLines, ok2 := innerIfs(r.file, now, r.edit.now, r.cond)
+	if !ok1 || !ok2 {
+		return nil, false
+	}
+	for i, c := range newConds {
+		if j := slices.Index(oldConds, c); j >= 0 {
+			oldConds = slices.Delete(oldConds, j, j+1)
+			continue
+		}
+		lines = append(lines, newLines[i])
+	}
+	return lines, len(lines) > 0
+}
+
+// innerIfs lists the conditions of the `if` statements inside the body of the guard
+// at line whose condition is cond, at any depth, with the line each starts on.
+func innerIfs(file string, src []byte, line int, cond string) (conds []string, lines []int, ok bool) {
+	fset := token.NewFileSet()
+	f, _ := parser.ParseFile(fset, path.Clean(file), src, parser.ParseComments) // as in keptLine
+	var guard *ast.IfStmt
+	ast.Inspect(f, func(n ast.Node) bool {
+		if ifs, is := n.(*ast.IfStmt); is && guard == nil && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {
+			guard = ifs
+		}
+		return guard == nil
+	})
+	if guard != nil {
+		ast.Inspect(guard.Body, func(n ast.Node) bool {
+			if ifs, is := n.(*ast.IfStmt); is {
+				conds = append(conds, norm(fset, ifs.Cond))
+				lines = append(lines, fset.PositionFor(ifs.Pos(), false).Line)
+			}
+			return true
+		})
+	}
+	return conds, lines, guard != nil
+}

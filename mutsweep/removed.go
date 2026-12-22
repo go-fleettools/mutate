@@ -269,6 +269,15 @@ type removal struct {
 	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
 	// and it answers nothing.
 	unswept spot
+	// edit is where the guard stood in the base and stands in the head, for a
+	// removal that is a body edited in place (bodyedit.go); zero for any other.
+	edit editSite
+}
+
+// editSite is the line of a guard in the base and in the head.
+type editSite struct {
+	was, now int
+	kept     bool // the head's guard of that condition is not a refusal: now is 0
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -1189,12 +1198,23 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	}
 	var gone []removal
 	for i, u := range unmatched {
+		var site editSite // the head's guard the take above matched last: the one it took
 		switch {
 		case done[i]:
-		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
+		case take(&spare, func(r ref) bool {
+			if r.cond != u.cond {
+				return false
+			}
+			site = editSite{was: u.line, now: r.line}
+			return true
+		}):
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: site})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
 			// The condition was edited in place: the sweep judges the edited line.
+			// Or the guard stayed and only its unconditional return went: kept
+			// says so, and judgeRemoved drops it unless conditions were inserted
+			// into the guard that no assertion holds (bodyedit.go).
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: editSite{was: u.line, kept: true}})
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}
@@ -1737,9 +1757,9 @@ func judgedFilesZ(list string) []string {
 func mergeSwept(gone, swept []removal) []removal {
 	for _, r := range swept {
 		at := slices.IndexFunc(gone, func(g removal) bool {
-			g.unswept = spot{}
+			g.unswept, g.edit = spot{}, editSite{}
 			plain := r
-			plain.unswept = spot{}
+			plain.unswept, plain.edit = spot{}, editSite{}
 			return g == plain
 		})
 		switch {
@@ -1792,6 +1812,9 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		gone = append(gone, g...)
 	}
 	gone = mergeSwept(gone, swept)
+	gone = slices.DeleteFunc(gone, func(r removal) bool {
+		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
+	})
 	if len(gone) == 0 {
 		return
 	}
