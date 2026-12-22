@@ -769,11 +769,11 @@ func (r *resolver) recvSpelling(m types.Object) ast.Expr {
 // found for typ is then another one on that platform. An expression that is no name,
 // optionally a pointer or an instantiation, is not shown to be it.
 func (r *resolver) namedAsItself(e ast.Expr, typ types.Type) bool {
-	t := types.Unalias(typ)
+	t := typ
 	if p, ok := t.(*types.Pointer); ok {
-		t = types.Unalias(p.Elem())
+		t = p.Elem()
 	}
-	n, _ := t.(*types.Named)
+	n, _ := t.(*types.Named) // nil for an alias: the name that spells it is refused below too
 	for {
 		switch x := e.(type) {
 		case *ast.StarExpr:
@@ -783,8 +783,8 @@ func (r *resolver) namedAsItself(e ast.Expr, typ types.Type) bool {
 		case *ast.IndexListExpr:
 			e = x.X
 		case *ast.Ident:
-			tn, _ := r.info.Uses[x].(*types.TypeName)
-			return n != nil && tn != nil && !tn.IsAlias() && tn == n.Obj()
+			tn, _ := r.info.Uses[x].(*types.TypeName) // nil for anything else: never n's name
+			return n != nil && tn == n.Obj() && !tn.IsAlias()
 		default:
 			return false
 		}
