@@ -34,6 +34,18 @@ func clauseOf(t *testing.T, body string) *ast.CaseClause {
 
 var intResult = fnResult{typ: types.Typ[types.Int]}
 
+// mustAnswer calls f, the guarded function with the input its guard exists for, and
+// fails by name when it panics instead of answering.
+func mustAnswer[T any](t *testing.T, fn string, f func() T) T {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("%s failed to answer: %v", fn, r)
+		}
+	}()
+	return f()
+}
+
 func TestADefaultShapeThatIsNotAReturnOfTheResultsIsNeverUnknown(t *testing.T) {
 	f, _ := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n", 0)
 	unk := "time.Duration(0)"
@@ -50,8 +62,9 @@ func TestADefaultShapeThatIsNotAReturnOfTheResultsIsNeverUnknown(t *testing.T) {
 		{"a statement before the return that does something", clauseOf(t, "n++\nreturn "+unk), []fnResult{intResult}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if zeroDefaultUnknown(tt.cc, tt.rs, f, nil) {
-				t.Fatalf("want false")
+			got := mustAnswer(t, "zeroDefaultUnknown", func() bool { return zeroDefaultUnknown(tt.cc, tt.rs, f, nil) })
+			if got {
+				t.Fatalf("zeroDefaultUnknown = true, want false")
 			}
 		})
 	}
@@ -88,8 +101,9 @@ func TestAnIdentifierIsUnknownOnlyWhenNothingDeclaresItAndTheCheckerHasNoTypeFor
 
 func TestANilSetOfBareVariablesHoldsNone(t *testing.T) {
 	var b *bareSet
-	if b.has(ast.NewIdent("zero"), nil) {
-		t.Fatalf("a nil set holds nothing")
+	got := mustAnswer(t, "bareSet.has", func() bool { return b.has(ast.NewIdent("zero"), nil) })
+	if got {
+		t.Fatalf("bareSet.has = true on a nil set, want false: a nil set holds nothing")
 	}
 }
 
