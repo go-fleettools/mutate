@@ -853,6 +853,19 @@ are no part of it.
   Naming it credits nothing: a sweep of other bytes, of another line, or one the
   guard survived leaves the push refused. A reworded message (a `panic` text, an
   error string) is not a changed outcome; a different returned value is.
+* A message may become an expression shown never empty, and the refusal is then
+  the same one: a non-empty constant; a `+` of side-effect-free operands (constants,
+  names, fields, other `+`) one of which is not empty; or a call to a plain
+  function of the package, with such arguments, whose body is return statements
+  only, each returning such a string. A defer, a go statement, a recover, an
+  assignment, a function literal, a method call, a conversion, a function declared
+  twice or in a file a platform may leave out, a named string type, and a chain
+  deeper than 8 calls prove nothing. A message made `""` is a changed result. The
+  proof does not claim the expression cannot panic (a field read through a nil
+  pointer does); it only stops the removal verdict.
+* Any edited line of a guard's span (its condition, its body, its return) makes
+  it a **changed** refusal that must be swept again as committed, not only an edit
+  of its first line.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 

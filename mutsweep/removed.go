@@ -92,6 +92,12 @@ package main
 //     it proves nothing. A string is read through its type: a named string type is
 //     not proven. The rule only stops the removal verdict: the guard is still a
 //     CHANGED refusal (any line of its span in the diff), so it is swept.
+//   - "quiet" does not mean "cannot panic": a field read through a nil pointer
+//     (`"bad " + c.N` with `var c *C`, an embedded `*U`, `why(c.N)`) panics at run
+//     time, so the expression may fail instead of yielding its message. That is
+//     accepted: the proof only decides the removal verdict, the guard stays a
+//     changed refusal and is swept as committed, so a panic there is seen by the
+//     sweep and is not a soundness hole.
 //   - a string literal is compared as empty or not empty, never by its text: a
 //     message made "" is a changed result, a message reworded is not.
 
@@ -617,10 +623,13 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 	return false
 }
 
-// quiet says whether evaluating e runs nothing and changes nothing: a constant, a
-// name, a field of a quiet operand, a `+` of quiet operands, or a call that
-// nonEmptyString proves (a helper of return statements, with quiet arguments). A
-// function literal, a method call, a conversion and every other form is not quiet.
+// quiet says whether evaluating e runs no code of its own and changes nothing: a
+// constant, a name, a field of a quiet operand, a `+` of quiet operands, or a call
+// that nonEmptyString proves (a helper of return statements, with quiet
+// arguments). A function literal, a method call, a conversion and every other form
+// is not quiet. It does NOT say the evaluation cannot panic: a field read through a
+// nil pointer does. That is acceptable because the guard is still swept as changed
+// (see LIMITS); quiet only decides the removal verdict.
 func (r *resolver) quiet(e ast.Expr, depth int, seen map[*ast.FuncDecl]bool) bool {
 	e = ast.Unparen(e)
 	if tv, ok := r.info.Types[e]; ok && tv.Value != nil {
