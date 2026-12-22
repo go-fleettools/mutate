@@ -206,11 +206,32 @@ func siblingValue(src []byte, off func(token.Pos) int, cg caseGuard, i, arity in
 		}
 		e := ret.Results[i]
 		txt := string(src[off(e.Pos()):off(e.End())])
-		if txt != own && usesOutside(e, cl, info) && !staticNil(e, info) {
+		if txt != own && panicFree(e, info) && usesOutside(e, cl, info) && !staticNil(e, info) {
 			return txt
 		}
 	}
 	return ""
+}
+
+// panicFree says whether e is a name, or a name of an imported package, that no input
+// can make panic: a value that stands for itself where it is read. An index, a
+// dereference, a field of a pointer or a call is safe only under the condition of the
+// clause it is written in, and on the inputs of the default it panics: the suite then
+// goes red whatever it asserts, and "caught by PANIC" is said of a test that merely
+// reaches the default (#91 N2).
+func panicFree(e ast.Expr, info *types.Info) bool {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		_, pkg := info.Uses[id].(*types.PkgName)
+		return pkg
+	}
+	return false
 }
 
 // staticNil says whether the checker shows e to be nil.
