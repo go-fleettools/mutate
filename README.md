@@ -772,9 +772,19 @@ correct code. A gate that must always be waived teaches waiving.
   exists now, and simple commands whose first word is one it knows (`git`, `go`,
   `gotest`, `ls`, `grep`, `echo`, …) with no assignment, no unbalanced quote, no
   `$` `` ` `` `(` `)` `{` `}` and no `-C`, `--git-dir`, `--work-tree`, `--chdir`,
-  `--cwd`, `--directory` word. **Runner wrappers are transparent** (`brief`,
+  `--cwd`, `--directory` word. **A floor push is passable only when the
+  segment's program IS `gitpush`:** the segment's first word, once runner
+  wrappers are stripped, must be `gitpush` itself. Any other segment that
+  mentions the word (`git -c alias.p='!cd r && gitpush o x' p`,
+  `git submodule foreach`, `rebase --exec`, `bisect run`, `difftool -x`,
+  `make --dir=r push-gitpush`, `xargs gitpush`) may run it in a directory the
+  hook cannot know, so its directory is **unknown** and it is **refused**. A
+  list of directory options cannot hold (GNU `make` accepts abbreviated
+  options), hence a whitelist. **Accepted cost:** `echo gitpush` and
+  `grep gitpush f` are refused too, in a repository where a push would be
+  refused. **Runner wrappers are transparent** (`brief`,
   `time`, `nice`, `nohup`, `timeout`, with their options and `--`): the wrapper
-  is stripped and the program behind it must itself be modelled, so
+  is stripped and the program behind it must itself be `gitpush`, so
   `brief -- find r -execdir gitpush …` and `timeout 60 make --directory=r …` are
   floor pushes in an unknown directory. `time` is a shell keyword, so
   `time cd W` **is** a `cd`; behind any other wrapper a `cd` moves nothing and is
@@ -783,8 +793,14 @@ correct code. A gate that must always be waived teaches waiving.
   **unknown**. The same holds for a **plain** `gitpush` that follows such a line
   (`(cd W && gitpush o x)`, `pushd W && gitpush o x`) or carries a `GIT_*`
   assignment: it is **refused** as unknown, never judged from the starting
-  directory. Lines are cut at `;`, `&&`, `||`, `|` and `&` **outside quotes**, so
-  `sh -c 'cd W && gitpush o x'` is one segment, not two. A floor push in an
+  directory. Lines are cut at `;`, newline, `&&`, `||`, `|`, `|&` and a single
+  `&` **outside quotes** (not the `&` of `2>&1`, `>&2`, `&>f`), so
+  `sh -c 'cd W && gitpush o x'` is one segment, not two. **A `cd` is followed
+  only when it runs unconditionally in the current shell:** not the right side
+  of `&&` or `||` (it may not run), not in a pipeline, not next to a `&`
+  (`true || cd W; gitpush o x`, `cd W | true; gitpush o x`,
+  `true & cd W && gitpush o x`); otherwise the directory is unknown and the
+  line is refused. A floor push in an
   unknown directory is **refused**, and its message names the directory it
   judged, not the hook's cwd. The floor passes unjudged
   only on **proof** that the directory is no repository: `git rev-parse` exits
@@ -792,9 +808,9 @@ correct code. A gate that must always be waived teaches waiving.
   `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` or
   `GIT_DISCOVERY_ACROSS_FILESYSTEM`; dubious ownership, an unreadable directory
   or a missing git are not proof. **Accepted false reds:** any floor segment
-  outside that set (`env X=1 gitpush`, a subshell that merely mentions the word),
-  and a segment that merely names the word (`grep gitpush f`, `echo gitpush`, a
-  branch called `gitpush-x`) in a repository with a removed guard or no `origin`.
+  that is not `gitpush` itself (`env X=1 gitpush`, a subshell), and a segment
+  that merely names the word (`grep gitpush f`, `echo gitpush`, a branch called
+  `gitpush-x`) in a repository with a removed guard or no `origin`.
   **Not closed by text matching, and allowed:** `${E}` and `$(…)` expansions,
   variables, globs, aliases, symlinks, scripts that call `gitpush`, and a plain
   `git push`.
