@@ -137,7 +137,7 @@ func TestSplitSegmentsKeepsQuotedOperators(t *testing.T) {
 		{`echo a\;b`, []string{`echo a\;b`}},
 		{`echo 'a\' ; ls`, []string{`echo 'a\' `, " ls"}},
 		{"sh -c 'cd W && gitpush", []string{"sh -c 'cd W && gitpush"}},
-		{"a & b", []string{"a & b"}},
+		{"a & b", []string{"a ", " b"}},
 	} {
 		got := splitSegments(tc.line)
 		if strings.Join(got, "\x00") != strings.Join(tc.want, "\x00") || len(got) != len(tc.want) {

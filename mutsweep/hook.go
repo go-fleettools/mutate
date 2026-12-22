@@ -175,7 +175,8 @@ func readLine(command, cwd string) (out, floors []push) {
 	lost := false
 	moved := ""
 	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
-	for _, seg := range splitSegments(strings.ReplaceAll(command, "\\\n", "")) {
+	for _, sg := range splitOps(strings.ReplaceAll(command, "\\\n", "")) {
+		seg := sg.text
 		f := strings.Fields(seg)
 		named := namesGitpush(seg)
 		skip := false
@@ -201,7 +202,10 @@ func readLine(command, cwd string) (out, floors []push) {
 				if len(eff) > 1 {
 					dir = resolveDir(dir, eff[1])
 				}
-				if assigned || len(eff) != 2 || !followable(eff[1]) {
+				// A cd moves the shell only when it runs unconditionally in the
+				// current shell: not the right side of `&&` or `||` (it may not
+				// run), not in a pipeline, not backgrounded with `&` (subshells).
+				if assigned || len(eff) != 2 || !followable(eff[1]) || !runsInThisShell(sg) {
 					lost = true
 				}
 				// A directory that does not exist YET is not a lost one: the
@@ -232,10 +236,25 @@ func readLine(command, cwd string) (out, floors []push) {
 			lost = true
 		}
 		if named > read {
-			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: lost || !known || (len(f) > 0 && selectsDir(f))})
+			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: lost || !known || !runsGitpush(f) || selectsDir(f)})
 		}
 	}
 	return out, floors
+}
+
+// runsGitpush reports whether the segment's program, once runner wrappers are
+// stripped, IS gitpush. A WHITELIST: any other segment that merely mentions
+// the word (an argument of git, make, find, xargs, echo, ...) may run it anywhere
+// (`git -c alias.p='!cd r && gitpush' p`, `make --dir=r`, `rebase --exec`), so
+// its directory is unknown and a floor push there is refused.
+func runsGitpush(f []string) bool {
+	eff, _ := unwrap(f)
+	if len(eff) == 0 {
+		return false
+	}
+	// The empty ANSI-C and locale quotes spell nothing (see modelled).
+	first := strings.NewReplacer(`$''`, "", `$""`, "").Replace(eff[0])
+	return filepath.Base(wordOf(first)) == "gitpush"
 }
 
 // floorDirs names the directories the floor pushes were judged in (the cwd of
@@ -252,6 +271,13 @@ func floorDirs(floors []push) string {
 		}
 	}
 	return strings.Join(dirs, ", ")
+}
+
+// runsInThisShell reports whether a segment surely runs, in the current shell:
+// not after `&&` or `||` (conditional), not next to a pipe (a subshell) and not
+// followed by `&` (background).
+func runsInThisShell(s segment) bool {
+	return s.before != "&&" && s.before != "||" && s.before != "|" && s.after != "|" && s.after != "&"
 }
 
 // followable reports whether a `cd` argument is a path the reader can resolve
@@ -374,17 +400,34 @@ func namesGitpush(command string) int {
 	return strings.Count(plain, "gitpush")
 }
 
-// splitSegments cuts a command at its control operators. The two-character
-// operators go first, so `||` is not read as two pipes.
+// segment is a simple command of a line with the control operator on each side
+// of it ("" at the ends of the line; a newline is spelled ";").
+type segment struct {
+	text, before, after string
+}
+
+// splitSegments cuts a command at its control operators (see splitOps).
+func splitSegments(command string) []string {
+	var texts []string
+	for _, s := range splitOps(command) {
+		texts = append(texts, s.text)
+	}
+	return texts
+}
+
+// splitOps cuts a command at its control operators: `;` `|` `|&` `&&` `||` `&`
+// and a newline. The two-character operators are one cut, so `||` is not two
+// pipes. A `&` that belongs to a redirection (`2>&1`, `>&2`, `&>f`) is not one.
 //
 // ⛔ An operator inside quotes is text, not an operator: `sh -c 'cd W && gitpush o x'`
 // is ONE segment (the old cut made `cd W` and ` gitpush o x'` of it, and the
 // second looked like a plain push in the directory the reader still had). A
 // quote left open runs to the end of the line, and modelled refuses it.
-func splitSegments(command string) []string {
-	var segs []string
+func splitOps(command string) []segment {
+	var segs []segment
 	var cur strings.Builder
 	var quote byte
+	before := ""
 	for i := 0; i < len(command); i++ {
 		c := command[i]
 		switch {
@@ -402,18 +445,37 @@ func splitSegments(command string) []string {
 			cur.WriteByte(c)
 			i++
 			c = command[i]
-		case c == ';' || c == '|' || c == '\n' || (c == '&' && i+1 < len(command) && command[i+1] == '&'):
+		case c == ';' || c == '|' || c == '\n' || c == '&':
+			prev := byte(' ')
+			if s := cur.String(); s != "" {
+				prev = s[len(s)-1]
+			}
+			next := byte(' ')
+			if i+1 < len(command) {
+				next = command[i+1]
+			}
+			if c == '&' && (prev == '>' || prev == '<' || next == '>') {
+				break // a redirection, not an operator
+			}
+			op := string(c)
+			if c == '\n' {
+				op = ";"
+			}
 			// The two-character operators are one cut: `||` is not two pipes.
-			if (c == '|' || c == '&') && i+1 < len(command) && command[i+1] == c {
+			if (c == '|' || c == '&') && next == c {
+				op += string(c)
+				i++
+			} else if c == '|' && next == '&' {
 				i++
 			}
-			segs = append(segs, cur.String())
+			segs = append(segs, segment{text: cur.String(), before: before, after: op})
+			before = op
 			cur.Reset()
 			continue
 		}
 		cur.WriteByte(c)
 	}
-	return append(segs, cur.String())
+	return append(segs, segment{text: cur.String(), before: before})
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -1071,7 +1133,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			continue
 		}
 		if ps.unknownDir {
-			unjudgeable(ps, errors.New("this line names gitpush where the hook cannot follow the directory it runs in (a subshell, pushd, an assignment or GIT_* variable, a program that picks a directory, a `cd` it cannot resolve), so it is unknown"))
+			unjudgeable(ps, errors.New("this line names gitpush where the hook cannot follow the directory it runs in (a subshell, pushd, an assignment or GIT_* variable, a program that only mentions gitpush or picks a directory, a `cd` that may not run in this shell or that it cannot resolve), so it is unknown"))
 			continue
 		}
 		// A guess at a push passes unjudged only on a proof that nothing is there.

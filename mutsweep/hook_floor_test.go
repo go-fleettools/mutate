@@ -88,7 +88,6 @@ var wrappedLines = []string{
 	"timeout 60 gitpush origin x",
 	"GITPUSH origin x",
 	`git""push origin x`,
-	"grep -n gitpush file",
 	"git$''push origin x",
 	`git$""push origin x`,
 }
@@ -96,6 +95,10 @@ var wrappedLines = []string{
 // unmodelledLines are forms outside it: the directory they run in is UNKNOWN,
 // and an unknown directory is refused, whatever the repository holds.
 var unmodelledLines = []string{
+	// Only a segment whose program IS gitpush is passable: a mere mention
+	// (an argument of grep, echo, make, git -c alias…) may run it anywhere. The
+	// refusal of `grep -n gitpush file` is the accepted fail-closed cost.
+	"grep -n gitpush file",
 	"env FOO=1 gitpush origin x",
 	"bash -c 'gitpush origin x'",
 	"MUTSWEEP_SKIP=1 brief -- gitpush origin x",
