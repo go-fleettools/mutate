@@ -18,8 +18,14 @@ func TestAFunctionThatGainsAResultKeepsItsGuardsInTheHook(t *testing.T) {
 	base := arityFn("(int, error)", "return 0, ErrA", "return 0, nil")
 	head := arityFn("(int, string, error)", "return \"\", 0, ErrA", "return \"\", 0, nil")
 	work := removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head})
-	if code, msg, why := hookOn(t, work, "gitpush origin hook-return-arity"); code != 0 || strings.Contains(msg+why, "removed") {
+	// The return line of each guard was edited, so the push owes a sweep of both
+	// (a guard is changed when any line of its span is): that is the only refusal.
+	code, msg, why := hookOn(t, work, "gitpush origin hook-return-arity")
+	if code != 2 || strings.Contains(msg+why, "removed") || !strings.Contains(msg+why, "2 changed refusal(s) never swept as committed") {
 		t.Fatalf("a gained result was read as a removed refusal: exit %d, %q, %q", code, msg, why)
+	}
+	if got := removedOf(judged(t, work)); len(got) != 0 {
+		t.Fatalf("a gained result was judged a removal: %q", got)
 	}
 }
 

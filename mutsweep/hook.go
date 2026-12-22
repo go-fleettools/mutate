@@ -461,9 +461,23 @@ func judgeFile(v *verdictOf, base, f string) {
 		v.failed = append(v.failed, "in "+v.root+": the diff of "+f+": "+err.Error())
 		return
 	}
+	// A refusal is changed when ANY line of its span is in the diff, as -diff reads
+	// it: a guard that kept its condition and had its message reworded is changed.
+	// The removal side may rule that rewording the same refusal; it is still code the
+	// push wrote, and the sweep must hold it (a message made of a call runs it).
+	touched := func(line, end int) bool {
+		for l := line; l <= max(line, end); l++ {
+			if changed[l] {
+				return true
+			}
+		}
+		return false
+	}
+	ends := map[int]int{}
 	var mine []guard
 	for _, g := range gs {
-		if changed[g.line] {
+		ends[g.line] = g.end
+		if touched(g.line, g.end) {
 			mine = append(mine, g)
 		}
 	}
@@ -506,7 +520,7 @@ func judgeFile(v *verdictOf, base, f string) {
 		return
 	}
 	for _, e := range rec.Needed {
-		if !changed[e.Line] {
+		if !touched(e.Line, ends[e.Line]) {
 			continue // a verdict on a refusal this push did not touch
 		}
 		switch e.Verdict {

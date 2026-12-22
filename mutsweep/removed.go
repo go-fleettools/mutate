@@ -78,6 +78,22 @@ package main
 //   - the trailer is matched by file and function exactly as the refusal prints
 //     them; it covers every refusal deleted from that function in this push.
 //   - `false` is read as the predeclared constant: a shadowed one is not seen.
+//   - a message literal may become an expression the checker shows is never empty
+//     (gitsafe#233), and then the refusal is the same one. The proof reads code, so
+//     it is narrow: a constant that is not empty; a `+` of QUIET operands (a
+//     constant, a name, a field, a `+`, or a proven call) one of which is not empty;
+//     a call to a plain function of the package, with quiet arguments, whose body is
+//     return statements and nothing else, each returning such a string. A defer, a
+//     go statement, a recover, an assignment, a call statement, a function literal,
+//     a method call, a conversion and every other form proves nothing. A function
+//     that has another declaration of its name in any file of the directory (built
+//     or not), or sits in a file a platform may leave out, is not read. A call is
+//     followed 8 levels deep and a cycle is cut at its first revisit; past either
+//     it proves nothing. A string is read through its type: a named string type is
+//     not proven. The rule only stops the removal verdict: the guard is still a
+//     CHANGED refusal (any line of its span in the diff), so it is swept.
+//   - a string literal is compared as empty or not empty, never by its text: a
+//     message made "" is a changed result, a message reworded is not.
 
 import (
 	"bytes"
@@ -389,7 +405,8 @@ func alwaysTrue(e ast.Expr) bool {
 
 // tokensOf is src as tokens: whitespace and comments are gone, and a string or
 // character literal is blanked, so a reworded message is the same refusal and
-// `errors.New("x")` made `nil` is not.
+// `errors.New("x")` made `nil` is not. An EMPTY string literal is not blanked to the
+// same mark as a full one: "bad input" made "" has lost its message.
 func tokensOf(text []byte) string {
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
@@ -399,8 +416,10 @@ func tokensOf(text []byte) string {
 		switch {
 		case tok == token.EOF:
 			return strings.Join(out, " ")
+		case tok == token.STRING && (lit == `""` || lit == "``"):
+			out = append(out, `""`) // empty: a message made empty is not a reworded one
 		case tok == token.STRING || tok == token.CHAR:
-			out = append(out, `""`)
+			out = append(out, `"_"`)
 		case tok.IsLiteral():
 			out = append(out, lit)
 		default:
@@ -533,12 +552,14 @@ var proofReads atomic.Int64
 // maxProofDepth bounds how many helper calls nonEmptyString follows.
 const maxProofDepth = 8
 
-// nonEmptyString says whether e is a string the checker shows is never empty: a
-// constant that is not empty; a `+` with one operand that is; a call to a function
-// of this package (not a method, not a func value) every return of which gives such
-// a string. seen (nil: none) holds the functions being read: a cycle proves nothing,
-// and is cut at once, not after maxProofDepth levels of fan-out. A function whose
-// body is not in this package returns nothing to prove: it proves nothing.
+// nonEmptyString says whether e is a string the checker shows is never empty, and
+// running it runs nothing else: a constant that is not empty; a `+` of quiet operands
+// one of which is not empty; a call to a function of this package (not a method, not a
+// func value; the only declaration of its name, in a file every platform builds) with
+// quiet arguments, whose body is return statements only, each giving such a string.
+// seen (nil: none) holds the functions being read: a cycle proves nothing, and is cut
+// at once, not after maxProofDepth levels of fan-out. A function whose body is not in
+// this package proves nothing.
 func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]bool) bool {
 	// The caller holds a resolver: bodyShape proves nothing without one.
 	if r == nil || depth > maxProofDepth {
@@ -554,15 +575,23 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 	}
 	switch x := e.(type) {
 	case *ast.BinaryExpr:
-		return x.Op == token.ADD && (r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
+		// Every operand is read: the one that is not empty proves the string, the
+		// other must run nothing (quiet), so `"x" + quit()` proves nothing.
+		return x.Op == token.ADD && r.quiet(x.X, depth, seen) && r.quiet(x.Y, depth, seen) &&
+			(r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
 	case *ast.CallExpr:
 		fn := calleeOf(r.info, x)
 		if fn == nil || fn.Type().(*types.Signature).Recv() != nil {
 			return false
 		}
 		fd := r.decls[fn]
-		if fd == nil || fd.Body == nil || seen[fd] {
+		if fd == nil || fd.Body == nil || seen[fd] || !r.stable[fd] {
 			return false
+		}
+		for _, a := range x.Args {
+			if !r.quiet(a, depth, seen) {
+				return false
+			}
 		}
 		proofReads.Add(1)
 		next := maps.Clone(seen)
@@ -570,21 +599,43 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 			next = map[*ast.FuncDecl]bool{}
 		}
 		next[fd] = true
-		// Every return gives a string shown never empty; a function that returns
-		// nowhere (it panics, or loops) gives none that is empty. The declaration is
-		// walked, not its body: a missing body is read as no return, a wrong answer
-		// where the guard above does not hold, never a nil dereference.
-		proven := true
-		ast.Inspect(fd, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.FuncLit:
+		// The body is return statements and nothing else (no defer, no go, no
+		// assignment, no call statement), each returning a string shown never empty.
+		// A body with none proves nothing. Nothing else in it can run.
+		if len(fd.Body.List) == 0 {
+			return false
+		}
+		for _, st := range fd.Body.List {
+			ret, ok := st.(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 || !r.nonEmptyString(ret.Results[0], depth+1, next) {
 				return false
-			case *ast.ReturnStmt:
-				proven = proven && len(n.Results) == 1 && r.nonEmptyString(n.Results[0], depth+1, next)
 			}
-			return proven
-		})
-		return proven
+		}
+		return true
+	}
+	return false
+}
+
+// quiet says whether evaluating e runs nothing and changes nothing: a constant, a
+// name, a field of a quiet operand, a `+` of quiet operands, or a call that
+// nonEmptyString proves (a helper of return statements, with quiet arguments). A
+// function literal, a method call, a conversion and every other form is not quiet.
+func (r *resolver) quiet(e ast.Expr, depth int, seen map[*ast.FuncDecl]bool) bool {
+	e = ast.Unparen(e)
+	if tv, ok := r.info.Types[e]; ok && tv.Value != nil {
+		return true
+	}
+	switch x := e.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		// A package-qualified name has no selection; a method value is not a field.
+		sel := r.info.Selections[x]
+		return (sel == nil || sel.Kind() == types.FieldVal) && r.quiet(x.X, depth, seen)
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && r.quiet(x.X, depth, seen) && r.quiet(x.Y, depth, seen)
+	case *ast.CallExpr:
+		return r.nonEmptyString(x, depth+1, seen)
 	}
 	return false
 }
@@ -598,7 +649,10 @@ type resolver struct {
 	// decls is a declared function -> its declaration, for the proof that a helper
 	// never returns an empty string. A function of another package is absent.
 	decls map[*types.Func]*ast.FuncDecl
-	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
+	// stable is the declarations in decls that are the only one of their name in the
+	// directory, whatever the platform, and sit in a file every platform builds.
+	stable map[*ast.FuncDecl]bool
+	keys   map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
 	// always is the files, as fset names them, that every platform builds: no
 	// build constraint in their name or in their header.
 	always map[string]bool
@@ -784,25 +838,35 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 // that is no method, a type, a variable, a constant, or an import.
 func declaredNames(files []*ast.File) map[string]bool {
 	out := map[string]bool{}
+	for name := range nameCopies(files) {
+		out[name] = true
+	}
+	return out
+}
+
+// nameCopies is, per name the package scope of any of files declares (see
+// declaredNames), how many declarations name it.
+func nameCopies(files []*ast.File) map[string]int {
+	out := map[string]int{}
 	for _, f := range files {
 		for _, d := range f.Decls {
 			switch d := d.(type) {
 			case *ast.FuncDecl:
 				if d.Recv == nil {
-					out[d.Name.Name] = true
+					out[d.Name.Name]++
 				}
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
 					switch s := spec.(type) {
 					case *ast.TypeSpec:
-						out[s.Name.Name] = true
+						out[s.Name.Name]++
 					case *ast.ValueSpec:
 						for _, id := range s.Names {
-							out[id.Name] = true
+							out[id.Name]++
 						}
 					case *ast.ImportSpec:
 						if s.Name != nil {
-							out[s.Name.Name] = true
+							out[s.Name.Name]++
 						}
 					}
 				}
@@ -1629,7 +1693,9 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 	}
 	// The names any file declares, built or not, whatever its package: a platform
 	// that builds one may mean by `error` what it declares.
-	declared := declaredNames(append(slices.Collect(maps.Values(parsed)), unbuilt...))
+	everyFile := append(slices.Collect(maps.Values(parsed)), unbuilt...)
+	declared := declaredNames(everyFile)
+	copies := nameCopies(everyFile)
 	resolvers := map[string]*resolver{} // file -> the resolver of its package
 	for _, pkgName := range slices.Sorted(maps.Keys(byPkg)) {
 		// funcsIn merges the declarations that share a key, in one file or in
@@ -1645,7 +1711,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 			}
 		}
 		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
-			decls:  map[*types.Func]*ast.FuncDecl{},
+			decls: map[*types.Func]*ast.FuncDecl{}, stable: map[*ast.FuncDecl]bool{},
 			always: map[string]bool{}, declared: declared,
 			specs: map[token.Pos]*ast.TypeSpec{}}
 		res.info = &types.Info{
@@ -1676,6 +1742,10 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 					if fd, ok := d.(*ast.FuncDecl); ok {
 						if fn, ok := res.info.Defs[fd.Name].(*types.Func); ok {
 							res.decls[fn] = fd
+							// One declaration in every file, built or not, and in a file
+							// every platform builds: the body read is the body that runs.
+							res.stable[fd] = fd.Recv == nil && copies[fd.Name.Name] == 1 &&
+								res.always[path.Join(dir, path.Base(n))]
 						}
 						if k := funcKey(fd); per[k] == 1 {
 							res.keys[fd.Name.Pos()] = n + "\x00" + k

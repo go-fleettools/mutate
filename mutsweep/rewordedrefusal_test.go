@@ -5,6 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,42 +24,36 @@ const messageBase = `return false, "bad input"`
 
 const changedMsg = "g.go:F  if a < 0  (its returned value or error changed)"
 
-// A call whose value is a tuple is not a string, whatever its helper does: a helper
-// that never returns is proven vacuously, so only the type says no. It stands first
-// in the file, alone: a guard that lets a number constant through panics in the
-// tests after it, and this one must fail by its assertion before they run.
-func TestATupleIsNotAString(t *testing.T) {
-	base := "package g\n\nfunc F(a int) string {\n\tif a < 0 {\n\t\treturn \"bad input\"\n\t}\n\tpanic(\"x\")\n}\n"
-	head := "package g\n\nfunc F(a int) (string, error) {\n\tif a < 0 {\n\t\treturn pair()\n\t}\n\tpanic(\"x\")\n}\n\nfunc pair() (string, error) { panic(\"x\") }\n"
-	v := judged(t, removalRepo(t, map[string]string{"g.go": base}, map[string]string{"g.go": head}))
-	if got := removedOf(v); strings.Join(got, "|") != changedMsg {
-		t.Errorf("removed = %q, want %q", got, changedMsg)
-	}
-}
-
 func TestAMessageMadeAnExpressionShownNeverEmptyIsStillARefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		head    string
 		removed []string
 	}{
-		// The gitsafe shape: every return of the helper is a literal, a constant
-		// joined to a call, or a concatenation.
+		// The gitsafe shape: every statement of the helper is a return of a literal, a
+		// constant joined to a name, or a concatenation.
 		{"helper whose returns are all non-empty", messageFn("return false, why(a, p)", `
 const tail = "; so it cannot be shown superseded"
 
 func why(a int, p string) string {
-	switch {
-	case a == 1:
-		return "one: " + p
-	case a == 2:
-		return tail + p
-	case p == "":
-		return "empty" + p + "!"
-	}
+	return "one: " + p
+	return tail + p
+	return "empty" + p + "!"
 	return "other"
 }
 `), nil},
+		{"helper with a switch is not only returns", messageFn("return false, why(a, p)", `
+func why(a int, p string) string {
+	switch {
+	case a == 1:
+		return "one: " + p
+	}
+	return "other"
+}
+`), []string{changedMsg}},
+		{"helper whose only return is empty", messageFn("return false, why(a, p)", `
+func why(a int, p string) string { return "" }
+`), []string{changedMsg}},
 		{"helper that can return empty on a path", messageFn("return false, why(a, p)", `
 func why(a int, p string) string {
 	if a == 1 {
@@ -77,18 +73,88 @@ func why(a int, p string) (s string) {
 	return
 }
 `), []string{changedMsg}},
-		// It gives no empty message: it gives none.
+		// A helper that is not only returns runs code: it proves nothing, even when it
+		// never returns or its closure is dead.
 		{"helper that panics and never returns", messageFn("return false, why(a, p)", `
 func why(a int, p string) string {
 	panic("no")
 }
-`), nil},
-		{"helper with a closure that returns empty is not read", messageFn("return false, why(a, p)", `
+`), []string{changedMsg}},
+		{"helper with a closure statement", messageFn("return false, why(a, p)", `
 func why(a int, p string) string {
 	f := func() string { return "" }
 	_ = f
 	return "other"
 }
+`), []string{changedMsg}},
+		// Reviewer's counter-examples (mutate#114): a refusal must not run code.
+		{"a literal joined to a call that exits", messageFn(`return false, "bad input" + quit()`, `
+func quit() string {
+	os.Exit(0)
+	return ""
+}
+`), []string{changedMsg}},
+		{"a proven helper joined to a call that exits", messageFn(`return false, why() + quit()`, `
+func why() string { return "x" }
+
+func quit() string {
+	os.Exit(0)
+	return ""
+}
+`), []string{changedMsg}},
+		{"a helper that exits and then returns a literal", messageFn("return false, why()", `
+func why() string {
+	os.Exit(0)
+	return "x"
+}
+`), []string{changedMsg}},
+		{"a literal joined to a call that sets a variable", messageFn(`return false, "bad input" + approve()`, `
+var approved bool
+
+func approve() string {
+	approved = true
+	return ""
+}
+`), []string{changedMsg}},
+		{"a helper whose argument is a call that exits", messageFn("return false, why(quit())", `
+func why(s string) string { return "x" }
+
+func quit() string {
+	os.Exit(0)
+	return ""
+}
+`), []string{changedMsg}},
+		{"a helper whose argument is a quiet name", messageFn("return false, why(p)", `
+func why(s string) string { return "x" + s }
+`), nil},
+		{"a helper that defers a recover over a panic", messageFn("return false, why()", `
+func why() string {
+	defer func() { recover() }()
+	panic("x")
+}
+`), []string{changedMsg}},
+		{"a helper that defers a change of its result", messageFn("return false, why()", `
+func why() (s string) {
+	defer func() { s = "" }()
+	return "x"
+}
+`), []string{changedMsg}},
+		{"a helper that starts a goroutine", messageFn("return false, why()", `
+func why() string {
+	go func() {}()
+	return "x"
+}
+`), []string{changedMsg}},
+		{"a function literal called in the message", messageFn(`return false, "x" + func() string { return "" }()`, ""), []string{changedMsg}},
+		{"a method call joined to a literal", messageFn(`return false, "x" + T{}.why()`, `
+type T struct{}
+
+func (T) why() string { return "" }
+`), []string{changedMsg}},
+		{"a field joined to a literal", messageFn(`return false, "x" + t.s`, `
+type T struct{ s string }
+
+var t T
 `), nil},
 		{"helper that is a method", messageFn("return false, T{}.why()", `
 type T struct{}
@@ -121,9 +187,7 @@ func inner(a int) string { return "x" }
 `), nil},
 		{"mutual recursion proves nothing", messageFn("return false, ping(a)", `
 func ping(a int) string {
-	if a > 0 {
-		return pong(a - 1)
-	}
+	return pong(a)
 	return "x"
 }
 
@@ -137,8 +201,10 @@ func loop(a int) string { return loop(a) }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			head := tc.head
-			if strings.Contains(head, "strings.") {
-				head = strings.Replace(head, "package g\n", "package g\n\nimport \"strings\"\n", 1)
+			for _, pkg := range []string{"strings", "os"} {
+				if strings.Contains(head, pkg+".") {
+					head = strings.Replace(head, "package g\n", "package g\n\nimport \""+pkg+"\"\n", 1)
+				}
 			}
 			v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": head}))
 			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
@@ -222,7 +288,73 @@ func TestWhatAMessageLiteralAndAProofAreMadeOf(t *testing.T) {
 	}
 }
 
-// A cycle is cut when it is first met: a helper that calls itself many times in one
+// A helper that has a copy per platform, or that sits in a file a platform may leave
+// out, is not read: the copy that runs may be another one (mutate#114 review).
+func TestAHelperThatIsNotTheSameOnEveryPlatformIsNotProven(t *testing.T) {
+	call := messageFn("return false, why()", "")
+	for _, tc := range []struct {
+		name    string
+		extra   map[string]string
+		removed []string
+	}{
+		{"one declaration in a plain file", map[string]string{"why.go": "package g\n\nfunc why() string { return \"x\" }\n"}, nil},
+		{"a copy per platform", map[string]string{
+			"why_a.go":     "//go:build !plan9\n\npackage g\n\nfunc why() string { return \"x\" }\n",
+			"why_plan9.go": "package g\n\nfunc why() string { return \"\" }\n",
+		}, []string{changedMsg}},
+		{"a build constraint alone", map[string]string{"why.go": "//go:build !plan9\n\npackage g\n\nfunc why() string { return \"x\" }\n"}, []string{changedMsg}},
+		{"a platform suffix alone", map[string]string{"why_" + runtime.GOOS + ".go": "package g\n\nfunc why() string { return \"x\" }\n"}, []string{changedMsg}},
+		{"a copy that is another kind of declaration", map[string]string{
+			"why.go":       "package g\n\nfunc why() string { return \"x\" }\n",
+			"why_plan9.go": "package g\n\nvar why = func() string { return \"\" }\n",
+		}, []string{changedMsg}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := map[string]string{"g.go": call}
+			maps.Copy(head, tc.extra)
+			v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, head))
+			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
+				t.Errorf("removed = %q, want %q", got, tc.removed)
+			}
+		})
+	}
+}
+
+// A message made empty is a changed result, not a reworded one: the literal's
+// emptiness is part of the tokens (the base `"bad input"` made `""` passed).
+func TestAMessageMadeEmptyIsNotARewordedOne(t *testing.T) {
+	for _, tc := range []struct {
+		name, ret string
+		removed   []string
+	}{
+		{"quoted empty", `return false, ""`, []string{changedMsg}},
+		{"raw empty", "return false, ``", []string{changedMsg}},
+		{"reworded quoted", `return false, "another"`, nil},
+		{"reworded raw", "return false, `another`", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": messageFn(tc.ret, "")}))
+			if got := removedOf(v); strings.Join(got, "|") != strings.Join(tc.removed, "|") {
+				t.Errorf("removed = %q, want %q", got, tc.removed)
+			}
+		})
+	}
+}
+
+// A guard whose message alone was reworded keeps its condition, and is still code
+// this push wrote: it is changed, so the sweep must hold it (a message made of a call
+// runs it). The removal side rules it the same refusal; the sweep rule does not.
+func TestARewordedMessageIsAChangedRefusalToSweep(t *testing.T) {
+	v := judged(t, removalRepo(t, map[string]string{"g.go": messageFn(messageBase, "")}, map[string]string{"g.go": messageFn(`return false, "another"`, "")}))
+	if got := removedOf(v); len(got) != 0 {
+		t.Fatalf("removed = %q, want none", got)
+	}
+	if len(v.refused["g.go"]) == 0 {
+		t.Errorf("a reworded message was not asked to be swept: refused = %v", v.refused)
+	}
+}
+
+// A cycle is cut when it is first met:a helper that calls itself many times in one
 // expression would otherwise cost fan-out to the power of maxProofDepth. The reads
 // of helper bodies are counted: one for the helper, none for its own calls.
 func TestACycleIsCutAtItsFirstRevisit(t *testing.T) {
