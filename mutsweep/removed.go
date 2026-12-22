@@ -581,10 +581,8 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 			(r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
 	case *ast.CallExpr:
 		fn := calleeOf(r.info, x)
-		// A method is no stable declaration (it has a receiver), so it is refused below.
-		if fn == nil {
-			return false
-		}
+		// No callee (a func value, a conversion) is no key of decls; a method has a
+		// receiver, so it is no stable declaration: both are refused below.
 		fd := r.decls[fn]
 		if fd == nil || fd.Body == nil || seen[fd] || !r.stable[fd] {
 			return false
