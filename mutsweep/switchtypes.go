@@ -146,7 +146,9 @@ func staticZero(e ast.Expr, r fnResult, info *types.Info) bool {
 }
 
 // typedZero is zeroReturn read through the type checker: a clause that is nothing
-// but a return of values it shows to be the zero of each result.
+// but a return of values it shows to be the zero of each result. Unlike zeroReturn it
+// is not only called on what caseGuards admits (a test hands it any clause), so it
+// reads for itself that the clause has one statement and that it is a return.
 func typedZero(cc *ast.CaseClause, rs []fnResult, info *types.Info) bool {
 	if len(cc.Body) != 1 {
 		return false

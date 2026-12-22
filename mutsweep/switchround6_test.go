@@ -46,6 +46,10 @@ func TestAllowed(t *testing.T) {
 	if code, _, why := hookOn(t, work, "gitpush -u origin feature"); code != 0 {
 		t.Fatalf("the hook exited %d:\n%s", code, why)
 	}
+	// The exit says nothing of the verdict: read the verdict of the clause itself.
+	if got := sweepClause(t, bin, src, test); got.verdict != caught {
+		t.Errorf("verdict %q (%s), want %q", got.verdict, got.note, caught)
+	}
 }
 
 // The guards a nil could reach, asserted by the value they return.
@@ -82,15 +86,11 @@ func TestAFunctionWithNoResultHasNoResultValues(t *testing.T) {
 func TestAnUnresolvedResultTypeIsInvalidNotNil(t *testing.T) {
 	fset, f := parsed(t, "package g\n\nimport \"time\"\n\nfunc F() time.Duration { return 0 }\n")
 	fd := f.Decls[1].(*ast.FuncDecl)
-	for name, info := range map[string]*types.Info{"no view": nil} {
-		rs := resultsIn(fd.Type.Results, info)
-		if len(rs) != 1 || rs[0].typ != types.Typ[types.Invalid] {
-			t.Errorf("%s: results %v, want one of the invalid type", name, rs)
-		}
+	if rs := resultsIn(fd.Type.Results, nil); len(rs) != 1 || rs[0].typ != types.Typ[types.Invalid] {
+		t.Errorf("no view: results %v, want one of the invalid type", rs)
 	}
-	rs := resultsOf(fset, f, fd.Type.Results)
-	if len(rs) != 1 || rs[0].typ == nil {
-		t.Errorf("resultsOf = %v, want one with a type", rs)
+	if rs := resultsOf(fset, f, fd.Type.Results); len(rs) != 1 || rs[0].typ != types.Typ[types.Invalid] {
+		t.Errorf("resultsOf = %v, want one of the invalid type", rs)
 	}
 }
 
@@ -139,17 +139,25 @@ func TestATypedZeroClauseHoldsExactlyOneStatement(t *testing.T) {
 	}
 }
 
-// A clause of no statement has nothing to read: no zero return. It runs after the
-// test above on purpose: without the guard it indexes an empty body and panics, and
-// the test above has by then already reported the wrong value.
+// A clause of no statement has nothing to read: no zero return. Without the guard it
+// indexes an empty body and panics; the panic is taken here and reported as the wrong
+// value it is, so the verdict does not depend on which test runs first.
 func TestATypedZeroClauseOfNoStatementIsNoZeroReturn(t *testing.T) {
 	fset, f := parsed(t, "package g\n\nfunc F(n int) int {\n\tswitch n {\n\tcase 2:\n\t}\n\treturn 1\n}\n")
 	info := checkedInfo("g", fset, []*ast.File{f})
 	fd := f.Decls[0].(*ast.FuncDecl)
 	rs := resultsIn(fd.Type.Results, info)
 	cc := fd.Body.List[0].(*ast.SwitchStmt).Body.List[0].(*ast.CaseClause)
-	if typedZero(cc, rs, info) {
-		t.Error("a clause of no statement read as a zero return")
+	got := func() (zero bool) {
+		defer func() {
+			if recover() != nil {
+				zero = true
+			}
+		}()
+		return typedZero(cc, rs, info)
+	}()
+	if got {
+		t.Error("a clause of no statement read as a zero return (or was indexed past its end)")
 	}
 }
 
