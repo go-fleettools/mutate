@@ -168,7 +168,11 @@ func pushesIn(command, cwd string) []push {
 // unknown, and the floor refuses it instead of guessing.
 func readLine(command, cwd string) (out, floors []push) {
 	dir := cwd
+	// known: the directory exists now; lost: the reader cannot follow where the
+	// line is (a form outside modelledForms). A plain push is refused when the
+	// place is lost; a floor push when it is lost or does not exist yet.
 	known := true
+	lost := false
 	moved := ""
 	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
 	for _, seg := range splitSegments(strings.ReplaceAll(command, "\\\n", "")) {
@@ -176,8 +180,12 @@ func readLine(command, cwd string) (out, floors []push) {
 		named := namesGitpush(seg)
 		skip := false
 		assigned := false
+		gitEnv := false
 		for len(f) > 0 && isAssignment(f[0]) {
 			assigned = true
+			if strings.HasPrefix(strings.ToUpper(f[0]), "GIT_") {
+				gitEnv = true
+			}
 			if f[0] == skipEnv+"=1" {
 				skip = true
 			}
@@ -186,21 +194,31 @@ func readLine(command, cwd string) (out, floors []push) {
 		read := 0
 		isCd := false
 		if len(f) > 0 {
+			eff, onlyTime := unwrap(f)
 			switch {
-			case f[0] == "cd":
+			case len(eff) > 0 && eff[0] == "cd" && onlyTime:
 				isCd = true
-				if len(f) > 1 {
-					dir = resolveDir(dir, f[1])
+				if len(eff) > 1 {
+					dir = resolveDir(dir, eff[1])
 				}
-				if assigned || len(f) != 2 || !followable(f[1]) || !isDir(dir) {
+				if assigned || len(eff) != 2 || !followable(eff[1]) {
+					lost = true
+				}
+				// A directory that does not exist YET is not a lost one: the
+				// push is judged there and git says so.
+				if !isDir(dir) {
 					known = false
 				}
 			case filepath.Base(f[0]) == "gitpush":
 				read = 1
 				remote, rerr := remoteOf(f)
-				out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr})
+				// A plain push is judged where the reader thinks it is, and the
+				// reader may have lost the place (a subshell, pushd, a quoted
+				// `cd`, GIT_DIR=…): then it is refused like a floor push, never
+				// judged in the directory of the hook.
+				out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr, unknownDir: lost || gitEnv})
 			default:
-				if m := headMover(f); m != "" && moved == "" {
+				if m := headMover(eff); m != "" && moved == "" {
 					moved = "git " + m
 				}
 			}
@@ -211,13 +229,29 @@ func readLine(command, cwd string) (out, floors []push) {
 		// a `cd` to a directory that does not exist yet) loses it for the rest of the
 		// line, and a floor push whose directory is lost is refused.
 		if !isCd && (assigned || !modelled(seg, f)) {
-			known = false
+			lost = true
 		}
 		if named > read {
-			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: !known})
+			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: lost || !known || (len(f) > 0 && selectsDir(f))})
 		}
 	}
 	return out, floors
+}
+
+// floorDirs names the directories the floor pushes were judged in (the cwd of
+// the hook is not one of them after a `cd`), each once, in line order.
+func floorDirs(floors []push) string {
+	var dirs []string
+	for _, f := range floors {
+		seen := false
+		for _, d := range dirs {
+			seen = seen || d == f.dir
+		}
+		if !seen {
+			dirs = append(dirs, f.dir)
+		}
+	}
+	return strings.Join(dirs, ", ")
 }
 
 // followable reports whether a `cd` argument is a path the reader can resolve
@@ -255,6 +289,44 @@ var modelledFirst = map[string]bool{
 	"mkdir": true, "brief": true, "time": true, "nice": true, "nohup": true, "timeout": true,
 }
 
+// wrappers run the command that follows them: their own words (options, a
+// count, `--`) are skipped, and what they run is judged in turn. ⛔ A wrapper
+// is TRANSPARENT, never a licence: `brief -- find r -execdir gitpush o x \;`
+// and `timeout 60 make --directory=r …` run their programs somewhere the
+// reader cannot see, and the program behind the wrapper must be modelled.
+var wrappers = map[string]bool{"brief": true, "time": true, "nice": true, "nohup": true, "timeout": true}
+
+// wordOf is the word as the shell spells it once quotes and backslashes go,
+// lower-cased (APFS is case-insensitive).
+func wordOf(w string) string {
+	return strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(w))
+}
+
+// unwrap strips the leading wrappers and their options. onlyTime reports that
+// every wrapper was `time`, a shell keyword: the shell itself runs what follows,
+// so a `cd` behind it still moves the shell. Behind any other wrapper a `cd` is
+// a child process and moves nothing the line can use, which is not modelled.
+func unwrap(f []string) (eff []string, onlyTime bool) {
+	onlyTime = true
+	for len(f) > 0 && wrappers[wordOf(f[0])] {
+		if wordOf(f[0]) != "time" {
+			onlyTime = false
+		}
+		f = f[1:]
+		for len(f) > 0 {
+			w := f[0]
+			if w != "--" && !strings.HasPrefix(w, "-") && (w == "" || w[0] < '0' || w[0] > '9') {
+				break
+			}
+			f = f[1:]
+			if w == "--" {
+				break
+			}
+		}
+	}
+	return f, onlyTime
+}
+
 func modelled(seg string, f []string) bool {
 	if len(f) == 0 {
 		return strings.TrimSpace(seg) == ""
@@ -265,18 +337,31 @@ func modelled(seg string, f []string) bool {
 	if strings.Count(seg, `'`)%2 != 0 || strings.Count(seg, `"`)%2 != 0 || strings.ContainsAny(seg, "$`(){}") {
 		return false
 	}
-	first := strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(empty.Replace(f[0])))
-	if !modelledFirst[first] && filepath.Base(first) != "gitpush" {
+	eff, _ := unwrap(f)
+	if len(eff) == 0 {
 		return false
 	}
+	first := wordOf(empty.Replace(eff[0]))
+	if (!modelledFirst[first] || wrappers[first]) && filepath.Base(first) != "gitpush" {
+		return false
+	}
+	return true
+}
+
+// selectsDir reports whether a word of the segment makes the program run
+// somewhere else than the shell's directory (-C…, --git-dir…, --work-tree…,
+// --chdir…, --cwd…, --directory…). It concerns THAT segment only: `git -C r
+// commit` leaves the shell where it was, so a later plain push is not lost by
+// it, but a wrapped push in the same segment is.
+func selectsDir(f []string) bool {
 	for _, w := range f[1:] {
-		for _, sel := range []string{"-C", "--git-dir", "--work-tree", "--chdir", "--cwd"} {
+		for _, sel := range []string{"-C", "--git-dir", "--work-tree", "--chdir", "--cwd", "--directory"} {
 			if strings.HasPrefix(w, sel) {
-				return false
+				return true
 			}
 		}
 	}
-	return true
+	return false
 }
 
 // namesGitpush counts how many times a command line names gitpush, in any case
@@ -291,9 +376,44 @@ func namesGitpush(command string) int {
 
 // splitSegments cuts a command at its control operators. The two-character
 // operators go first, so `||` is not read as two pipes.
+//
+// ⛔ An operator inside quotes is text, not an operator: `sh -c 'cd W && gitpush o x'`
+// is ONE segment (the old cut made `cd W` and ` gitpush o x'` of it, and the
+// second looked like a plain push in the directory the reader still had). A
+// quote left open runs to the end of the line, and modelled refuses it.
 func splitSegments(command string) []string {
-	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
-	return strings.Split(r.Replace(command), "\x00")
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(command) {
+				cur.WriteByte(c)
+				i++
+				c = command[i]
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '\\' && i+1 < len(command):
+			cur.WriteByte(c)
+			i++
+			c = command[i]
+		case c == ';' || c == '|' || c == '\n' || (c == '&' && i+1 < len(command) && command[i+1] == '&'):
+			// The two-character operators are one cut: `||` is not two pipes.
+			if (c == '|' || c == '&') && i+1 < len(command) && command[i+1] == c {
+				i++
+			}
+			segs = append(segs, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	return append(segs, cur.String())
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -951,7 +1071,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			continue
 		}
 		if ps.unknownDir {
-			unjudgeable(ps, errors.New("this line names gitpush after a `cd` the hook cannot follow, so the directory it runs in is unknown"))
+			unjudgeable(ps, errors.New("this line names gitpush where the hook cannot follow the directory it runs in (a subshell, pushd, an assignment or GIT_* variable, a program that picks a directory, a `cd` it cannot resolve), so it is unknown"))
 			continue
 		}
 		// A guess at a push passes unjudged only on a proof that nothing is there.
@@ -1018,7 +1138,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
 		if floored {
 			fmt.Fprintln(stderr, "⛔ mutsweep gate: this line names gitpush through a form the hook does not parse (a wrapper, a")
-			fmt.Fprintln(stderr, "quoted or re-cased spelling), so it was judged as a push, in "+p.Cwd+". Run the push as a plain")
+			fmt.Fprintln(stderr, "quoted or re-cased spelling), so it was judged as a push, in "+floorDirs(floors)+". Run the push as a plain")
 			fmt.Fprintln(stderr, "`gitpush …` command to be judged precisely; "+skipEnv+" does not waive this.")
 			fmt.Fprintln(stderr)
 		}
