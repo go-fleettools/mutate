@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,15 +36,37 @@ func pkgInfo(dir, p string, fset *token.FileSet, f *ast.File) *types.Info {
 			strings.HasSuffix(n, "_test.go") || n == filepath.Base(p) {
 			continue
 		}
-		if fi, err := e.Info(); err != nil || fi.Size() > siblingBytes {
+		full := filepath.Join(where, n)
+		text := readSibling(full)
+		if text == nil {
 			continue
 		}
-		sib, err := parser.ParseFile(fset, filepath.Join(where, n), nil, parser.SkipObjectResolution)
+		sib, err := parser.ParseFile(fset, full, text, parser.SkipObjectResolution)
 		if err == nil && sib.Name.Name == f.Name.Name {
 			files = append(files, sib)
 		}
 	}
 	return checkedInfo(f.Name.Name, fset, files)
+}
+
+// readSibling is the content of the regular file at path, nil for anything else: a
+// symlink (whose target is outside what the directory holds and may have no end), a
+// device, a pipe, or a file over siblingBytes. The bound is on the bytes read, not on
+// a size looked at before, so no change between the check and the read can lift it.
+func readSibling(path string) []byte {
+	if li, err := os.Lstat(path); err != nil || !li.Mode().IsRegular() {
+		return nil
+	}
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer fh.Close()
+	text, err := io.ReadAll(io.LimitReader(fh, siblingBytes+1))
+	if err != nil || len(text) > siblingBytes {
+		return nil
+	}
+	return text
 }
 
 // checkedInfo type-checks files and returns what it recorded, nil when the checker
