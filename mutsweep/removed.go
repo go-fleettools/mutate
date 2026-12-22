@@ -731,7 +731,8 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	// no parameter is it.
 	id, _ := f.X.(*ast.Ident)
 	v := r.info.Uses[id]
-	if !r.isParam(fd, v) {
+	spelled := r.paramSpelling(fd, v)
+	if spelled == nil {
 		return false
 	}
 	// The name is looked up in the parameter's own type; a name nothing declares is nil.
@@ -741,7 +742,53 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	typ, pkg := varType(v)
 	m, _, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
 	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true) &&
-		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v)
+		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v) &&
+		r.namedAsItself(spelled, typ) && r.namedAsItself(r.recvSpelling(m), typ)
+}
+
+// recvSpelling is the receiver type as the declaration of the method m writes it; nil
+// for anything that is no method a file of the package declares.
+func (r *resolver) recvSpelling(m types.Object) ast.Expr {
+	var pos token.Pos // no declaration is named at it
+	if fn, ok := m.(*types.Func); ok {
+		pos = fn.Pos()
+	}
+	for _, f := range r.files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Pos() == pos {
+				return fd.Recv.List[0].Type
+			}
+		}
+	}
+	return nil
+}
+
+// namedAsItself says whether the type expression e, as written, names the very type
+// that typ is, or a pointer to it, by that type's own name: no alias stands between,
+// since a file the build leaves out may declare an alias another way, and the method
+// found for typ is then another one on that platform. An expression that is no name,
+// optionally a pointer or an instantiation, is not shown to be it.
+func (r *resolver) namedAsItself(e ast.Expr, typ types.Type) bool {
+	t := types.Unalias(typ)
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	n, _ := t.(*types.Named)
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.Ident:
+			tn, _ := r.info.Uses[x].(*types.TypeName)
+			return n != nil && tn != nil && !tn.IsAlias() && tn == n.Obj()
+		default:
+			return false
+		}
+	}
 }
 
 // objType is the type of a variable or a function; of anything else, nil included, the
@@ -766,24 +813,25 @@ func varType(v types.Object) (types.Type, *types.Package) {
 	return types.Typ[types.Invalid], nil
 }
 
-// isParam says whether v is the receiver or one of the parameters fd declares (a result
-// is not one: it is assigned to).
-func (r *resolver) isParam(fd *ast.FuncDecl, v types.Object) bool {
+// paramSpelling is the type expression, as written, of the receiver or of the parameter
+// fd declares that is v (a result is not one: it is assigned to); nil when v is none.
+// A nil v matches no name, a blank one included, which the checker defines as a
+// variable: were it to match, the invalid type of nil has no method, and the lookup
+// in it finds nil, which alwaysDeclared refuses.
+func (r *resolver) paramSpelling(fd *ast.FuncDecl, v types.Object) ast.Expr {
 	for _, fl := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
 		if fl == nil {
 			continue
 		}
 		for _, field := range fl.List {
 			for _, n := range field.Names {
-				// A blank name has no definition, and nil equals it: ownMethod finds
-				// no method in the type of nil.
 				if r.info.Defs[n] == v {
-					return true
+					return field.Type
 				}
 			}
 		}
 	}
-	return false
+	return nil
 }
 
 // changes says whether body assigns to the variable v, or takes its address.
@@ -1040,8 +1088,12 @@ func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]i
 			}
 			// A declaration of the caller's own file runs wherever the caller is built:
 			// any other declaration of its key there would not compile, so no other copy
-			// runs with this caller. One of another file is not shown to be the one that
-			// runs when a file the build leaves out may mean its name or type otherwise.
+			// runs with this caller. That holds for a function by its name, and for a
+			// method because ownMethod follows one only when its receiver, and the type
+			// the call is made on, are written as the type's own name: a key that spells
+			// an alias, which a platform may mean otherwise, is never followed. One of
+			// another file is not shown to be the one that runs when a file the build
+			// leaves out may mean its name or type otherwise.
 			copies := []*fnRefusals{c}
 			if c.file != queue[0].file {
 				if c.shadowed {
