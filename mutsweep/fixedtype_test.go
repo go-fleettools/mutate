@@ -72,7 +72,7 @@ func TestATypeIsFixedOnlyWhereEveryPlatformDeclaresItTheSame(t *testing.T) {
 		if obj == nil {
 			t.Fatalf("no %s", tc.name)
 		}
-		got = r.fixedType(obj.Type(), 0, tc.top)
+		got = r.fixedType(obj.Type(), 0, tc.top, false)
 		if got != tc.want {
 			t.Errorf("fixedType(%s, top=%v) = %v, want %v", tc.name, tc.top, got, tc.want)
 		}
@@ -83,7 +83,7 @@ func TestATypeIsFixedOnlyWhereEveryPlatformDeclaresItTheSame(t *testing.T) {
 		name string
 		want bool
 	}{{"A3", true}, {"A20", false}} {
-		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, true); got != tc.want {
+		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, true, false); got != tc.want {
 			t.Errorf("fixedType(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -148,7 +148,7 @@ func TestATypeDeclaredThroughAnotherThatAPlatformDeclaresOtherwiseIsNotFixed(t *
 		{"vD", false}, // D names T1, which is not
 		{"vQ", true},  // a chain whose every link is
 	} {
-		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, true); got != tc.want {
+		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, true, false); got != tc.want {
 			t.Errorf("fixedType(%s) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -181,7 +181,7 @@ func TestAPredeclaredTypeIsFixedUnlessAFileDeclaresItsName(t *testing.T) {
 		{"vE", true, false}, // the type a method is looked up in: an interface has methods no declaration shows
 		{"vS", true, true},
 	} {
-		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, tc.top); got != tc.want {
+		if got := r.fixedType(pkg.Scope().Lookup(tc.name).Type(), 0, tc.top, false); got != tc.want {
 			t.Errorf("fixedType(%s, top=%v) = %v, want %v", tc.name, tc.top, got, tc.want)
 		}
 	}

@@ -129,6 +129,303 @@ type ref struct {
 	// results (bodyShape): what sameBody compares when a function gained results.
 	skel string
 	rets []retRes
+	// outCall and outArgs say the block is nothing but a call of a plain function of
+	// the package on identifiers, `return f(a, b)` or `f(a, b)`; plain says the block
+	// could be carried into a function of its own unchanged (outlinable). Both are
+	// what the outlined body of a refusal is judged on (see outlined).
+	outCall string
+	outArgs []string
+	plain   bool
+	// bind is what every identifier of the block is bound to (bindOf), when the
+	// checker answered for the package and the block is plain; argKeys is what each
+	// argument of outCall is, when the block is a call of one.
+	bind    []string
+	argKeys []string
+	// callee says the checker resolved the call of outCall to a function of the
+	// package declared at its top level, not to a local, a parameter, a field or an
+	// import: the name alone says nothing of what a call runs.
+	callee bool
+}
+
+// typeKey spells a type with its packages' full paths: two types are the same when
+// their spellings are.
+func typeKey(t types.Type) string {
+	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
+}
+
+// localKey is what a variable that a function takes or declares outside a block is:
+// its name and its type.
+func localKey(obj types.Object) string {
+	return "l:" + obj.Name() + ":" + typeKey(obj.Type())
+}
+
+// argsMatch says each argument key (argKeysOf) is the parameter key (paramKeys) in
+// the same place: the same variable name and the same type. A type the checker could
+// not give (a variable of an import's type: the checker reads no imports) is the
+// parameter's only when that is a predeclared basic type: the call compiles, and a
+// typed value is assignable to a basic type only when it is that type.
+func argsMatch(args, params []string) bool {
+	if len(args) != len(params) {
+		return false
+	}
+	for i, a := range args {
+		an, at, _ := strings.Cut(strings.TrimPrefix(a, "l:"), ":")
+		pn, pt, _ := strings.Cut(strings.TrimPrefix(params[i], "l:"), ":")
+		if !strings.HasPrefix(a, "l:") || !strings.HasPrefix(params[i], "l:") || an != pn {
+			return false
+		}
+		if at == pt && !strings.Contains(at, "invalid type") {
+			continue
+		}
+		tn, ok := types.Universe.Lookup(pt).(*types.TypeName)
+		if !ok || !strings.Contains(at, "invalid type") || strings.Contains(pt, "invalid type") {
+			return false
+		}
+		if _, isBasic := tn.Type().(*types.Basic); !isBasic {
+			return false
+		}
+	}
+	return true
+}
+
+// bindOf is, for each identifier of n (a block of fd) in source order, what the parser
+// resolved it to: a name declared inside [lo, hi) ("in:"); a variable of fd declared
+// outside it ("l:"), when it is one of params (the parameters of the function the block
+// is carried into; nil: any), else "!", which no argument carries in; anything else
+// ("f:": package level, universe, import, field, method). Two blocks with the same
+// tokens and the same bindings read and write the same things, whichever side of a
+// move they are on: it needs no checker, so the base side, which is not checked, has
+// it too. A name that the base binds to a local of its function and the callee to a
+// package variable of that name (a shadowing) differs: "l:" against "f:".
+func bindOf(n ast.Node, fd *ast.FuncDecl, lo, hi token.Pos, params map[*ast.Object]bool) []string {
+	fdLo, fdHi := fd.Pos(), fd.End()
+	var out []string
+	ast.Inspect(n, func(m ast.Node) bool {
+		id, ok := m.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		switch obj := id.Obj; {
+		case obj == nil || obj.Pos() < fdLo || obj.Pos() >= fdHi:
+			out = append(out, "f:"+id.Name)
+		case obj.Pos() >= lo && obj.Pos() < hi:
+			out = append(out, "in:"+id.Name)
+		case params == nil || params[obj]:
+			out = append(out, "l:"+id.Name)
+		default:
+			out = append(out, "!"+id.Name)
+		}
+		return true
+	})
+	return out
+}
+
+// paramSet is the parameters of fd, as the parser resolved them.
+func paramSet(fd *ast.FuncDecl) map[*ast.Object]bool {
+	set := map[*ast.Object]bool{}
+	for _, f := range fd.Type.Params.List {
+		for _, n := range f.Names {
+			if n.Obj != nil {
+				set[n.Obj] = true
+			}
+		}
+	}
+	return set
+}
+
+// paramKeys is what each parameter of fd is, in order, by name and type: nil when
+// there is no checker.
+func (r *resolver) paramKeys(fd *ast.FuncDecl) []string {
+	if r == nil || r.info == nil {
+		return nil
+	}
+	var keys []string
+	for _, f := range fd.Type.Params.List {
+		for _, n := range f.Names {
+			if obj := r.info.Defs[n]; obj != nil {
+				keys = append(keys, localKey(obj))
+			}
+		}
+	}
+	return keys
+}
+
+// argKeysOf is what each identifier that the block `return f(a, b)` passes is: the
+// local variable it names, by name and type, or "!" when it is anything else.
+func (r *resolver) argKeysOf(b *ast.BlockStmt, args []string) []string {
+	if r == nil || r.info == nil || len(args) == 0 {
+		return nil
+	}
+	c := b.List[0].(*ast.ReturnStmt).Results[0].(*ast.CallExpr)
+	var out []string
+	for _, a := range c.Args {
+		id := a.(*ast.Ident)
+		obj := r.info.Uses[id]
+		if v, ok := obj.(*types.Var); ok && !v.IsField() && v.Parent() != v.Pkg().Scope() {
+			out = append(out, localKey(v))
+		} else {
+			out = append(out, "!"+id.Name)
+		}
+	}
+	return out
+}
+
+// calleeOf says the call that the block `return f(a, b)` makes is a call of a function
+// declared at the top level of the package, as the checker resolved the name: a local
+// closure, a parameter or a field of that name is another thing, and the package
+// function of that name may then be a decoy nothing calls. False without a checker.
+func (r *resolver) calleeOf(b *ast.BlockStmt) bool {
+	if r == nil || r.info == nil {
+		return false
+	}
+	c := b.List[0].(*ast.ReturnStmt).Results[0].(*ast.CallExpr)
+	fn, ok := r.info.Uses[c.Fun.(*ast.Ident)].(*types.Func)
+	return ok && fn.Pkg() != nil && fn.Pkg().Scope().Lookup(fn.Name()) == types.Object(fn)
+}
+
+// footOf is the variable an expression reads or writes through: the identifier at the
+// foot of a chain of selectors, indexes, dereferences and parentheses, or nil.
+func footOf(e ast.Expr) *ast.Ident {
+	for {
+		switch x := e.(type) {
+		case *ast.Ident:
+			return x
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.ParenExpr:
+			e = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+// takesParamAddr says the block of fd takes the address of one of its parameters by
+// calling, or binding, a method that needs a pointer receiver on it: the write the
+// method makes lands on the parameter, a copy of what the caller passed.
+func (r *resolver) takesParamAddr(fd *ast.FuncDecl) bool {
+	if r == nil || r.info == nil {
+		return false
+	}
+	params := paramSet(fd)
+	found := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		// Another node gives a nil selector, which selects nothing: sel is nil.
+		se, _ := n.(*ast.SelectorExpr)
+		sel := r.info.Selections[se]
+		if sel == nil || sel.Kind() != types.MethodVal || sel.Indirect() {
+			return !found
+		}
+		// A method value always selects a *types.Func.
+		fn := sel.Obj().(*types.Func)
+		if rv := fn.Type().(*types.Signature).Recv(); rv != nil {
+			if _, ptr := rv.Type().(*types.Pointer); ptr {
+				if id := footOf(se.X); id != nil && id.Obj != nil && params[id.Obj] {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// outCallOf is the function a block calls and the identifiers it passes, when the
+// block is exactly one such call, returned; "" otherwise. A call that is not returned
+// makes the block no refusal at all, so no refusal of the head is of that shape.
+func outCallOf(b *ast.BlockStmt) (string, []string) {
+	if len(b.List) != 1 {
+		return "", nil
+	}
+	s, ok := b.List[0].(*ast.ReturnStmt)
+	if !ok || len(s.Results) != 1 {
+		return "", nil
+	}
+	c, ok := s.Results[0].(*ast.CallExpr)
+	if !ok || c.Ellipsis.IsValid() {
+		return "", nil
+	}
+	fn, ok := c.Fun.(*ast.Ident)
+	if !ok {
+		return "", nil
+	}
+	var args []string
+	for _, a := range c.Args {
+		id, ok := a.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			return "", nil
+		}
+		args = append(args, id.Name)
+	}
+	return fn.Name, args
+}
+
+// outlinable says whether the statements of b mean the same in a function of their
+// own, given the names they use: no bare return (it returns the named results of the
+// function it is in), no defer, no recover, no jump out of the block, and no function
+// literal that could close over what is not passed on, and no write to a variable
+// declared outside the block (an assignment, an increment, a range into it, or its
+// address taken): carried into a function, the write lands on a copy.
+func outlinable(b *ast.BlockStmt) bool {
+	ok := true
+	lo, hi := b.Pos(), b.End()
+	outer := func(e ast.Expr) bool {
+		id := footOf(e)
+		return id != nil && id.Name != "_" && id.Obj != nil && (id.Obj.Pos() < lo || id.Obj.Pos() >= hi)
+	}
+	ast.Inspect(b, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ReturnStmt:
+			ok = ok && len(x.Results) > 0
+		case *ast.DeferStmt, *ast.BranchStmt, *ast.LabeledStmt, *ast.FuncLit:
+			ok = false
+		case *ast.Ident:
+			ok = ok && x.Name != "recover"
+		case *ast.AssignStmt:
+			if x.Tok != token.DEFINE {
+				for _, l := range x.Lhs {
+					ok = ok && !outer(l)
+				}
+			}
+		case *ast.IncDecStmt:
+			ok = ok && !outer(x.X)
+		case *ast.RangeStmt:
+			// `for k := range` declares k inside the block, so only `=` can name an
+			// outer variable; footOf of an absent key or value is nil, which is no one.
+			ok = ok && !outer(x.Key) && !outer(x.Value)
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				ok = ok && !outer(x.X)
+			}
+		}
+		return ok
+	})
+	return ok
+}
+
+// paramsOf is the names of the parameters of fd in order, or nil when fd has a
+// receiver, type parameters, a variadic parameter, or a parameter with no name.
+func paramsOf(fd *ast.FuncDecl) []string {
+	if fd.Recv != nil || fd.Type.TypeParams != nil {
+		return nil
+	}
+	var out []string
+	for _, f := range fd.Type.Params.List {
+		if _, v := f.Type.(*ast.Ellipsis); v || len(f.Names) == 0 {
+			return nil
+		}
+		for _, n := range f.Names {
+			if n.Name == "_" {
+				return nil
+			}
+			out = append(out, n.Name)
+		}
+	}
+	return out
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -170,6 +467,18 @@ type fnRefusals struct {
 	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
+	// body is the function's block as tokens, and params its parameter names in order
+	// (nil when it has none that are all named): what an outlined refusal is judged on.
+	body   string
+	params []string
+	// bind and paramKeys are what its block's identifiers and its parameters are bound
+	// to (bindOf, paramKeys); nil without a checker.
+	bind      []string
+	paramKeys []string
+	// typed says the checker read this function's file, so that paramKeys and addr are
+	// answers; addr says its block takes the address of a parameter, which a method
+	// call does when it needs a pointer receiver (takesParamAddr).
+	typed, addr bool
 	// shadowed says that a file the build leaves out declares something that this
 	// name or its receiver type could mean on another platform, beyond a copy of the
 	// same key (see shadows): a call from another file is not shown to run it.
@@ -598,7 +907,7 @@ func (r *resolver) typeFixed(t types.Type, depth int) bool {
 	case *types.Basic, *types.TypeParam:
 		return true
 	case *types.Named, *types.Alias:
-		return r.fixedType(t, depth+1, false)
+		return r.fixedType(t, depth+1, false, false)
 	case *types.Pointer:
 		return r.typeFixed(t.Elem(), depth+1)
 	case *types.Slice:
@@ -642,7 +951,10 @@ func (r *resolver) predeclaredFixed(obj types.Object, top bool) bool {
 // built file, from always built declarations only, and the type the method is looked
 // up in embeds nothing, so no promoted method can stand in for one that a platform
 // does not declare. A type parameter is the argument of a type, never its methods.
-func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
+// embedOK lets the type the method is looked up in embed: for a method that type
+// declares itself, found at depth 0 of the lookup, an embedded field is no candidate
+// that could stand in for it, a shallower name wins.
+func (r *resolver) fixedType(t types.Type, depth int, top, embedOK bool) bool {
 	if depth > 16 {
 		return false
 	}
@@ -650,12 +962,12 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 	case *types.TypeParam:
 		return !top
 	case *types.Pointer:
-		return r.fixedType(t.Elem(), depth+1, top)
+		return r.fixedType(t.Elem(), depth+1, top, embedOK)
 	case *types.Alias:
 		if t.Obj().Pkg() == nil {
 			return r.predeclaredFixed(t.Obj(), top)
 		}
-		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top)
+		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top, embedOK)
 	case *types.Named:
 		if t.Obj().Pkg() == nil {
 			return r.predeclaredFixed(t.Obj(), top)
@@ -664,7 +976,7 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 			return false
 		}
 		for i := range t.TypeArgs().Len() {
-			if !r.fixedType(t.TypeArgs().At(i), depth+1, false) {
+			if !r.fixedType(t.TypeArgs().At(i), depth+1, false, false) {
 				return false
 			}
 		}
@@ -675,7 +987,9 @@ func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
 		case *types.Struct:
 			for i := range u.NumFields() {
 				if u.Field(i).Embedded() {
-					return false
+					if !embedOK {
+						return false
+					}
 				}
 			}
 		case *types.Interface:
@@ -738,11 +1052,14 @@ func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
 	spelled := r.paramSpelling(fd, v)
 	// The name is looked up in the parameter's own type; a name nothing declares is nil.
 	// A field of function type is found too, and callee then finds no function for it.
-	// fixedType of that type refuses an interface, a type parameter and a type that
-	// embeds a field, so the method found is never promoted nor an interface's.
+	// fixedType of that type refuses an interface and a type parameter, and a type that
+	// embeds a field unless the method is declared on the type itself (index length 1):
+	// the method found is then never promoted nor an interface's.
 	typ, pkg := varType(v)
-	m, _, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
-	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true) &&
+	m, index, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
+	// A method found at index length 1 is declared on the type itself: no embedded
+	// field's method, promoted from deeper, can stand in for it.
+	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true, len(index) == 1) &&
 		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v) &&
 		r.namedPlain(spelled) && r.namedPlain(r.recvSpelling(m))
 }
@@ -943,9 +1260,12 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 	if res != nil {
 		fset, f = res.fset, res.files[path.Join(dir, name)]
 	}
+	// bres is the resolver when the checker read this very file, and nil when the
+	// file was parsed here (a file the build leaves out): its names are bound to nothing.
+	bres := res
 	if f == nil {
 		var err error
-		fset = token.NewFileSet()
+		fset, bres = token.NewFileSet(), nil
 		if f, err = parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments); err != nil {
 			return nil, err
 		}
@@ -977,6 +1297,10 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			}
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
+			fr.body = bodyTokens(fset, src, fd.Body)
+			fr.params = paramsOf(fd)
+			fr.paramKeys, fr.bind = bres.paramKeys(fd), bindOf(fd.Body, fd, fd.Body.Pos(), fd.Body.End(), paramSet(fd))
+			fr.typed, fr.addr = bres != nil && bres.info != nil, bres.takesParamAddr(fd)
 			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
 		}
 	}
@@ -989,8 +1313,10 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			continue // a guard that cannot fire refuses nothing
 		}
 		fr, in := out[packageLevel], ""
+		var encl *ast.FuncDecl
 		for _, fd := range decls {
 			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
+				encl = fd
 				fr = get(funcKey(fd), fd.Name.Name)
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
@@ -999,7 +1325,16 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			}
 		}
 		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
+		oc, oa := outCallOf(ifs.Body)
+		rf := ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, oc, oa, outlinable(ifs.Body), nil, nil, false}
+		if rf.plain && encl != nil {
+			rf.bind = bindOf(ifs.Body, encl, ifs.Body.Pos(), ifs.Body.End(), nil)
+		}
+		if oc != "" {
+			rf.argKeys = bres.argKeysOf(ifs.Body, oa)
+			rf.callee = bres.calleeOf(ifs.Body)
+		}
+		fr.refs = append(fr.refs, rf)
 	}
 	return out, nil
 }
@@ -1202,6 +1537,41 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	return gone
 }
 
+// outlined says whether the head refusal h is the base refusal b with its block carried
+// into a function of its own: the same condition; h's block is only a call of a plain
+// function of the same file that the base did not have and no other file of the head
+// declares; that function's parameters are the names it is called with, in order; and
+// its whole block is b's block token for token, which b can be carried into (no bare
+// return, defer, jump or closure). The condition still refuses, and what it did still
+// runs, in the same order and on the same values.
+func outlined(file string, b, h ref, base, head pkgFuncs) bool {
+	if b.cond != h.cond || h.outCall == "" || !b.plain {
+		return false
+	}
+	c := head[file][h.outCall]
+	if c == nil || base[file][h.outCall] != nil || c.body != b.body || !slices.Equal(c.params, h.outArgs) {
+		return false
+	}
+	// Without the checker nothing says which function the call runs, what a parameter
+	// is typed as, or whether the body writes through one: no move is accepted then.
+	// The name alone is not the function either: it must resolve to the top-level one.
+	if !h.callee || !c.typed || c.addr {
+		return false
+	}
+	// The same tokens must mean the same things: every name of the body is bound to
+	// what it was bound to in the guard, a parameter being the variable the call passes
+	// for it, of the type of that variable.
+	if len(b.bind) == 0 || !slices.Equal(b.bind, c.bind) || !argsMatch(h.argKeys, c.paramKeys) {
+		return false
+	}
+	for f, fns := range head {
+		if f != file && fns[h.outCall] != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
 	var pool []ref // the refusals of functions the base did not have
@@ -1234,6 +1604,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		for _, b := range was.refs {
 			switch {
 			case take(&spare, func(r ref) bool { return r.cond == b.cond && sameBody(b, r) }):
+			case take(&spare, func(r ref) bool { return outlined(file, b, r, base, head) }):
 			case helped[b.cond] > 0:
 				helped[b.cond]--
 			default:

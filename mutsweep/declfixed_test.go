@@ -115,7 +115,9 @@ func TestASelectorCallIsFollowedOnlyOnTheReceiverOfTheMethodItIsIn(t *testing.T)
 		{"the receiver redeclared in the scope of the parameters, which the checker reads as an assignment", "type S struct{}\n\n", "s S", "", "\ts := S{}\n\treturn s.check(n)\n", nil, declWant},
 		{"the name of the receiver redeclared in an inner scope, the call outside it", "type S struct{}\n\n", "s S", "", "\t{\n\t\ts := S{}\n\t\t_ = s\n\t}\n\treturn s.check(n)\n", nil, ""},
 		{"a variable of the package", "type S struct{}\n\nvar pv S\n\n", "s S", "", "\treturn pv.check(n)\n", nil, declWant},
-		{"a receiver that embeds a type", "type E struct{}\n\ntype S struct{ E }\n\n", "s S", "", "\treturn s.check(n)\n", nil, declWant},
+		// check is declared on S itself, at depth 0 of the lookup: no embedded field,
+		// whatever a platform declares it as, can stand in for it.
+		{"a receiver that embeds a type, the method its own", "type E struct{}\n\ntype S struct{ E }\n\n", "s S", "", "\treturn s.check(n)\n", nil, ""},
 		{"a receiver of a type declared through another that a platform declares otherwise", "type S T0\n\ntype T0 T1\n\n", "s S", "", "\treturn s.check(n)\n",
 			files{"t_a.go": declFile(notg, "type T1 struct{}\n"), "t_b.go": declFile(tag, "type T1 struct{ a int }\n")}, declWant},
 		{"a signature with a type that a platform declares otherwise", "type S struct{}\n\n", "s S", ", w W", "\treturn s.check(n, W{})\n",
