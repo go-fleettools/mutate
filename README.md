@@ -925,8 +925,23 @@ reason without rewriting history.
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as
   an edit (the new one is swept and must be held, the deletion is not seen);
-* a callee is found by name among the package's functions, so two methods of one
-  name are one candidate (this errs toward allowing);
+* a call is followed to the one declaration the type checker resolves it to, in
+  the package's built files: a bare call to a plain function, a selector call
+  (`e.helper()`) to a method, by receiver and name. What it cannot show is
+  followed to nothing, so a guard moved there is a removal (a trailer answers
+  it): a method of an imported type or variable, an interface method, a func
+  field, a method promoted through an embedded field, a local closure or an
+  element of a local, and every selector call of a package whose checker fails
+  or is over its time budget (a type error elsewhere in the package does not
+  matter). A function with one copy per platform is answered for only by what
+  EVERY copy holds: each copy, whether the native build includes it or a file
+  the build leaves out, must keep the guard, or the guard is read as removed.
+  A name that another platform declares as something other than a function (a
+  variable, a constant, a type) is not followed either. A copy in a file of
+  another package name is another declaration and answers for nothing. The
+  counters are per declaration. What a function that vanished held
+  is netted against what a new function holds before it is called new, so a
+  rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);
