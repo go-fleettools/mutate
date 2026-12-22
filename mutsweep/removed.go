@@ -581,8 +581,9 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 			(r.nonEmptyString(x.X, depth, seen) || r.nonEmptyString(x.Y, depth, seen))
 	case *ast.CallExpr:
 		fn := calleeOf(r.info, x)
-		// No callee (a func value, a conversion) is no key of decls; a method has a
-		// receiver, so it is no stable declaration: both are refused below.
+		if fn == nil || fn.Type().(*types.Signature).Recv() != nil {
+			return false
+		}
 		fd := r.decls[fn]
 		if fd == nil || fd.Body == nil || seen[fd] || !r.stable[fd] {
 			return false
@@ -600,8 +601,11 @@ func (r *resolver) nonEmptyString(e ast.Expr, depth int, seen map[*ast.FuncDecl]
 		next[fd] = true
 		// The body is return statements and nothing else (no defer, no go, no
 		// assignment, no call statement), each returning a string shown never empty.
-		// Nothing else in it can run. (A function with a result has at least one
-		// statement, or it does not type-check.)
+		// A body with none proves nothing (the checker is not stopped by a missing
+		// return). Nothing else in it can run.
+		if len(fd.Body.List) == 0 {
+			return false
+		}
 		for _, st := range fd.Body.List {
 			ret, ok := st.(*ast.ReturnStmt)
 			if !ok || len(ret.Results) != 1 || !r.nonEmptyString(ret.Results[0], depth+1, next) {
@@ -1741,7 +1745,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 							res.decls[fn] = fd
 							// One declaration in every file, built or not, and in a file
 							// every platform builds: the body read is the body that runs.
-							res.stable[fd] = fd.Recv == nil && copies[fd.Name.Name] == 1 &&
+							res.stable[fd] = copies[fd.Name.Name] == 1 &&
 								res.always[path.Join(dir, path.Base(n))]
 						}
 						if k := funcKey(fd); per[k] == 1 {

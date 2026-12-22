@@ -161,6 +161,20 @@ type T struct{}
 
 func (T) why() string { return "other" }
 `), []string{changedMsg}},
+		// The method shares its name with one plain function, so the name is declared
+		// once: only the receiver tells it is not that function.
+		{"method named like the only plain function", messageFn("return false, T{}.why()", `
+type T struct{}
+
+func (T) why() string { return "other" }
+
+func why() string { return "plain" }
+`), []string{changedMsg}},
+		// The checker is not stopped by a missing return; a body with no statement
+		// proves nothing.
+		{"helper with an empty body", messageFn("return false, why()", `
+func why() string {}
+`), []string{changedMsg}},
 		{"helper that is a func value", messageFn("return false, why()", `
 var why = func() string { return "other" }
 `), []string{changedMsg}},
