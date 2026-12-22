@@ -111,12 +111,11 @@ func conversionOrNew(c *ast.CallExpr, info *types.Info) bool {
 	if info.Types[c.Fun].IsType() {
 		return true
 	}
-	id, ok := ast.Unparen(c.Fun).(*ast.Ident)
-	if !ok {
-		return false
+	if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok {
+		b, isBuiltin := info.Uses[id].(*types.Builtin)
+		return isBuiltin && b.Name() == "new"
 	}
-	b, isBuiltin := info.Uses[id].(*types.Builtin)
-	return isBuiltin && b.Name() == "new"
+	return false
 }
 
 // paramsAt is the parameters of the innermost function that holds pos, by object: the
@@ -140,8 +139,8 @@ func paramsAt(f *ast.File, pos token.Pos, info *types.Info) map[types.Object]boo
 		}
 		return true
 	})
-	if ft == nil || ft.Params == nil {
-		return params
+	if ft == nil {
+		return params // pos is outside every function; a parsed FuncType always has Params
 	}
 	for _, fld := range ft.Params.List {
 		for _, id := range fld.Names {
@@ -196,10 +195,7 @@ func neverNilConstructor(e ast.Expr, info *types.Info) bool {
 	}
 	// The imports are not read (noImports), so the call itself is unresolved: the
 	// package it names is, by the import the file declares.
-	x, ok := ast.Unparen(sel.X).(*ast.Ident)
-	if !ok {
-		return false
-	}
+	x, _ := ast.Unparen(sel.X).(*ast.Ident) // nil if it is not a name: Uses[nil] holds nothing
 	pn, ok := info.Uses[x].(*types.PkgName)
 	if !ok {
 		return false

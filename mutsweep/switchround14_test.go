@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -177,6 +179,83 @@ func TestTheCacheBoundIsTheFirstSiblingFilesPlusOneNames(t *testing.T) {
 	if runs := pkgInfoRuns.Load() - before; runs != 2 {
 		t.Errorf("a file beyond the bound ran the package read %d times for 2 questions, want one each", runs)
 	}
+}
+
+// answers asks guardsIn about src under a deferred recover, so a mutant that makes the
+// question panic is a named failure, not a crash of the test binary.
+func fallbackOf(t *testing.T, name, src string) (has bool) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: guardsIn failed to answer: %v", name, r)
+		}
+	}()
+	gs, err := guardsIn("x", "x.go", []byte(src), false)
+	if err != nil || len(gs) != 1 {
+		t.Fatalf("%s: %d guards, err %v", name, len(gs), err)
+	}
+	return gs[0].altFrom != ""
+}
+
+const shapeHead = "package g\n\nimport \"errors\"\n\ntype P struct{ n int }\ntype T2 struct{}\n\nfunc (T2) mk() error { return nil }\nfunc mk() error     { return nil }\nfunc h()            {}\n\nvar pz = P{}\nvar t2 T2\nvar holder struct{ in T2 }\nvar _ = errors.New\n\n"
+
+// Each shape decides whether a default keeps its fallback mutant (it is shown to
+// differ from the zero) or is not judged (it may be the zero): a statement before the
+// return that is no plain declaration, a conversion or `new` that runs nothing, a
+// function, a typed value in an interface, and every call that is not a sentinel.
+func TestEachShapeOfADefaultDecidesWhetherItKeepsItsMutant(t *testing.T) {
+	for _, tt := range []struct {
+		name, fn string
+		fallback bool
+	}{
+		{"a const before the return", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\tconst k = 1\n\t\treturn *new(P)\n\t}\n}\n", true},
+		{"a type before the return", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\ttype Q int\n\t\treturn *new(P)\n\t}\n}\n", true},
+		{"an assignment before the return", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\tvar z P\n\t\tz = P{n: 1}\n\t\treturn z\n\t}\n}\n", true},
+		{"a conversion runs nothing", "func F(s string) int64 {\n\tswitch s {\n\tdefault:\n\t\tz := int64(0)\n\t\treturn z\n\t}\n}\n", false},
+		{"new runs nothing", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\tz := new(P)\n\t\treturn *z\n\t}\n}\n", false},
+		{"a call of the package runs code", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\tz := mk()\n\t\treturn *new(P)\n\t}\n}\n", true},
+		{"a function of the package", "func F(s string) func() {\n\tswitch s {\n\tdefault:\n\t\treturn h\n\t}\n}\n", true},
+		{"a typed value in an interface", "func F(s string) any {\n\tswitch s {\n\tdefault:\n\t\treturn any(pz)\n\t}\n}\n", true},
+		{"a pointer conversion of an address", "func F(s string) *P {\n\tswitch s {\n\tdefault:\n\t\treturn (*P)(&pz)\n\t}\n}\n", true},
+		{"a value of a package not read in an interface", "func F(s string) error {\n\tswitch s {\n\tdefault:\n\t\treturn other.Err{}\n\t}\n}\n", true},
+		{"a sentinel from a call of the package", "var e1 = mk()\n\nfunc F(s string) (int, error) {\n\tswitch s {\n\tdefault:\n\t\treturn 0, e1\n\t}\n}\n", false},
+		{"a sentinel from a method", "var e1 = t2.mk()\n\nfunc F(s string) (int, error) {\n\tswitch s {\n\tdefault:\n\t\treturn 0, e1\n\t}\n}\n", false},
+		{"a sentinel from a chain", "var e1 = holder.in.mk()\n\nfunc F(s string) (int, error) {\n\tswitch s {\n\tdefault:\n\t\treturn 0, e1\n\t}\n}\n", false},
+		{"a sentinel from another call of the package errors", "var e1 = errors.Join(errors.New(\"x\"))\n\nfunc F(s string) (int, error) {\n\tswitch s {\n\tdefault:\n\t\treturn 0, e1\n\t}\n}\n", false},
+	} {
+		src := shapeHead + tt.fn
+		if strings.Contains(tt.fn, "other.") {
+			src = strings.Replace(src, "import \"errors\"", "import (\n\t\"errors\"\n\t\"other\"\n)", 1)
+		}
+		if got := fallbackOf(t, tt.name, src); got != tt.fallback {
+			t.Errorf("%s: has a fallback mutant %v, want %v", tt.name, got, tt.fallback)
+		}
+	}
+}
+
+// A question asked with no types, or about a place outside every function, is
+// answered, not a crash.
+func TestTheHelpersOfTheUnknownJudgementAnswerWithoutTypes(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n\nvar a = 1\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	try := func(name string, fn func() bool) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s failed to answer: %v", name, r)
+			}
+		}()
+		if !fn() {
+			t.Errorf("%s: wrong answer", name)
+		}
+	}
+	try("conversionOrNew with no types", func() bool {
+		return !conversionOrNew(&ast.CallExpr{Fun: ast.NewIdent("new")}, nil)
+	})
+	try("paramsAt with no types", func() bool { return len(paramsAt(f, f.Package, nil)) == 0 })
+	try("paramsAt outside a function", func() bool { return len(paramsAt(f, f.Package, newInfo())) == 0 })
+	try("sentinelsOf with no types", func() bool { return len(sentinelsOf(f, nil)) == 0 })
 }
 
 // A sentinel built by errors.New or fmt.Errorf is shown not to be nil, so a default
