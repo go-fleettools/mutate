@@ -87,6 +87,44 @@ func TestAPlainPushAfterAnUnfollowableDirectoryIsRefused(t *testing.T) {
 	}
 }
 
+// Each way a `cd` is lost, and the one way it is not (a directory that is not
+// there yet), is told apart by the message: a lost place is "cannot follow", a
+// missing one is judged there and git says so.
+func TestEachWayACdIsLostOrMissing(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
+	parent := filepath.Dir(work)
+	name := filepath.Base(work)
+	for _, line := range []string{
+		"FOO=1 cd " + name + " && gitpush origin x",
+		"cd " + name + " extra && gitpush origin x",
+		"cd && gitpush origin x",
+		"cd $W && gitpush origin x",
+		"FOO=1 cd " + name + " && brief -- gitpush origin x",
+		"cd " + name + " extra && brief -- gitpush origin x",
+		"brief --gitpush origin x",
+		"time --gitpush origin x",
+	} {
+		code, _, why := hookOn(t, parent, line)
+		if code != 2 || !strings.Contains(why, "cannot follow") {
+			t.Errorf("%q: exit %d, want a refusal naming a directory the hook cannot follow\n%s", line, code, why)
+		}
+	}
+	// Not there yet: a floor push is not judged anywhere, a plain push is judged there and git says so.
+	code, _, why := hookOn(t, parent, "cd missing && brief -- gitpush origin x")
+	if code != 2 || !strings.Contains(why, "cannot follow") {
+		t.Errorf("floor push in a directory that is not there: exit %d\n%s", code, why)
+	}
+	code, _, why = hookOn(t, parent, "cd missing && gitpush origin x")
+	if code != 2 || strings.Contains(why, "cannot follow") {
+		t.Errorf("plain push in a directory that is not there: exit %d, want git's own error\n%s", code, why)
+	}
+	for _, seg := range []string{"brief --gitpush origin", "time", "nice -n 5"} {
+		if modelled(seg, strings.Fields(seg)) {
+			t.Errorf("%q has no program behind its wrapper: modelled", seg)
+		}
+	}
+}
+
 func TestSplitSegmentsKeepsQuotedOperators(t *testing.T) {
 	for _, tc := range []struct {
 		line string
