@@ -129,6 +129,8 @@ type ref struct {
 	// results (bodyShape): what sameBody compares when a function gained results.
 	skel string
 	rets []retRes
+	// reassigns: the block assigns a name its returns hand back (shape.reassigns).
+	reassigns bool
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -278,6 +280,11 @@ type removal struct {
 type editSite struct {
 	was, now int
 	kept     bool // the head's guard of that condition is not a refusal: now is 0
+	// maybe says the removal is plain (no head refusal has its condition or its body) but
+	// a head refusal has its shape: the guard may have been kept with conditions
+	// inserted in it (mutate#92), which keptGuardHeld answers only when it finds the
+	// guard kept and every inserted condition held by an assertion.
+	maybe bool
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -394,10 +401,17 @@ func alwaysTrue(e ast.Expr) bool {
 	return false
 }
 
-// tokensOf is src as tokens: whitespace and comments are gone, and a string or
-// character literal is blanked, so a reworded message is the same refusal and
-// `errors.New("x")` made `nil` is not.
-func tokensOf(text []byte) string {
+// tokensOf is src as tokens: whitespace and comments are gone, and nothing else
+// (#119): a string or character literal is kept as written, because a returned
+// "deny" made "allow" is another refusal, and normalising that away loses
+// information. (A reworded message is a body that changed: it asks for its sweep.)
+func tokensOf(text []byte) string { return scanTokens(text, false) }
+
+// looseTokens is tokensOf with every string and character literal blanked: what
+// keptShape compares, never what a refusal is judged by.
+func looseTokens(text []byte) string { return scanTokens(text, true) }
+
+func scanTokens(text []byte, blank bool) string {
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
 	var out []string
@@ -406,7 +420,7 @@ func tokensOf(text []byte) string {
 		switch {
 		case tok == token.EOF:
 			return strings.Join(out, " ")
-		case tok == token.STRING || tok == token.CHAR:
+		case blank && (tok == token.STRING || tok == token.CHAR):
 			out = append(out, `""`)
 		case tok.IsLiteral():
 			out = append(out, lit)
@@ -416,43 +430,91 @@ func tokensOf(text []byte) string {
 	}
 }
 
-// bodyTokens is what a refusal's block does, as tokens (see tokensOf).
-func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
-	return tokensOf(src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset])
-}
-
 // retRes is the results of one return of a refusal's block: each one's tokens,
 // and whether it is a zero value (nil, false, or the zero literal of a number or a
 // string).
 type retRes struct {
 	toks  []string
 	zeros []bool
+	loose []string // toks with the literals blanked (keptShape only)
+}
+
+// shape is what bodyShape read of a refusal's block.
+type shape struct {
+	skel string
+	rets []retRes
+	// reassigns says some name a return of the block hands back is assigned, declared
+	// again, incremented, ranged over or has its address taken in the block (#119): the
+	// tokens of `return err` then no longer say what is returned.
+	reassigns bool
+}
+
+// rootNames adds to out every identifier of e (the root of a selector, an index, a
+// dereference): what an assignment to e may change.
+func rootNames(e ast.Expr, out map[string]bool) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+		return true
+	})
 }
 
 // bodyShape is a refusal's block with the results of its returns taken out: the
 // block as tokens with each return's results replaced by a mark (skel), and the
 // results of each return, in walk order. A block whose returns hold a function
 // literal has no shape (skel is empty): it is compared exactly.
-func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []retRes) {
+func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) shape {
 	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
 	var text []byte
 	var rets []retRes
 	from := start
 	plain := true
+	returned, assigned := map[string]bool{}, map[string]bool{}
 	ast.Inspect(b, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, e := range x.Lhs {
+				rootNames(e, assigned)
+			}
+		case *ast.IncDecStmt:
+			rootNames(x.X, assigned)
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if e != nil {
+					rootNames(e, assigned)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				assigned[id.Name] = true
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				rootNames(x.X, assigned)
+			}
+		}
 		r, ok := n.(*ast.ReturnStmt)
 		if !ok {
 			return true
 		}
 		var rr retRes
 		for _, e := range r.Results {
+			rootNames(e, returned)
 			ast.Inspect(e, func(m ast.Node) bool {
-				if _, lit := m.(*ast.FuncLit); lit {
+				switch y := m.(type) {
+				case *ast.FuncLit:
 					plain = false
+				case *ast.UnaryExpr:
+					if y.Op == token.AND {
+						rootNames(y.X, assigned)
+					}
 				}
 				return plain
 			})
-			rr.toks = append(rr.toks, tokensOf(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]))
+			text := src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]
+			rr.toks = append(rr.toks, tokensOf(text))
+			rr.loose = append(rr.loose, looseTokens(text))
 			rr.zeros = append(rr.zeros, zeroResult(e))
 		}
 		rets = append(rets, rr)
@@ -463,9 +525,13 @@ func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []ret
 		return false
 	})
 	if !plain {
-		return "", nil
+		return shape{}
 	}
-	return tokensOf(append(text, src[from:end]...)), rets
+	s := shape{skel: tokensOf(append(text, src[from:end]...)), rets: rets}
+	for name := range returned {
+		s.reassigns = s.reassigns || assigned[name]
+	}
+	return s
 }
 
 // zeroResult says whether e is a zero value a signature may add before the
@@ -514,41 +580,50 @@ func carries(b, h retRes) bool {
 }
 
 // sameReturns says whether head still returns everything base returned (#119), by
-// the rule of sameBody on the results alone: each return of base is carried by a
-// return of head, in order. The statements around them, and returns head added, are
-// not judged here (an extended body is the business of the sweep of its bytes). A
-// block with no return, or whose returns hold a function literal (no shape), never
-// does.
+// the rule of sameBody on the results alone, and fails closed: head has as many
+// returns as base, each one carrying the base's in the same position, byte for byte
+// (carries), and nothing in head assigns a name a return hands back. An extra
+// return (a path that no longer refuses), a dropped one, a changed literal or a
+// reassigned name is another refusal. The statements around the returns are the
+// business of the sweep of the bytes. A block with no return, or whose returns hold
+// a function literal (no shape), never does.
 func sameReturns(base, head ref) bool {
-	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(head.rets) == 0 {
+	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(base.rets) != len(head.rets) || head.reassigns {
 		return false
 	}
-	// Extended: head carries each return of base. Or reduced: each return of head is
-	// one base had, token for token (a return NESTED in a guard of its own that the
-	// head no longer holds is that inner guard's loss, said on its own line).
-	return subsequence(base.rets, head.rets, carries) ||
-		subsequence(head.rets, base.rets, func(h, b retRes) bool { return slices.Equal(h.toks, b.toks) })
+	for i, b := range base.rets {
+		if !carries(b, head.rets[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// keptShape says whether a head refusal has the shape of a base one apart from the
+// text of its string literals: the same statements around the same number of
+// returns, each carrying the base's results once literals are blanked. It proves
+// nothing about the refusal's value and is only the entry to keptGuardHeld.
+func keptShape(base, head ref) bool {
+	if base.skel == "" || base.skel != head.skel || len(base.rets) == 0 || len(base.rets) != len(head.rets) {
+		return false
+	}
+	for i, b := range base.rets {
+		h := head.rets[i]
+		if len(b.loose) == 0 || len(h.loose) < len(b.loose) {
+			return false
+		}
+		extra := len(h.loose) - len(b.loose)
+		if !slices.Equal(b.loose, h.loose[extra:]) || slices.Contains(h.zeros[:extra], false) {
+			return false
+		}
+	}
+	return true
 }
 
 // refuses says whether some return of the guard hands back a result that is not a
 // zero value: a guard whose every return is nil, false, 0 or "" refuses nothing.
 func refuses(r ref) bool {
 	return slices.ContainsFunc(r.rets, func(rr retRes) bool { return slices.Contains(rr.zeros, false) })
-}
-
-// subsequence says whether every element of want is matched, in order, by one of in.
-func subsequence(want, in []retRes, match func(want, got retRes) bool) bool {
-	at := 0
-	for _, w := range want {
-		for at < len(in) && !match(w, in[at]) {
-			at++
-		}
-		if at == len(in) {
-			return false
-		}
-		at++
-	}
-	return true
 }
 
 // resolver is what the type checker made of the built files of one package: which
@@ -1051,8 +1126,9 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 				in = nest[fd][ifs]
 			}
 		}
-		skel, rets := bodyShape(fset, src, ifs.Body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets})
+		sh := bodyShape(fset, src, ifs.Body)
+		body := tokensOf(src[fset.Position(ifs.Body.Pos()).Offset:fset.Position(ifs.Body.End()).Offset])
+		fr.refs = append(fr.refs, ref{g.cond, body, orsOf(fset, ifs.Cond), g.line, in, sh.skel, sh.rets, sh.reassigns})
 	}
 	return out, nil
 }
@@ -1259,6 +1335,11 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			// says so, and judgeRemoved drops it unless conditions were inserted
 			// into the guard that no assertion holds (bodyedit.go).
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: editSite{was: u.line, kept: true}})
+		case take(&spare, func(r ref) bool { return keptShape(u, r) }):
+			// Plain, and said so unless the guard is found kept with inserted
+			// conditions that a sweep holds (keptGuardHeld): a literal that differs
+			// is not proof of the same refusal, the held conditions are.
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, edit: editSite{was: u.line, maybe: true}})
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}

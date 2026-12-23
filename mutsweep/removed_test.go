@@ -384,8 +384,19 @@ func neverCalled(xs []int) error {
 			},
 		},
 		{
-			name: "moved and reformatted inside the same function",
+			// #119 (F3-e), flipped: this case wanted [] for a guard moved and given
+			// "a different message, the same refusal". Not provable: the message is a
+			// returned value a caller may compare, and a literal that differs is not the
+			// byte-identical return of the old one. Reformatting alone still answers
+			// (the next case, the same fixture with the message kept).
+			name: "moved and reformatted inside the same function, with another message",
 			base: map[string]string{"g.go": totalGuarded}, head: map[string]string{"g.go": reformatted},
+			removed: []string{"g.go:Total  if len(xs) == 0  (its returned value or error changed)"},
+		},
+		{
+			name: "moved and reformatted inside the same function, same message",
+			base: map[string]string{"g.go": totalGuarded},
+			head: map[string]string{"g.go": strings.Replace(reformatted, "a different message, the same refusal", "empty", 1)},
 		},
 		{
 			name: "reached through a chain of helpers that calls itself in a cycle",

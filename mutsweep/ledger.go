@@ -1946,8 +1946,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				// implementation). A body that swallows the error, drops its return or
 				// returns another value answers nothing, and the removal is said as a change.
 				// A copy the BASE holds of this very body is the base's own refusal: an edit
-				// of it taken back answers by the rule of s.back below, as before.
-				if body != g.body && len(was[fn][id]) == 0 && !slices.ContainsFunc(fresh, func(p place) bool {
+				// of it taken back answers by the rule of s.back below, as before: but only
+				// while the head holds no MORE copies than the base did. A copy beyond
+				// them is the branch's own, judged here whatever the base holds (a weak
+				// base copy of the condition must not exempt a swept guard rewritten to it).
+				if body != g.body && len(head[fn][id]) > len(was[fn][id]) && !slices.ContainsFunc(fresh, func(p place) bool {
 					// In another function (a move or a helper, #70) the results are the
 					// helper's own: it must still hand one back that is not a zero value.
 					if fn != g.fn {

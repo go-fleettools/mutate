@@ -79,7 +79,7 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 // are, and each must be caught by an assertion, not by PANIC, or the guard falls
 // through on inputs nothing shows to be refused.
 func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
-	if !r.edit.kept {
+	if !r.edit.kept && !r.edit.maybe {
 		return false
 	}
 	headRef := "HEAD"
@@ -95,16 +95,19 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if err != nil {
 		return false
 	}
+	// A plain removal that only has the SHAPE of a head refusal (maybe) is answered
+	// when the guard is found kept and its inserted conditions are held, and by
+	// nothing else: its returned value is not the base's.
 	if isGenerated(now) {
-		return true
+		return !r.edit.maybe
 	}
 	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
 	if r.edit.now == 0 {
-		return true // the guard is gone: the sweep of the edited line judges it
+		return !r.edit.maybe // the guard is gone: the sweep of the edited line judges it
 	}
 	inserted, ok := insertedConds(r, was, now)
 	if !ok {
-		return true // nothing inserted: not the shape this answers
+		return !r.edit.maybe // nothing inserted: not the shape this answers
 	}
 	return heldByAssertion(v, r.file, now, inserted)
 }
