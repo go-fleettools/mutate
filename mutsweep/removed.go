@@ -145,34 +145,6 @@ type ref struct {
 	// package declared at its top level, not to a local, a parameter, a field or an
 	// import: the name alone says nothing of what a call runs.
 	callee bool
-	// tail says the block ends in a return that always runs (straightLine): what
-	// sameBody needs to read the results of its returns as what the refusal gives.
-	tail bool
-}
-
-// straightLine says a block ends in a return with results and cannot leave any
-// other way before it: no branch statement, no panic, no function literal, no
-// defer. Whatever else it does, it hands back the results of its returns.
-func straightLine(b *ast.BlockStmt) bool {
-	if len(b.List) == 0 {
-		return false
-	}
-	if last, ok := b.List[len(b.List)-1].(*ast.ReturnStmt); !ok || len(last.Results) == 0 {
-		return false
-	}
-	ok := true
-	ast.Inspect(b, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.BranchStmt, *ast.FuncLit, *ast.DeferStmt, *ast.GoStmt, *ast.LabeledStmt:
-			ok = false
-		case *ast.CallExpr:
-			if id, isID := x.Fun.(*ast.Ident); isID && (id.Name == "panic" || id.Name == "recover") {
-				ok = false
-			}
-		}
-		return ok
-	})
-	return ok
 }
 
 // typeKey spells a type with its packages' full paths: two types are the same when
@@ -888,30 +860,6 @@ func zeroResult(e ast.Expr) bool {
 	return false
 }
 
-// sameGuard says the head refusal h is the base one b kept: the same condition,
-// and either the same body (sameBody) or a block that on both sides always ends in
-// its return (straightLine) with the same non-empty results token for token in
-// every return. What such a block does before it returns (a budget charged by a
-// call instead of a decrement, an inner test) is not its returned value; a
-// condition that was edited is never read this way (answered).
-func sameGuard(b, h ref) bool {
-	if b.cond != h.cond {
-		return false
-	}
-	if sameBody(b, h) {
-		return true
-	}
-	if !b.tail || !h.tail || len(b.rets) != len(h.rets) {
-		return false
-	}
-	for i := range b.rets {
-		if len(b.rets[i].toks) == 0 || !slices.Equal(b.rets[i].toks, h.rets[i].toks) {
-			return false
-		}
-	}
-	return true
-}
-
 // sameBody says whether a head refusal does what a base one did (#80). Exactly the
 // same tokens do. Otherwise only a function that GAINED results does: every return
 // of the head has at least as many results as the base's, the base's are the head's
@@ -1465,7 +1413,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			}
 			carry = !usesAliased(ifs.Body, aliased[encl])
 		}
-		rf := ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, oc, oa, carry, nil, nil, false, straightLine(ifs.Body)}
+		rf := ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, oc, oa, carry, nil, nil, false}
 		if rf.plain && encl != nil {
 			rf.bind = bindOf(ifs.Body, encl, ifs.Body.Pos(), ifs.Body.End(), nil)
 		}
@@ -1742,7 +1690,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 		var unmatched []ref
 		for _, b := range was.refs {
 			switch {
-			case take(&spare, func(r ref) bool { return sameGuard(b, r) }):
+			case take(&spare, func(r ref) bool { return r.cond == b.cond && sameBody(b, r) }):
 			case take(&spare, func(r ref) bool { return outlined(file, b, r, base, head) }):
 			case helped[b.cond] > 0:
 				helped[b.cond]--
