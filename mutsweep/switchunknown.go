@@ -458,6 +458,9 @@ func interfaceConversionKind(operand ast.Expr, r fnResult, info *types.Info, par
 func dependsOnInput(e ast.Expr, info *types.Info, params map[types.Object]bool) bool {
 	depends := false
 	ast.Inspect(e, func(n ast.Node) bool {
+		if sub, isExpr := n.(ast.Expr); isExpr && info.Types[sub].Value != nil {
+			return false // a constant the checker folded (`len("")`, `min(0, 1)`): fixed by the source
+		}
 		switch x := n.(type) {
 		case *ast.Ident:
 			if params[info.Uses[x]] {
