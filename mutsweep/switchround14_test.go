@@ -259,6 +259,46 @@ func TestTheHelpersOfTheUnknownJudgementAnswerWithoutTypes(t *testing.T) {
 	try("sentinelsOf with no types", func() bool { return len(sentinelsOf(f, nil)) == 0 })
 }
 
+// The parser gives every function type a parameter list, empty or not, which is why
+// paramsAt does not test it for nil: a function with no parameter, a literal with none
+// and one with one are all answered.
+func TestAParsedFunctionTypeAlwaysHasAParameterList(t *testing.T) {
+	const src = "package g\n\nfunc A() {}\n\nvar B = func() {}\n\nfunc C(n int) int { return n }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if ft, ok := n.(*ast.FuncType); ok && ft.Params == nil {
+			t.Errorf("a function type at %v has no parameter list", fset.Position(ft.Pos()))
+		}
+		return true
+	})
+	info := checkedInfo("g", fset, []*ast.File{f})
+	for i, want := range []int{0, 0, 1} {
+		var pos token.Pos
+		switch i {
+		case 0:
+			pos = f.Decls[0].Pos() + 1
+		case 1:
+			pos = f.Decls[1].(*ast.GenDecl).Specs[0].(*ast.ValueSpec).Values[0].Pos() + 1
+		case 2:
+			pos = f.Decls[2].Pos() + 1
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("paramsAt of function %d failed to answer: %v", i, r)
+				}
+			}()
+			if got := len(paramsAt(f, pos, info)); got != want {
+				t.Errorf("paramsAt of function %d: %d parameters, want %d", i, got, want)
+			}
+		}()
+	}
+}
+
 // A sentinel built by errors.New or fmt.Errorf is shown not to be nil, so a default
 // returning it keeps its mutant; a variable of unknown content is not judged.
 func TestASentinelOfErrorsNewIsNonZeroAndAnyOtherPackageVariableIsUnknown(t *testing.T) {
