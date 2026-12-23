@@ -135,6 +135,12 @@ type guard struct {
 	mustJudge bool
 	// remedy is what a NOT JUDGED report says to do about the guard, "" for none.
 	remedy string
+	// maybeFrom and maybeTo are the fallback of a default that MAY already return the
+	// zero (see zeroDefaultUnknown): the zero in place of its body. A test that kills it
+	// proves the default observably non-zero, so it is run FIRST and a kill is caught; one
+	// that survives is ambiguous (the default was the zero, or nothing asserts it) and the
+	// guard is then NOT JUDGED, with the remedy. Empty for every other guard.
+	maybeFrom, maybeTo string
 	// caseKey is what finds the clause of a switch again from its guard (see
 	// caseGuard.key); "" for the guard of an `if`.
 	caseKey string
@@ -1346,6 +1352,7 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 	// inputs the guard accepts and let a test that only accepts read as holding it.
 	var cs, ce int
 	var repl string
+	maybeZero := false
 	if !cg.tagged && !cg.reached && len(cg.exprs) > 0 {
 		cs, ce = fset.Position(cg.exprs[0].Pos()).Offset, fset.Position(cg.exprs[len(cg.exprs)-1].End()).Offset
 		parts := make([]string, len(cg.exprs))
@@ -1399,11 +1406,9 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 			}
 			return []guard{g}
 		}
-		if cg.clause.List == nil && zeroDefaultUnknown(cg.clause, rs, f, info) {
-			// The fallback below could be equal to the source: no mutant is made of it.
-			g.mustJudge, g.remedy = true, unknownRemedy
-			return []guard{g}
-		}
+		// The fallback below could be equal to the source: it is a judge only when a test
+		// kills it (see maybeFrom), never an alternative to a deletion.
+		maybeZero = cg.clause.List == nil && zeroDefaultUnknown(cg.clause, rs, f, info)
 		cs, ce = fset.Position(cg.clause.Body[0].Pos()).Offset, fset.Position(cg.clause.Body[len(cg.clause.Body)-1].End()).Offset
 		decls, ret := "", "return"
 		g.alt = "the zero value of every result in place of its body"
@@ -1441,5 +1446,9 @@ func guardsOfCase(dir, p string, fset *token.FileSet, f *ast.File, src []byte, c
 	}
 	altFrom, _ := unique(string(src), cs, ce)
 	g.altFrom, g.altTo = altFrom, altFrom[:len(altFrom)-(ce-cs)]+repl
+	if maybeZero {
+		g.maybeFrom, g.maybeTo, g.altFrom, g.altTo = g.altFrom, g.altTo, "", ""
+		g.mustJudge, g.remedy = true, unknownRemedy
+	}
 	return []guard{g}
 }

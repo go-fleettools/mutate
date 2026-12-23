@@ -283,6 +283,26 @@ func perLine(s string) string {
 // not compile is retried as the condition replaced by `false && (C)`, which keeps
 // every use and makes the body unreachable.
 func one(cfg config, g guard, cmd []string) result {
+	if g.maybeTo != "" {
+		// A default that may already return the zero: the zero in place of its body is
+		// run first. A kill proves a value a test asserts; a survivor says nothing (the
+		// two programs may be one), so it is NOT JUDGED, never SURVIVED. Any other
+		// answer (a PANIC, a hang, a build error) is kept as it is, and a build error
+		// goes on to the deletion below, as before.
+		probe := g
+		probe.from, probe.to, probe.maybeFrom, probe.maybeTo = g.maybeFrom, g.maybeTo, "", ""
+		r := oneMutation(cfg, probe, cmd)
+		r.guard = g
+		switch r.verdict {
+		case survived:
+			r.verdict, r.note = noVerdict, "NOT JUDGED: "+g.remedy+" (the zero value in place of its default survived: "+r.note+")"
+			return r
+		case noBuild:
+			// Fall through to the deletion.
+		default:
+			return r
+		}
+	}
 	r := oneMutation(cfg, g, cmd)
 	if r.verdict == noBuild && r.compileFail && g.altFrom == "" && g.mustJudge {
 		// A guard with no second mutation whose only one does not compile.

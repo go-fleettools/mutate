@@ -119,37 +119,41 @@ func conversionOrNew(c *ast.CallExpr, info *types.Info) bool {
 	return false
 }
 
-// paramsAt is the parameters of the innermost function that holds pos, by object: the
-// values the caller of the function chooses.
+// paramsAt is the receiver and the parameters of every function that holds pos, by
+// object: the values the caller of the function chooses.
 func paramsAt(f *ast.File, pos token.Pos, info *types.Info) map[types.Object]bool {
 	params := map[types.Object]bool{}
 	if info == nil {
 		return params
 	}
-	var ft *ast.FuncType
+	// What every function around pos is given: the receiver and the parameters of the
+	// one it is in, and of those it is a closure of, are chosen by a caller.
+	add := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, fld := range fl.List {
+			for _, id := range fld.Names {
+				if obj := info.Defs[id]; obj != nil {
+					params[obj] = true
+				}
+			}
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.FuncDecl:
 			if x.Pos() <= pos && pos < x.End() {
-				ft = x.Type
+				add(x.Recv)
+				add(x.Type.Params)
 			}
 		case *ast.FuncLit:
 			if x.Pos() <= pos && pos < x.End() {
-				ft = x.Type
+				add(x.Type.Params)
 			}
 		}
 		return true
 	})
-	if ft == nil {
-		return params // pos is outside every function; a parsed FuncType always has Params
-	}
-	for _, fld := range ft.Params.List {
-		for _, id := range fld.Names {
-			if obj := info.Defs[id]; obj != nil {
-				params[obj] = true
-			}
-		}
-	}
 	return params
 }
 
