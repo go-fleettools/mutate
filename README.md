@@ -921,7 +921,8 @@ removal: a trailer is matched per removed condition, not per function, so a
 function that loses two guards needs two lines, and two removals of an identical
 condition need two identical lines. The refusal prints the exact line to write.
 A line whose condition names no removed condition answers nothing and is said, on
-every push, allowed ones and pushes that remove nothing included (the old form
+every push that removes a guard, allowed ones included (a push that removes
+nothing reads no trailer, to keep its git cost, so says nothing; the old form
 `<file>:<func>: <reason>` is such a line); a line for a condition that a newer
 line already answers is said as that, and one that keeps the placeholder
 `<reason>` answers nothing. The reason is printed to the user on the allowed push

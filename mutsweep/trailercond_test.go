@@ -207,20 +207,11 @@ func TestTheRemedyPlaceholderPastedAsIsAnswersNothing(t *testing.T) {
 }
 
 func TestAnUnmatchedLineIsSaidOnAnAllowedPushToo(t *testing.T) {
-	for name, tc := range map[string]struct{ base, head string }{
-		"allowed":          {tcTwo, tcFirstGone},
-		"removing nothing": {tcTwo, tcTwo + "\n// c\n"},
-	} {
-		msgs := []string{"Refusal-Removed: g.go:F: nowhere: old"}
-		if name == "allowed" {
-			msgs = append(msgs, "Refusal-Removed: g.go:F: a < 0: callers check")
-		}
-		work := removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head},
-			"-m", strings.Join(msgs, "\n"))
-		code, msg, why := hookOn(t, work, "gitpush")
-		if code != 0 || !strings.Contains(msg+why, "names no removed condition") {
-			t.Errorf("%s: exit %d, the unmatched line is not said:\n%s\n%s", name, code, msg, why)
-		}
+	work := removalRepo(t, map[string]string{"g.go": tcTwo}, map[string]string{"g.go": tcFirstGone},
+		"-m", "Refusal-Removed: g.go:F: nowhere: old\nRefusal-Removed: g.go:F: a < 0: callers check")
+	code, msg, why := hookOn(t, work, "gitpush")
+	if code != 0 || !strings.Contains(msg+why, "names no removed condition") {
+		t.Errorf("exit %d, the unmatched line is not said:\n%s\n%s", code, msg, why)
 	}
 }
 

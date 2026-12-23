@@ -1838,10 +1838,6 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	}
 	gone = mergeSwept(gone, swept)
 	if len(gone) == 0 {
-		// Nothing to answer: lines that name no removed condition are still said.
-		if why, err := removalTrailers(v.root, base); err == nil {
-			_, v.unmatched = answerRemovals(nil, why)
-		}
 		return
 	}
 	why, err := removalTrailers(v.root, base)
