@@ -319,16 +319,21 @@ const (
 	ciSameLost  = "package g\n\nfunc Run(f, g, h func() error) error {\n\terr := f()\n\tif err != nil {\n\t\treturn err\n\t}\n\t_ = g()\n\terr = h()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 )
 
-func TestOneOfTwoGuardsOfOneConditionRewrittenInANewFileRemovesNothing(t *testing.T) {
+// #119: this used to assert the rewrite removes nothing. The lost
+// `if err != nil { return Errorf }` became `if err != nil { if fails++; fails >= 3
+// { return Errorf } }`: the new guard has an extra conjunct, so it refuses strictly
+// less often (the first and second failures no longer refuse). That is a real
+// loss, and it is reported.
+func TestOneOfTwoGuardsOfOneConditionRewrittenInANewFileIsALoss(t *testing.T) {
 	work := ciRepo(t)
 	ciCommit(t, work, "n.go", ciWait)
 	ciSweep(t, work, "n.go", ciWait)
 	ciCommit(t, work, "n.go", ciWaitNow)
 	ciSweep(t, work, "n.go", ciWaitNow)
 	ciClean(t, "n.go", ciWaitNow)
-	ciWant(t, judged(t, work))
-	if code, _, why := hookOn(t, work, "gitpush"); code != 0 {
-		t.Fatalf("a push that removed nothing is refused (exit %d):\n%s", code, why)
+	ciWant(t, judged(t, work), "n.go:Wait  if err != nil")
+	if code, _, why := hookOn(t, work, "gitpush"); code != 2 {
+		t.Fatalf("a push that weakened a guard is not refused (exit %d):\n%s", code, why)
 	}
 
 	// The control: the kept guard deleted is one loss, and it is refused.

@@ -10,7 +10,7 @@ const (
 	sbOther   = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\t_ = err\n\tif x < 0 {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
 	sbTwo     = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\treturn nil\n\t}\n\tif x < 0 {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
 	sbThird   = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\t_ = err\n\tif x > 100 {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
-	sbInPlace = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\treturn nil\n\t}\n\tprintln(x)\n\treturn nil\n}\n"
+	sbInPlace = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tprintln(x)\n\tif err != nil {\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
 )
 
 func sbPushed(t *testing.T, was, head string) (string, verdictOf) {
@@ -42,7 +42,19 @@ func TestCompetingLossesOfOneBodyAreNotAbsorbedBySortOrderByOneGainedGuard(t *te
 	}
 }
 
-func TestAGainedGuardOfTheSameConditionStillAnswersAnEditInPlace(t *testing.T) {
+// The control: the head MOVES the swept guard (same condition, same body) down
+// the same function. Guards are counted, not placed: nothing is reported.
+func TestAGuardMovedWithinItsFunctionIsNotReported(t *testing.T) {
 	_, v := sbPushed(t, sbOne, sbInPlace)
+	ciWant(t, v)
+}
+
+// The same condition under another body is an edit in place of the guard, which
+// the gate has always judged by the sweep of its new body (unchanged by #119,
+// which only binds the CONDITION): it is not reported. Pinned so that a change of
+// that rule is a decision, not a side effect.
+func TestAGuardOfTheSameConditionWithAnotherBodyIsAnEditInPlaceAsBefore(t *testing.T) {
+	changed := "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tprintln(x)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	_, v := sbPushed(t, sbOne, changed)
 	ciWant(t, v)
 }
