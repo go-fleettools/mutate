@@ -2,6 +2,7 @@ package main
 
 import (
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -63,5 +64,38 @@ func TestReadSiblingOfADirectoryIsNil(t *testing.T) {
 	}
 	if got := readSibling(dir); got != nil {
 		t.Errorf("readSibling(directory) = %q, want nil", got)
+	}
+}
+
+// TestParamsAtOutsideEveryFunctionWithCheckedInfo holds the FuncDecl containment test
+// of paramsAt: with a checked Info, whose Defs hold every parameter, a position before
+// the first function and one just past the end of the last (End() itself, which is
+// not inside it) are in no function, so no parameter is chosen by a caller there.
+func TestParamsAtOutsideEveryFunctionWithCheckedInfo(t *testing.T) {
+	const src = "package g\n\nfunc A() {}\n\nvar B = func() {}\n\nfunc C(n int) int { return n }\n"
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := checkedInfo("g", fset, []*ast.File{f})
+	last := f.Decls[len(f.Decls)-1]
+	if got := len(paramsAt(f, last.Pos()+1, info)); got != 1 {
+		t.Fatalf("control: paramsAt inside C = %d parameters, want 1", got)
+	}
+	for name, pos := range map[string]token.Pos{
+		"package clause":     f.Package,
+		"just after the end": last.End(),
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("paramsAt at the %s failed to answer: %v", name, r)
+				}
+			}()
+			if got := paramsAt(f, pos, info); len(got) != 0 {
+				t.Errorf("paramsAt at the %s: %d parameters, want 0", name, len(got))
+			}
+		}()
 	}
 }
