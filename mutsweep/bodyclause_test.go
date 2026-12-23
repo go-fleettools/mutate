@@ -316,9 +316,12 @@ func TestADuplicatedConditionTextInsertedIntoAKeptGuardIsHeldOnEveryCopy(t *test
 		dropped          bool
 	}{
 		{"if form, outer copy unheld", dupIfBase, dupIfHead, 5, false},
-		{"if form, inner copy unheld", dupIfBase, dupIfHead, 6, false},
+		// An inner copy is the base's own statement, unchanged, so it is no
+		// insertion: only the statement wrapped around it is, and that one is
+		// held (keptGuardHeld keys a statement by its whole text).
+		{"if form, inner copy unheld", dupIfBase, dupIfHead, 6, true},
 		{"clause form, outer copy unheld", dupClauseBase, dupClauseHead, 6, false},
-		{"clause form, inner copy unheld", dupClauseBase, dupClauseHead, 8, false},
+		{"clause form, inner copy unheld", dupClauseBase, dupClauseHead, 8, true},
 		{"if form, every copy held", dupIfBase, dupIfHead, 0, true},
 		{"clause form, every copy held", dupClauseBase, dupClauseHead, 0, true},
 		{"clause form, new text, gate unheld", dupClauseBase, newClauseHead, 6, false},

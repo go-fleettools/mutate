@@ -110,7 +110,7 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if r.edit.now == 0 {
 		return true // the guard is gone: the sweep of the edited line judges it
 	}
-	inserted, found := insertedIn(r, was, now, "*")
+	inserted, found := insertedIn(r, was, now, "*", true)
 	if !found {
 		return false // a guard that cannot be read on a side judges nothing
 	}
@@ -236,9 +236,11 @@ func countOf(conds []string, c string) int {
 // that text is inserted, since which copy is the new one cannot be told and each
 // must be held by an assertion; when it holds it no more often, none is. That
 // over-refusal on a duplicated text is intended. ok is false when either guard is
-// not found, or when nothing was inserted.
+// not found, or when nothing was inserted. The caller checks by bodyKept that no
+// statement of the base's body went missing, which the text of a condition alone
+// does not show.
 func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
-	lines, found := insertedIn(r, was, now, r.clause)
+	lines, found := insertedIn(r, was, now, r.clause, false)
 	return lines, found && len(lines) > 0
 }
 
@@ -247,9 +249,17 @@ func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 // line. form is how the guard is looked for (see guardStmts): "*" takes an `if`, a
 // case or a default, whichever the side holds, so that a guard re-spelled in another
 // form is compared by the conditions of its body all the same.
-func insertedIn(r removal, was, now []byte, form string) (lines []int, found bool) {
-	oldConds, _, ok1 := innerIfsOf(r.file, was, r.edit.was, r.cond, form)
-	newConds, newLines, ok2 := innerIfsOf(r.file, now, r.edit.now, r.cond, form)
+//
+// With whole set, a condition is keyed by the whole statement that holds it (the
+// `if` or the clause with its body), not by its text: a condition of the same text
+// whose body is not the base's is a statement the base never had, and it is
+// inserted. A caller with no bodyKept check needs it, because the head can move
+// the base's statement out of the guard, to where the refusal that sameBody matched
+// holds it, and write a gate of the same condition in its place: by text alone the
+// counts tie and the gate is never judged.
+func insertedIn(r removal, was, now []byte, form string, whole bool) (lines []int, found bool) {
+	oldConds, _, ok1 := innerKeysOf(r.file, was, r.edit.was, r.cond, form, whole)
+	newConds, newLines, ok2 := innerKeysOf(r.file, now, r.edit.now, r.cond, form, whole)
 	if !ok1 || !ok2 {
 		return nil, false
 	}
@@ -400,6 +410,13 @@ func innerIfs(file string, src []byte, line int, cond string) (conds []string, l
 // innerIfsOf is innerIfs for the guard that is the clause "case" or "default" of a
 // switch when clause says so.
 func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds []string, lines []int, ok bool) {
+	return innerKeysOf(file, src, line, cond, clause, false)
+}
+
+// innerKeysOf is innerIfsOf, keyed by the condition alone, or, when whole is set, by
+// the whole printed statement (the `if` or the clause with its body): two statements
+// of the same condition and another body are then two keys.
+func innerKeysOf(file string, src []byte, line int, cond, clause string, whole bool) (conds []string, lines []int, ok bool) {
 	fset := token.NewFileSet()
 	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
 	if err != nil {
@@ -410,7 +427,11 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 		ast.Inspect(s, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.IfStmt:
-				conds = append(conds, norm(fset, n.Cond))
+				key := norm(fset, n.Cond)
+				if whole {
+					key = "if\x00" + stmtText(fset, n)
+				}
+				conds = append(conds, key)
 				lines = append(lines, fset.PositionFor(n.Pos(), false).Line)
 			case *ast.SwitchStmt:
 				// A clause of an expression switch is a condition like an `if`, keyed
@@ -430,6 +451,9 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 						continue
 					}
 					line := fset.PositionFor(cc.Pos(), false).Line
+					if whole {
+						key += "\x00" + stmtText(fset, cc)
+					}
 					conds = append(conds, "case\x00"+key)
 					lines = append(lines, line)
 				}
