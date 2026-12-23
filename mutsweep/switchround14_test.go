@@ -449,3 +449,52 @@ func TestASentinelOfErrorsNewIsNonZeroAndAnyOtherPackageVariableIsUnknown(t *tes
 		}
 	}
 }
+
+// The type an element is put in is read from the checker, and a question the checker
+// did not answer, or a position past the fields, answers nothing rather than crash.
+func TestTheTypeAnElementIsPutInIsReadFromTheChecker(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("elementType or isInterfaceType failed to answer: %v", r)
+		}
+	}()
+	anyT := types.NewInterfaceType(nil, nil)
+	st := types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, nil, "a", types.Typ[types.Int], false),
+		types.NewField(token.NoPos, nil, "b", anyT, false),
+	}, nil)
+	lit := &ast.CompositeLit{}
+	info := newInfo()
+	if got := elementType(lit, 0, nil, nil); got != nil {
+		t.Errorf("no types: %v, want nil", got)
+	}
+	if got := elementType(lit, 0, nil, info); got != nil {
+		t.Errorf("a literal the checker did not see: %v, want nil", got)
+	}
+	info.Types[lit] = types.TypeAndValue{Type: st}
+	if got := elementType(lit, 1, nil, info); got != anyT {
+		t.Errorf("second field by position: %v, want the interface", got)
+	}
+	if got := elementType(lit, 2, nil, info); got != nil {
+		t.Errorf("a position past the fields: %v, want nil", got)
+	}
+	if got := elementType(lit, 0, ast.NewIdent("b"), info); got != anyT {
+		t.Errorf("a field by name: %v, want the interface", got)
+	}
+	if got := elementType(lit, 0, ast.NewIdent("zz"), info); got != nil {
+		t.Errorf("a name no field has: %v, want nil", got)
+	}
+	if isInterfaceType(nil) {
+		t.Error("nil read as an interface")
+	}
+	if !isInterfaceType(anyT) {
+		t.Error("an interface not read as one")
+	}
+	if isInterfaceType(types.Typ[types.Int]) {
+		t.Error("int read as an interface")
+	}
+	tp := types.NewTypeParam(types.NewTypeName(token.NoPos, nil, "T", nil), anyT)
+	if isInterfaceType(tp) {
+		t.Error("a type parameter read as an interface")
+	}
+}
