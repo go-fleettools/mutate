@@ -209,3 +209,58 @@ func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
 		})
 	}
 }
+
+// A condition inserted into a kept guard as a nested switch clause is an inserted
+// condition like an `if`: judged through judge(), a PANIC-only sweep of it leaves the
+// removal reported (or the clause refused), a full by-value sweep drops it.
+func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T) {
+	const (
+		ifBase    = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+		caseBase  = "package g\n\nfunc F(a, b int) int {\n\tswitch {\n\tcase a < 0:\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+		ifCase    = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+		caseCase  = "package g\n\nfunc F(a, b int) int {\n\tswitch {\n\tcase a < 0:\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+		ifDefault = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\tdefault:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+	)
+	for name, tc := range map[string]struct {
+		base, head string
+		line       int
+	}{
+		"if to a nested case":    {ifBase, ifCase, 6},
+		"case to a nested case":  {caseBase, caseCase, 7},
+		"if to a nested default": {ifBase, ifDefault, 8},
+	} {
+		t.Run(name+", PANIC only", func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			beSweep(t, tc.head, nil, entry{Line: tc.line, Verdict: caughtByPanic})
+			v := judged(t, work)
+			if len(v.removed) == 0 && len(v.refused) == 0 {
+				t.Errorf("a clause caught by PANIC only, yet nothing removed or refused: %+v", v)
+			}
+		})
+		t.Run(name+", full sweep", func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			beSweep(t, tc.head, nil)
+			v := judged(t, work)
+			if len(v.removed) != 0 || len(v.refused) != 0 {
+				t.Errorf("a clause caught by value, yet removed %v refused %v", removedOf(v), v.refused)
+			}
+		})
+	}
+}
+
+// Nothing inserted: a clause the base had too is no inserted condition.
+func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
+	const (
+		base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+		head = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t}\n\treturn b\n}\n"
+	)
+	work := beRepo(t, base, head)
+	_, b, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
+	if !keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("nothing inserted, yet refused")
+	}
+}

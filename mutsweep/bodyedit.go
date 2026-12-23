@@ -396,9 +396,46 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 	list, found := guardStmts(fset, f, line, cond, clause)
 	for _, s := range list {
 		ast.Inspect(s, func(n ast.Node) bool {
-			if ifs, is := n.(*ast.IfStmt); is {
-				conds = append(conds, norm(fset, ifs.Cond))
-				lines = append(lines, fset.PositionFor(ifs.Pos(), false).Line)
+			switch n := n.(type) {
+			case *ast.IfStmt:
+				conds = append(conds, norm(fset, n.Cond))
+				lines = append(lines, fset.PositionFor(n.Pos(), false).Line)
+			case *ast.SwitchStmt:
+				// A clause of an expression switch is a condition like an `if`, keyed
+				// as caseGuards keys it so that the base and the head compare alike.
+				// Only a clause that is a site, or that returns somewhere in its body
+				// (then no site holds it, and heldByAssertion refuses), is one: a
+				// clause that cannot leave the function inserts no refusal.
+				sites := map[int]bool{}
+				for _, cg := range caseGuards(fset, n) {
+					sites[cg.line] = true
+				}
+				for _, st := range n.Body.List {
+					cc, isClause := st.(*ast.CaseClause)
+					key := ""
+					if isClause {
+						key = clauseCond(fset, n, cc)
+					}
+					if key == "" {
+						found = false // a clause that cannot be keyed judges nothing
+						continue
+					}
+					line := fset.PositionFor(cc.Pos(), false).Line
+					returns := false
+					for _, b := range cc.Body {
+						ast.Inspect(b, func(m ast.Node) bool {
+							if _, is := m.(*ast.ReturnStmt); is {
+								returns = true
+							}
+							return !returns
+						})
+					}
+					if !sites[line] && !returns {
+						continue
+					}
+					conds = append(conds, "case\x00"+key)
+					lines = append(lines, line)
+				}
 			}
 			return true
 		})
