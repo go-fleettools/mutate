@@ -1642,29 +1642,59 @@ func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken
 	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
-// removalTrailers reads the Refusal-Removed trailers of the pushed commits:
-// "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
-// trailer without a reason answers nothing. Of two commits that answer for one
-// key, the newest is the one read.
-func removalTrailers(root, base string) (map[string]string, error) {
+// trailerLine is one Refusal-Removed trailer: "<file>:<func>" and the rest, which
+// answers a removal only when it starts with that removal's condition and ": ".
+type trailerLine struct{ key, rest string }
+
+// removalTrailers reads the Refusal-Removed trailers of the pushed commits,
+// newest commit first: "<file>:<func>: <condition>: <reason>" is the key
+// "<file>:<func>" and the rest. The rest is NOT split further (a condition holds
+// colons); answerRemovals matches it by prefix against a removal's condition. A
+// line with no rest answers nothing.
+func removalTrailers(root, base string) ([]trailerLine, error) {
 	out, err := gitOut(root, "log", "--format=%(trailers:key="+trailerKey+",valueonly,unfold)", base+"..HEAD")
 	if err != nil {
 		return nil, err
 	}
-	why := map[string]string{}
+	var lines []trailerLine
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.SplitN(line, ":", 3)
 		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
 			continue
 		}
-		// git log lists the newest commit first, and its word is the last one: a
-		// reason a later commit corrects must not be answered by the stale one.
-		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
-		if _, said := why[key]; !said {
-			why[key] = strings.TrimSpace(parts[2])
+		lines = append(lines, trailerLine{strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])})
+	}
+	return lines, nil
+}
+
+// answerRemovals pairs removals with trailer lines, one line to one removal: a
+// line answers the first removal, in order, of its key whose condition it starts
+// with ("<condition>: <reason>"), and is then spent. reasons[i] is the reason of
+// gone[i], or "" when nothing answers it. unmatched is the lines that answered
+// no removal at all.
+func answerRemovals(gone []removal, lines []trailerLine) (reasons []string, unmatched []string) {
+	reasons = make([]string, len(gone))
+	spent := make([]bool, len(lines))
+	for i, r := range gone {
+		for j, l := range lines {
+			if spent[j] || l.key != r.trailerKeyOf() {
+				continue
+			}
+			reason, ok := strings.CutPrefix(l.rest, r.cond+": ")
+			if reason = strings.TrimSpace(reason); !ok || reason == "" {
+				continue
+			}
+			spent[j] = true
+			reasons[i] = reason
+			break
 		}
 	}
-	return why, nil
+	for j, l := range lines {
+		if !spent[j] {
+			unmatched = append(unmatched, l.key+": "+l.rest)
+		}
+	}
+	return reasons, unmatched
 }
 
 // strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
@@ -1805,14 +1835,16 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	for _, r := range gone {
-		if _, ok := why[r.trailerKeyOf()]; !ok && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
+	reasons, unmatched := answerRemovals(gone, why)
+	for i, r := range gone {
+		if reasons[i] == "" && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
 			v.stray = append(v.stray, r.trailerKeyOf())
 		}
-		if reason, ok := why[r.trailerKeyOf()]; ok {
+		if reason := reasons[i]; reason != "" {
 			v.allowed = append(v.allowed, fmt.Sprintf("refusal REMOVED, allowed by %s: %s — %s", trailerKey, r, reason))
 			continue
 		}
 		v.removed = append(v.removed, r)
 	}
+	v.unmatched = append(v.unmatched, unmatched...)
 }

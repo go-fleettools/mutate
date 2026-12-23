@@ -56,7 +56,7 @@ func delRepo(t *testing.T, trailer string) string {
 	return work
 }
 
-const delTrailer = "Refusal-Removed: n.go:Extra: dropped with the file"
+const delTrailer = "Refusal-Removed: n.go:Extra: x < 0: dropped with the file"
 
 func TestAFileThePushDeletesWithATrailerIsAllowed(t *testing.T) {
 	ciWant(t, judged(t, delRepo(t, delTrailer)))
