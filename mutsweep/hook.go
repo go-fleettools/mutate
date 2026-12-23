@@ -70,6 +70,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -107,6 +108,12 @@ type push struct {
 	// remoteErr is why the line's destination cannot be read the way git reads it
 	// (an option the gate does not model): the push is refused as unread.
 	remoteErr error
+	// unknownDir is set on a floor push whose directory the reader lost (a `cd`
+	// it cannot follow): refused, never guessed.
+	unknownDir bool
+	// floor marks the push the line was judged as because it names gitpush through
+	// a form pushesIn does not parse.
+	floor bool
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -143,45 +150,340 @@ func headMover(f []string) string {
 // how nearly every push on this machine is written. Leading VAR=value words are
 // skipped, and MUTSWEEP_SKIP=1 among them is the waiver.
 //
-// ⚠ This is a reading of the text, not a shell: a push hidden inside a quoted
-// string or an `eval` is not seen, and is therefore ALLOWED. That is the
-// direction this hook fails in whenever it cannot read.
+// ⚠ This is a reading of the text, not a shell. A push it does not parse (behind
+// a wrapper, in a quoted string, re-cased) is caught by the FLOOR, see readLine,
+// which judges the segment as a push; what no text matching can reach (${E},
+// $(…), variables, globs, aliases, symlinks, scripts, plain `git push`) is
+// ALLOWED, and is a stated limit, not a claim.
 func pushesIn(command, cwd string) []push {
+	out, _ := readLine(command, cwd)
+	return out
+}
+
+// readLine is pushesIn plus the floor: for every segment that names gitpush more
+// often than the push the reader found in it, a floor push, carrying the directory
+// and the HEAD-moving command the reader had reached AT THAT SEGMENT (a `cd` and a
+// `git commit` earlier in the chain apply to a wrapped push as to a plain one).
+// A directory it cannot follow (anything outside modelledForms) is marked
+// unknown, and the floor refuses it instead of guessing.
+func readLine(command, cwd string) (out, floors []push) {
 	dir := cwd
+	// known: the directory exists now; lost: the reader cannot follow where the
+	// line is (a form outside modelledForms). A plain push is refused when the
+	// place is lost; a floor push when it is lost or does not exist yet.
+	known := true
 	moved := ""
-	var out []push
-	for _, seg := range splitSegments(command) {
-		f := strings.Fields(seg)
+	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
+	command = joinContinuations(command)
+	// ⛔ The place is followed only on a line whose every token the reader lexes
+	// (see lexable): a comment or a here-document makes it read text the shell
+	// never runs, or skip text it does.
+	lost := !lexable(command)
+	for _, sg := range splitOps(command) {
+		seg := sg.text
+		f := words(seg)
+		named := namesGitpush(seg)
 		skip := false
+		assigned := false
+		gitEnv := false
 		for len(f) > 0 && isAssignment(f[0]) {
+			assigned = true
+			if strings.HasPrefix(strings.ToUpper(f[0]), "GIT_") {
+				gitEnv = true
+			}
 			if f[0] == skipEnv+"=1" {
 				skip = true
 			}
 			f = f[1:]
 		}
-		if len(f) == 0 {
-			continue
+		read := 0
+		isCd := false
+		if len(f) > 0 {
+			eff, onlyTime := unwrap(f)
+			switch {
+			case len(eff) > 0 && eff[0] == "cd" && onlyTime:
+				isCd = true
+				if len(eff) > 1 {
+					dir = resolveDir(dir, eff[1])
+				}
+				// A cd moves the shell only when it runs unconditionally in the
+				// current shell: not the right side of `&&` or `||` (it may not
+				// run), not in a pipeline, not backgrounded with `&` (subshells).
+				if assigned || len(eff) != 2 || !followable(eff[1]) || !runsInThisShell(sg) {
+					lost = true
+				}
+				// A directory that does not exist YET is not a lost one: the
+				// push is judged there and git says so.
+				if !isDir(dir) {
+					known = false
+				}
+			case filepath.Base(f[0]) == "gitpush":
+				read = 1
+				remote, rerr := remoteOf(f)
+				// A plain push is judged where the reader thinks it is, and the
+				// reader may have lost the place (a subshell, pushd, a quoted
+				// `cd`, GIT_DIR=…): then it is refused like a floor push, never
+				// judged in the directory of the hook.
+				out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr, unknownDir: lost || gitEnv})
+			default:
+				if m := headMover(eff); m != "" && moved == "" {
+					moved = "git " + m
+				}
+			}
 		}
-		switch {
-		case f[0] == "cd" && len(f) > 1:
-			dir = resolveDir(dir, f[1])
-		case filepath.Base(f[0]) == "gitpush":
-			remote, rerr := remoteOf(f)
-			out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr})
-		default:
-			if m := headMover(f); m != "" && moved == "" {
-				moved = "git " + m
+		// ⛔ A WHITELIST, not a list of forms to refuse: the directory stays known
+		// only while every segment of the line is a form the reader models (see
+		// modelledForms). Anything else (a subshell, pushd, env, GIT_DIR=…, bash -c,
+		// a `cd` to a directory that does not exist yet) loses it for the rest of the
+		// line, and a floor push whose directory is lost is refused.
+		if !isCd && (assigned || !modelled(seg, f)) {
+			lost = true
+		}
+		if named > read {
+			floors = append(floors, push{dir: dir, moved: moved, floor: true, unknownDir: lost || !known || !runsGitpush(f) || selectsDir(f)})
+		}
+	}
+	return out, floors
+}
+
+// runsGitpush reports whether the segment's program, once runner wrappers are
+// stripped, IS gitpush. A WHITELIST: any other segment that merely mentions
+// the word (an argument of git, make, find, xargs, echo, ...) may run it anywhere
+// (`git -c alias.p='!cd r && gitpush' p`, `make --dir=r`, `rebase --exec`), so
+// its directory is unknown and a floor push there is refused.
+func runsGitpush(f []string) bool {
+	eff, _ := unwrap(f)
+	if len(eff) == 0 {
+		return false
+	}
+	// The empty ANSI-C and locale quotes spell nothing (see modelled).
+	first := strings.NewReplacer(`$''`, "", `$""`, "").Replace(eff[0])
+	return filepath.Base(wordOf(first)) == "gitpush"
+}
+
+// floorDirs names the directories the floor pushes were judged in (the cwd of
+// the hook is not one of them after a `cd`), each once, in line order.
+func floorDirs(floors []push) string {
+	var dirs []string
+	for _, f := range floors {
+		seen := false
+		for _, d := range dirs {
+			seen = seen || d == f.dir
+		}
+		if !seen {
+			dirs = append(dirs, f.dir)
+		}
+	}
+	return strings.Join(dirs, ", ")
+}
+
+// runsInThisShell reports whether a segment surely runs, in the current shell:
+// not after `&&` or `||` (conditional), not next to a pipe (a subshell) and not
+// followed by `&` (background).
+func runsInThisShell(s segment) bool {
+	return s.before != "&&" && s.before != "||" && s.before != "|" && s.after != "|" && s.after != "&"
+}
+
+// followable reports whether a `cd` argument is a path the reader can resolve
+// from the text: no expansion, substitution, glob or `cd -` in it.
+func followable(arg string) bool {
+	return arg != "-" && !strings.ContainsAny(arg, "$`*?[{(")
+}
+
+// isDir reports whether path is a directory NOW. The hook runs before the line,
+// so a `cd` to what an earlier segment creates (`git clone u d && cd d`) names a
+// directory that does not exist yet: its place is unknown, not "not a repository".
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
+// modelledForms is the CLOSED set of forms the reader can follow through a line
+// (POSIX Shell Command Language 2.9: a simple command only changes the shell's
+// own directory or environment through a special builtin or an assignment, and a
+// subshell or compound list scopes them; git(1): GIT_DIR, GIT_WORK_TREE, -C,
+// --git-dir and --work-tree choose the repository whatever the directory is):
+//
+//   - `cd <literal path>` to a directory that exists now, alone on its segment;
+//   - a simple command whose FIRST word is in modelledFirst, with no assignment
+//     before it, quotes balanced inside the segment, none of $ ` ( ) { }, and no
+//     word that selects a directory or repository (-C…, --git-dir…, --work-tree…,
+//     --chdir…, --cwd…).
+//
+// Everything else (pushd, popd, env, eval, exec, source, export, bash -c, a
+// subshell, a group, an assignment, an unknown command) makes the directory
+// UNKNOWN for the rest of the line, and an unknown directory is refused.
+var modelledFirst = map[string]bool{
+	"git": true, "go": true, "gofmt": true, "gotest": true, "ls": true, "cat": true,
+	"echo": true, "pwd": true, "true": true, "test": true, "grep": true, "make": true,
+	"mkdir": true, "brief": true, "time": true, "nice": true, "nohup": true, "timeout": true,
+}
+
+// wrappers run the command that follows them: their own words (options, a
+// count, `--`) are skipped, and what they run is judged in turn. ⛔ A wrapper
+// is TRANSPARENT, never a licence: `brief -- find r -execdir gitpush o x \;`
+// and `timeout 60 make --directory=r …` run their programs somewhere the
+// reader cannot see, and the program behind the wrapper must be modelled.
+var wrappers = map[string]bool{"brief": true, "time": true, "nice": true, "nohup": true, "timeout": true}
+
+// wordOf is the word as the shell spells it once quotes and backslashes go,
+// lower-cased (APFS is case-insensitive).
+func wordOf(w string) string {
+	return strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(strings.ToLower(w))
+}
+
+// unwrap strips the leading wrappers and their options. onlyTime reports that
+// every wrapper was `time`, a shell keyword: the shell itself runs what follows,
+// so a `cd` behind it still moves the shell. Behind any other wrapper a `cd` is
+// a child process and moves nothing the line can use, which is not modelled.
+func unwrap(f []string) (eff []string, onlyTime bool) {
+	onlyTime = true
+	for len(f) > 0 && wrappers[wordOf(f[0])] {
+		if wordOf(f[0]) != "time" {
+			onlyTime = false
+		}
+		isTime := wordOf(f[0]) == "time"
+		f = f[1:]
+		// ⛔ `time` options are NOT skipped: zsh runs `-p` as a command and
+		// `time -- cd C` leaves the shell where it was, so the words after `time`
+		// stay in eff and a `-p` or `--` there is an unmodelled first word.
+		for len(f) > 0 && !isTime {
+			w := f[0]
+			if w != "--" && !strings.HasPrefix(w, "-") && (w == "" || w[0] < '0' || w[0] > '9') {
+				break
+			}
+			f = f[1:]
+			if w == "--" {
+				break
 			}
 		}
 	}
-	return out
+	return f, onlyTime
 }
 
-// splitSegments cuts a command at its control operators. The two-character
-// operators go first, so `||` is not read as two pipes.
+func modelled(seg string, f []string) bool {
+	if len(f) == 0 {
+		return len(words(seg)) == 0
+	}
+	// The empty ANSI-C and locale quotes spell nothing: they are not an expansion.
+	empty := strings.NewReplacer(`$''`, "", `$""`, "")
+	seg = empty.Replace(seg)
+	if strings.Count(seg, `'`)%2 != 0 || strings.Count(seg, `"`)%2 != 0 || strings.ContainsAny(seg, "$`(){}") {
+		return false
+	}
+	eff, _ := unwrap(f)
+	if len(eff) == 0 {
+		return false
+	}
+	first := wordOf(empty.Replace(eff[0]))
+	if (!modelledFirst[first] || wrappers[first]) && filepath.Base(first) != "gitpush" {
+		return false
+	}
+	return true
+}
+
+// selectsDir reports whether a word of the segment makes the program run
+// somewhere else than the shell's directory (-C…, --git-dir…, --work-tree…,
+// --chdir…, --cwd…, --directory…). It concerns THAT segment only: `git -C r
+// commit` leaves the shell where it was, so a later plain push is not lost by
+// it, but a wrapped push in the same segment is.
+func selectsDir(f []string) bool {
+	for _, w := range f[1:] {
+		for _, sel := range []string{"-C", "--git-dir", "--work-tree", "--chdir", "--cwd", "--directory"} {
+			if strings.HasPrefix(w, sel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// namesGitpush counts how many times a command line names gitpush, in any case
+// (APFS is case-insensitive: GITPUSH runs it) and with quote and backslash
+// characters removed, so `git""push`-style splits are read as the word they spell.
+// The empty ANSI-C and locale quotes ($” and $"") go first: they spell nothing.
+// It parses no shell grammar: it is a floor under the reader, not a reader.
+func namesGitpush(command string) int {
+	plain := strings.NewReplacer(`$''`, "", `$""`, "", `"`, "", `'`, "", `\`, "").Replace(strings.ToLower(command))
+	return strings.Count(plain, "gitpush")
+}
+
+// segment is a simple command of a line with the control operator on each side
+// of it ("" at the ends of the line; a newline is spelled ";").
+type segment struct {
+	text, before, after string
+}
+
+// splitSegments cuts a command at its control operators (see splitOps).
 func splitSegments(command string) []string {
-	r := strings.NewReplacer("&&", "\x00", "||", "\x00", ";", "\x00", "|", "\x00", "\n", "\x00")
-	return strings.Split(r.Replace(command), "\x00")
+	var texts []string
+	for _, s := range splitOps(command) {
+		texts = append(texts, s.text)
+	}
+	return texts
+}
+
+// splitOps cuts a command at its control operators: `;` `|` `|&` `&&` `||` `&`
+// and a newline. The two-character operators are one cut, so `||` is not two
+// pipes. A `&` that belongs to a redirection (`2>&1`, `>&2`, `&>f`) is not one.
+//
+// ⛔ An operator inside quotes is text, not an operator: `sh -c 'cd W && gitpush o x'`
+// is ONE segment (the old cut made `cd W` and ` gitpush o x'` of it, and the
+// second looked like a plain push in the directory the reader still had). A
+// quote left open runs to the end of the line, and modelled refuses it.
+func splitOps(command string) []segment {
+	var segs []segment
+	var cur strings.Builder
+	var quote byte
+	before := ""
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(command) {
+				cur.WriteByte(c)
+				i++
+				c = command[i]
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '\\' && i+1 < len(command):
+			cur.WriteByte(c)
+			i++
+			c = command[i]
+		case c == ';' || c == '|' || c == '\n' || c == '&':
+			prev := byte(' ')
+			if s := cur.String(); s != "" {
+				prev = s[len(s)-1]
+			}
+			next := byte(' ')
+			if i+1 < len(command) {
+				next = command[i+1]
+			}
+			if c == '&' && (prev == '>' || prev == '<' || next == '>') {
+				break // a redirection, not an operator
+			}
+			op := string(c)
+			if c == '\n' {
+				op = ";"
+			}
+			// The two-character operators are one cut: `||` is not two pipes.
+			if (c == '|' || c == '&') && next == c {
+				op += string(c)
+				i++
+			} else if c == '|' && next == '&' {
+				i++
+			}
+			segs = append(segs, segment{text: cur.String(), before: before, after: op})
+			before = op
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	return append(segs, segment{text: cur.String(), before: before})
 }
 
 // isAssignment reports whether a word is a shell variable assignment prefix.
@@ -772,6 +1074,40 @@ func hookMain(in io.Reader, stdout, stderr io.Writer) int {
 	}
 }
 
+// provenNoRepo is the ONLY way a floor push passes without being judged: it
+// proves that the directory the reader reached is not inside a git repository.
+// The floor cannot know which remote a wrapped push names, so "no such remote" is
+// never a pass; an error of any other kind is no proof either. It answers true
+// only when ALL hold:
+//
+//   - the hook's own environment names no repository (GIT_DIR, GIT_WORK_TREE,
+//     GIT_CEILING_DIRECTORIES, GIT_DISCOVERY_ACROSS_FILESYSTEM), which would
+//     change what git finds from the directory (git(1) ENVIRONMENT VARIABLES);
+//   - `git rev-parse --show-toplevel` ran and exited 128 with git's own
+//     "not a git repository" on stderr, read under LC_ALL=C so the words are not
+//     translated. Dubious ownership ("detected dubious ownership in repository"),
+//     an unreadable directory, a git that is not installed, a timeout: each is a
+//     different message or no exit status, so each is "cannot prove", refused.
+func provenNoRepo(dir string) bool {
+	for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"} {
+		if os.Getenv(v) != "" {
+			return false
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 128 {
+		return false
+	}
+	return strings.Contains(stderr.String(), "not a git repository")
+}
+
 // hookRun is hookMain without the budget.
 func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	var p hookPayload
@@ -784,7 +1120,9 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	}
 	// No push in the command: the loop below has nothing to judge, and the
 	// answer is the plain 0 at the end.
-	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
+	pushes, floors := readLine(p.ToolInput.Command, p.Cwd)
+	floored := len(floors) > 0
+	pushes = append(pushes, floors...)
 	var refusal, waived, said []string
 	var removals []removal
 	var broken, unread, failed, stray []string
@@ -818,6 +1156,14 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	for _, ps := range pushes {
 		if ps.remoteErr != nil {
 			unjudgeable(ps, ps.remoteErr)
+			continue
+		}
+		if ps.unknownDir {
+			unjudgeable(ps, errors.New("this line names gitpush where the hook cannot follow the directory it runs in (a subshell, pushd, an assignment or GIT_* variable, a program that only mentions gitpush or picks a directory, a `cd` that may not run in this shell or that it cannot resolve), so it is unknown"))
+			continue
+		}
+		// A guess at a push passes unjudged only on a proof that nothing is there.
+		if ps.floor && provenNoRepo(ps.dir) {
 			continue
 		}
 		if ps.moved != "" {
@@ -878,6 +1224,12 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
+		if floored {
+			fmt.Fprintln(stderr, "⛔ mutsweep gate: this line names gitpush through a form the hook does not parse (a wrapper, a")
+			fmt.Fprintln(stderr, "quoted or re-cased spelling), so it was judged as a push, in "+floorDirs(floors)+". Run the push as a plain")
+			fmt.Fprintln(stderr, "`gitpush …` command to be judged precisely; "+skipEnv+" does not waive this.")
+			fmt.Fprintln(stderr)
+		}
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
 			for _, k := range stray {
