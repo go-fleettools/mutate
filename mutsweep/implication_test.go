@@ -42,8 +42,19 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 		{"f() < 0", "f() <= 0", false},
 		{"x < 1.5", "x < 2.5", false},
 		{"x < -9223372036854775808", "x < 0", false},
-		// True on the reals; on an int64 the antecedent is never true.
-		{"x > 9223372036854775807", "x > 0", true},
+		// True on the reals, but a constant past 2^24 is rounded on a float
+		// operand (review of c45d8e8, N1): proves nothing.
+		{"x > 9223372036854775807", "x > 0", false},
+		{"r <= 16777215", "r < 16777216", true},
+		{"r <= 16777216", "r < 16777217", false}, // float32(16777217) == 16777216
+		{"r <= 16777217", "r < 16777218", false},
+		{"r == 16777217", "r != 16777218", false},
+		{"r <= 9007199254740992", "r < 9007199254740993", false},
+		{"r >= -16777215", "r > -16777216", true},
+		{"r >= -16777216", "r > -16777217", false},
+		{"r >= -16777217", "r > -16777218", false},
+		// ExprString drops struct field tags (N2).
+		{"v.(struct{ A int `json:\"a\"` }) == w", "v.(struct{ A int `json:\"b\"` }) == w", false},
 		// Only what holds on every ordered type (review of b95f2e5, F2): the
 		// operand may be a float64, where 0 < r < 1 exists.
 		{"r > 0", "r >= 1", false},

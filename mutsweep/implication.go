@@ -10,7 +10,8 @@ package main
 // What is proven, and nothing else:
 //
 //   - identical text, the whole text: a tree holding a node that types.ExprString
-//     abbreviates (`T{…}`, `(func… literal)`, a bad expression) proves nothing
+//     abbreviates (`T{…}`, `(func… literal)`, a bad expression, a struct type
+//     whose field tags it drops) proves nothing
 //     but byte equality of the two conditions;
 //   - the same operand (an identifier or a selector chain) compared to integer
 //     constants, by inclusion of the REAL intervals: n < 0 => n < 1,
@@ -18,7 +19,9 @@ package main
 //     not known here, so only what holds on every ordered type is proven: a
 //     float64 `r > 0` does NOT imply `r >= 1`. Real inclusion is sound on the
 //     integers (a subset), and on NaN: every comparison but != is false there, so
-//     a true OLD other than != excludes NaN, and != implies only the same !=;
+//     a true OLD other than != excludes NaN, and != implies only the same !=.
+//     A constant past 2^24 in magnitude proves nothing: Go rounds it to a float
+//     operand's type (review of c45d8e8, N1);
 //   - `NEW = A || B`: OLD => A or OLD => B; `NEW = A && B`: both;
 //     `OLD = A && B`: A => NEW or B => NEW; `OLD = A || B`: both.
 //
@@ -59,7 +62,9 @@ func abbreviated(e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch n.(type) {
-		case *ast.CompositeLit, *ast.FuncLit, *ast.BadExpr:
+		case *ast.CompositeLit, *ast.FuncLit, *ast.BadExpr,
+			*ast.StructType: // field tags are not printed
+
 			found = true
 		}
 		return !found
@@ -152,6 +157,13 @@ func atomOf(e ast.Expr) (atom, bool) {
 	if !operand(x) {
 		return atom{}, false
 	}
+	// Go converts k to the operand's type: past 2^24 a float32 (past 2^53 a
+	// float64) rounds, and two literals become one bound (r <= 16777216 does not
+	// imply r < 16777217 on a float32). Every integer of magnitude <= 2^24 is
+	// exact in float32, float64 and every integer type that can hold it.
+	if k > exactBound || k < -exactBound {
+		return atom{}, false
+	}
 	a := atom{x: types.ExprString(x), lo: k, hi: k}
 	switch op {
 	case token.LSS:
@@ -171,6 +183,10 @@ func atomOf(e ast.Expr) (atom, bool) {
 	}
 	return a, true
 }
+
+// exactBound is the largest magnitude every Go numeric type able to hold an
+// integer constant represents exactly (float32's 24-bit significand).
+const exactBound = 1 << 24
 
 func operand(e ast.Expr) bool {
 	switch x := e.(type) {
