@@ -252,6 +252,10 @@ func zeroKind(e ast.Expr, r fnResult, info *types.Info, params map[types.Object]
 	// `T(0)`, `return 0` and `return ""` of a result of type T are the zero of the type
 	// it is instantiated with, so no value spelled out is shown non-zero.
 	if _, isParam := r.typ.(*types.TypeParam); isParam {
+		// A value the caller or a call decides still proves a mutant (`T(s)`, `mk[T]()`).
+		if _, isLit := e.(*ast.CompositeLit); !isLit && resolved && tv.Value == nil && dependsOnInput(e, info, params) {
+			return kindNonZero
+		}
 		return kindUnknown
 	}
 	if resolved {
@@ -331,11 +335,15 @@ func literalKind(lit *ast.CompositeLit, r fnResult, tv types.TypeAndValue, info 
 // elementsKind is kindNonZero when an element of lit is proven non-zero, else
 // kindUnknown: a literal whose elements are all zero, or unread, may be the zero.
 func elementsKind(lit *ast.CompositeLit, info *types.Info, params map[types.Object]bool) zeroness {
-	for _, el := range lit.Elts {
+	for i, el := range lit.Elts {
+		var key ast.Expr
 		if kv, ok := el.(*ast.KeyValueExpr); ok {
-			el = kv.Value
+			key, el = kv.Key, kv.Value
 		}
 		if bl, ok := ast.Unparen(el).(*ast.BasicLit); ok {
+			if isInterfaceType(elementType(lit, i, key, info)) {
+				return kindNonZero // a value put in an interface is no nil, whatever it rounds to
+			}
 			if floatingKind(bl.Kind) {
 				// `1e-400` spells a non-zero and is rounded to the zero of its type:
 				// only the value the checker holds for the type says.
@@ -361,6 +369,51 @@ func elementsKind(lit *ast.CompositeLit, info *types.Info, params map[types.Obje
 		}
 	}
 	return kindUnknown
+}
+
+// elementType is the type the i-th element of lit (named by key, in a keyed struct
+// literal) is put in, nil when the checker has not said.
+func elementType(lit *ast.CompositeLit, i int, key ast.Expr, info *types.Info) types.Type {
+	if info == nil {
+		return nil
+	}
+	t := info.Types[lit].Type
+	if t == nil {
+		return nil
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		if id, ok := key.(*ast.Ident); ok {
+			for f := range u.NumFields() {
+				if u.Field(f).Name() == id.Name {
+					return u.Field(f).Type()
+				}
+			}
+			return nil
+		}
+		if i < u.NumFields() {
+			return u.Field(i).Type()
+		}
+	case *types.Array:
+		return u.Elem()
+	case *types.Slice:
+		return u.Elem()
+	case *types.Map:
+		return u.Elem()
+	}
+	return nil
+}
+
+// isInterfaceType says whether t is an interface type, not a type parameter.
+func isInterfaceType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if _, isParam := t.(*types.TypeParam); isParam {
+		return false
+	}
+	_, iface := t.Underlying().(*types.Interface)
+	return iface
 }
 
 func floatingKind(k token.Token) bool { return k == token.FLOAT || k == token.IMAG }
