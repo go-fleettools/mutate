@@ -91,8 +91,8 @@ func TestASweptGuardMovedIntoAHelperSaysWhereItIsAndWhatItLacks(t *testing.T) {
 			t.Errorf("the refusal does not say %q:\n%s", want, why)
 		}
 	}
-	if strings.Contains(why, "returned value or error changed") {
-		t.Errorf("a guard moved as it was is said to return something else:\n%s", why)
+	if strings.Contains(why, "guard body changed") {
+		t.Errorf("a guard moved as it was is said to have a changed body:\n%s", why)
 	}
 
 	// The sweep the refusal asks for, of that line alone, as the tamago session ran it.
