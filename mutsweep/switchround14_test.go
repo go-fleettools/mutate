@@ -492,6 +492,16 @@ func TestTheTypeAnElementIsPutInIsReadFromTheChecker(t *testing.T) {
 	if got := elementType(lit, 0, ast.NewIdent("zz"), info); got != nil {
 		t.Errorf("a name no field has: %v, want nil", got)
 	}
+	for name, typ := range map[string]types.Type{
+		"array": types.NewArray(anyT, 2),
+		"slice": types.NewSlice(anyT),
+		"map":   types.NewMap(types.Typ[types.String], anyT),
+	} {
+		info.Types[lit] = types.TypeAndValue{Type: typ}
+		if got := elementType(lit, 1, nil, info); got != anyT {
+			t.Errorf("%s element: %v, want the interface", name, got)
+		}
+	}
 	if isInterfaceType(nil) {
 		t.Error("nil read as an interface")
 	}
