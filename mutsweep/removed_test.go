@@ -483,14 +483,17 @@ func TestATrailerWithAReasonAnswersTheRemovalAndTheReasonIsPrinted(t *testing.T)
 		trailer string
 		allowed bool
 	}{
-		{"matching, the reason holds a colon", "Refusal-Removed: g.go:Total: callers check: see #12", true},
-		{"matching, spaces around the parts", "Refusal-Removed:  g.go : Total :  reviewed by X ", true},
-		{"no reason", "Refusal-Removed: g.go:Total:", false},
+		{"matching, the reason holds a colon", "Refusal-Removed: g.go:Total: len(xs) == 0: callers check: see #12", true},
+		{"matching, spaces around the parts", "Refusal-Removed:  g.go : Total :  len(xs) == 0: reviewed by X ", true},
+		{"no reason", "Refusal-Removed: g.go:Total: len(xs) == 0:", false},
+		{"no reason after the condition's colon", "Refusal-Removed: g.go:Total: len(xs) == 0: ", false},
+		{"old form: a reason, no condition", "Refusal-Removed: g.go:Total: callers check", false},
+		{"another condition", "Refusal-Removed: g.go:Total: len(xs) > 0: callers check", false},
 		{"a blank reason", "Refusal-Removed: g.go:Total:   ", false},
 		{"no function", "Refusal-Removed: g.go: reason", false},
-		{"another function", "Refusal-Removed: g.go:Other: reason", false},
-		{"another file", "Refusal-Removed: h.go:Total: reason", false},
-		{"another trailer", "Reviewed-By: g.go:Total: reason", false},
+		{"another function", "Refusal-Removed: g.go:Other: len(xs) == 0: reason", false},
+		{"another file", "Refusal-Removed: h.go:Total: len(xs) == 0: reason", false},
+		{"another trailer", "Reviewed-By: g.go:Total: len(xs) == 0: reason", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := removalRepo(t, base, head, "-m", tc.trailer)
@@ -513,7 +516,7 @@ func TestATrailerWithAReasonAnswersTheRemovalAndTheReasonIsPrinted(t *testing.T)
 func TestATrailerOutsideThePushedRangeAnswersNothing(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded})
 	gitIn(t, work, "checkout", "main")
-	gitIn(t, work, "commit", "--allow-empty", "-m", "elsewhere", "-m", "Refusal-Removed: g.go:Total: not mine")
+	gitIn(t, work, "commit", "--allow-empty", "-m", "elsewhere", "-m", "Refusal-Removed: g.go:Total: len(xs) == 0: not mine")
 	gitIn(t, work, "checkout", "feature")
 	if v := judged(t, work); len(v.removed) != 1 || len(v.allowed) != 0 {
 		t.Errorf("removed %q, allowed %q", removedOf(v), v.allowed)
@@ -536,7 +539,7 @@ func TestTheHookRefusesADeletedRefusalAndNamesTheWayThrough(t *testing.T) {
 		"add a seam",
 		"one home",
 		"independent reviewer",
-		"Refusal-Removed: g.go:Total: <reason>",
+		"Refusal-Removed: g.go:Total: len(xs) == 0: <reason>",
 		"There is no variable that skips this.",
 	} {
 		if !strings.Contains(why, want) {
@@ -559,7 +562,7 @@ func TestTheWaiverDoesNotWaiveADeletedRefusal(t *testing.T) {
 
 func TestADeletionWithATrailerIsAllowedAndTheReasonIsSaid(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
-		"-m", "Refusal-Removed: g.go:Total: the only caller validates, reviewed by the owner")
+		"-m", "Refusal-Removed: g.go:Total: len(xs) == 0: the only caller validates, reviewed by the owner")
 	code, msg, why := hookOn(t, work, "gitpush -u origin feature")
 	if code != 0 || why != "" {
 		t.Fatalf("a deletion with a trailer was refused (exit %d):\n%s", code, why)
@@ -600,8 +603,8 @@ func TestARemovalAndAnUnsweptChangeAreBothRefused(t *testing.T) {
 	}
 }
 
-// Two removals in one function: one trailer line answers both, so it is asked once.
-func TestOneTrailerIsAskedPerFunction(t *testing.T) {
+// Two removals in one function: each is asked for by its own line, with its condition.
+func TestOneTrailerIsAskedPerRemovedCondition(t *testing.T) {
 	const two = `package g
 
 func F(a int) int {
@@ -622,8 +625,10 @@ func F(a int) int {
 `
 	work := removalRepo(t, map[string]string{"g.go": two}, map[string]string{"g.go": none})
 	_, _, why := hookOn(t, work, "gitpush")
-	if n := strings.Count(why, "Refusal-Removed: g.go:F: <reason>"); n != 1 {
-		t.Errorf("the trailer was asked %d times, want once:\n%s", n, why)
+	for _, want := range []string{"Refusal-Removed: g.go:F: a < 0: <reason>", "Refusal-Removed: g.go:F: a > 9: <reason>"} {
+		if n := strings.Count(why, want); n != 1 {
+			t.Errorf("%q was asked %d times, want once:\n%s", want, n, why)
+		}
 	}
 	if !strings.Contains(why, "g.go:F  if a < 0") || !strings.Contains(why, "g.go:F  if a > 9") {
 		t.Errorf("a removal was not listed:\n%s", why)

@@ -269,6 +269,15 @@ type removal struct {
 	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
 	// and it answers nothing.
 	unswept spot
+	// edit is where the guard stood in the base and stands in the head, for a
+	// removal that is a body edited in place (bodyedit.go); zero for any other.
+	edit editSite
+}
+
+// editSite is the line of a guard in the base and in the head.
+type editSite struct {
+	was, now int
+	kept     bool // the head's guard of that condition is not a refusal: now is 0
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -1189,12 +1198,23 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	}
 	var gone []removal
 	for i, u := range unmatched {
+		var site editSite // the head's guard the take above matched last: the one it took
 		switch {
 		case done[i]:
-		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true})
+		case take(&spare, func(r ref) bool {
+			if r.cond != u.cond {
+				return false
+			}
+			site = editSite{was: u.line, now: r.line}
+			return true
+		}):
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: site})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
 			// The condition was edited in place: the sweep judges the edited line.
+			// Or the guard stayed and only its unconditional return went: kept
+			// says so, and judgeRemoved drops it unless conditions were inserted
+			// into the guard that no assertion holds (bodyedit.go).
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: editSite{was: u.line, kept: true}})
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}
@@ -1642,30 +1662,75 @@ func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken
 	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
-// removalTrailers reads the Refusal-Removed trailers of the pushed commits:
-// "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
-// trailer without a reason answers nothing. Of two commits that answer for one
-// key, the newest is the one read.
-func removalTrailers(root, base string) (map[string]string, error) {
+// trailerLine is one Refusal-Removed trailer: "<file>:<func>" and the rest, which
+// answers a removal only when it starts with that removal's condition and ": ".
+type trailerLine struct{ key, rest string }
+
+// removalTrailers reads the Refusal-Removed trailers of the pushed commits,
+// newest commit first: "<file>:<func>: <condition>: <reason>" is the key
+// "<file>:<func>" and the rest. The rest is NOT split further (a condition holds
+// colons); answerRemovals matches it by prefix against a removal's condition. A
+// line with no rest answers nothing.
+func removalTrailers(root, base string) ([]trailerLine, error) {
 	out, err := gitOut(root, "log", "--format=%(trailers:key="+trailerKey+",valueonly,unfold)", base+"..HEAD")
 	if err != nil {
 		return nil, err
 	}
-	why := map[string]string{}
+	var lines []trailerLine
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.SplitN(line, ":", 3)
 		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
 			continue
 		}
-		// git log lists the newest commit first, and its word is the last one: a
-		// reason a later commit corrects must not be answered by the stale one.
-		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
-		if _, said := why[key]; !said {
-			why[key] = strings.TrimSpace(parts[2])
+		lines = append(lines, trailerLine{strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])})
+	}
+	return lines, nil
+}
+
+// answerRemovals pairs removals with trailer lines, one line to one removal: a
+// line answers the first removal, in order, of its key whose condition it starts
+// with ("<condition>: <reason>"), and is then spent. reasons[i] is the reason of
+// gone[i], or "" when nothing answers it. unmatched is the lines that answered
+// no removal at all.
+func answerRemovals(gone []removal, lines []trailerLine) (reasons []string, unmatched []string) {
+	reasons = make([]string, len(gone))
+	spent := make([]bool, len(lines))
+	for i, r := range gone {
+		for j, l := range lines {
+			if spent[j] || l.key != r.trailerKeyOf() {
+				continue
+			}
+			reason, ok := strings.CutPrefix(l.rest, r.cond+": ")
+			if reason = strings.TrimSpace(reason); !ok || reason == reasonPlaceholder {
+				continue
+			}
+			spent[j] = true
+			reasons[i] = reason
+			break
 		}
 	}
-	return why, nil
+	for j, l := range lines {
+		if spent[j] {
+			continue
+		}
+		said := "⚠ a " + trailerKey + " line names no removed condition, so it answers nothing: " + l.key + ": " + l.rest
+		for _, r := range gone {
+			if reason, ok := strings.CutPrefix(l.rest, r.cond+": "); l.key == r.trailerKeyOf() && ok {
+				said = "⚠ a " + trailerKey + " line names a condition already answered by a newer line, so it answers nothing: " + l.key + ": " + l.rest
+				if strings.TrimSpace(reason) == reasonPlaceholder {
+					said = "⚠ a " + trailerKey + " line keeps the placeholder " + reasonPlaceholder + " in place of a reason, so it answers nothing: " + l.key + ": " + l.rest
+				}
+				break
+			}
+		}
+		unmatched = append(unmatched, said)
+	}
+	return reasons, unmatched
 }
+
+// reasonPlaceholder is what the remedy prints where the reason goes: a line that
+// keeps it has said nothing.
+const reasonPlaceholder = "<reason>"
 
 // strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
 // messages that spell a Refusal-Removed trailer and that git does not read as one:
@@ -1737,9 +1802,9 @@ func judgedFilesZ(list string) []string {
 func mergeSwept(gone, swept []removal) []removal {
 	for _, r := range swept {
 		at := slices.IndexFunc(gone, func(g removal) bool {
-			g.unswept = spot{}
+			g.unswept, g.edit = spot{}, editSite{}
 			plain := r
-			plain.unswept = spot{}
+			plain.unswept, plain.edit = spot{}, editSite{}
 			return g == plain
 		})
 		switch {
@@ -1750,6 +1815,16 @@ func mergeSwept(gone, swept []removal) []removal {
 		}
 	}
 	return gone
+}
+
+// answerThenMerge drops what the head answers, THEN merges the ledger's removals
+// in: a removal the ledger says, equal on file, function and condition to one
+// dropped here, is a refusal of its own that this answer does not excuse.
+func answerThenMerge(v *verdictOf, base string, worktree bool, gone, swept []removal) []removal {
+	gone = slices.DeleteFunc(gone, func(r removal) bool {
+		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
+	})
+	return mergeSwept(gone, swept)
 }
 
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
@@ -1791,7 +1866,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	gone = mergeSwept(gone, swept)
+	gone = answerThenMerge(v, base, worktree, gone, swept)
 	if len(gone) == 0 {
 		return
 	}
@@ -1805,14 +1880,16 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	for _, r := range gone {
-		if _, ok := why[r.trailerKeyOf()]; !ok && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
+	reasons, unmatched := answerRemovals(gone, why)
+	for i, r := range gone {
+		if reasons[i] == "" && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
 			v.stray = append(v.stray, r.trailerKeyOf())
 		}
-		if reason, ok := why[r.trailerKeyOf()]; ok {
+		if reason := reasons[i]; reason != "" {
 			v.allowed = append(v.allowed, fmt.Sprintf("refusal REMOVED, allowed by %s: %s — %s", trailerKey, r, reason))
 			continue
 		}
 		v.removed = append(v.removed, r)
 	}
+	v.unmatched = append(v.unmatched, unmatched...)
 }

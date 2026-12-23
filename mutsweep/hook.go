@@ -586,6 +586,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
+	unmatched []string            // Refusal-Removed lines that name no removed condition: they answer nothing, said on every path
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
 }
 
@@ -939,13 +940,10 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — it DELETES refusal(s) that its base, or a sweep of this branch, has.")
 	fmt.Fprintln(stderr)
 	asked := map[string]bool{}
-	var keys, moved []string
+	var lines, moved []string
 	for _, r := range removals {
 		fmt.Fprintln(stderr, "  refusal removed  "+r.String())
-		if k := r.trailerKeyOf(); !asked[k] {
-			asked[k] = true
-			keys = append(keys, k)
-		}
+		lines = append(lines, trailerKey+": "+r.trailerKeyOf()+": "+r.cond+": <reason>")
 		at := fmt.Sprintf("-dir %s -only %s", shq(path.Dir(r.unswept.file)), shq(fmt.Sprintf("%s:%d", path.Base(r.unswept.file), r.unswept.line)))
 		if r.unswept != (spot{}) && !asked[at] {
 			asked[at] = true
@@ -969,9 +967,10 @@ func refuseRemovals(stderr io.Writer, removals []removal) {
 	fmt.Fprintln(stderr, "A survivor you believe unkillable goes to an independent reviewer, not to a deletion.")
 	fmt.Fprintln(stderr)
 	fmt.Fprintln(stderr, "A removal that is deliberate and reviewed is answered in public, by a trailer in a commit")
-	fmt.Fprintln(stderr, "of this push; its reason is shown to the user and stays in git history:")
-	for _, k := range keys {
-		fmt.Fprintln(stderr, "  "+trailerKey+": "+k+": <reason>")
+	fmt.Fprintln(stderr, "of this push; its reason is shown to the user and stays in git history. One line")
+	fmt.Fprintln(stderr, "answers ONE removal (file, function and the removed condition, as printed above):")
+	for _, l := range lines {
+		fmt.Fprintln(stderr, "  "+l)
 	}
 	fmt.Fprintln(stderr, "There is no variable that skips this.")
 }
@@ -1127,6 +1126,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		said = append(said, v.allowed...)
 		removals = append(removals, v.removed...)
 		stray = append(stray, v.stray...)
+		said = append(said, v.unmatched...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}

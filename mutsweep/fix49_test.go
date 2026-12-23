@@ -145,7 +145,7 @@ func TestRenamedOrMovedWithItsGuardAndWithATrailer(t *testing.T) {
 		ok   bool
 	}{
 		{"renamed, guard dropped, no trailer", map[string]string{"g.go": renamed}, nil, false},
-		{"renamed, guard dropped, trailer on the old name", map[string]string{"g.go": renamed}, []string{"-m", "Refusal-Removed: g.go:Total: renamed to Sum, callers check"}, true},
+		{"renamed, guard dropped, trailer on the old name", map[string]string{"g.go": renamed}, []string{"-m", "Refusal-Removed: g.go:Total: len(xs) == 0: renamed to Sum, callers check"}, true},
 		{"moved to another file, guard dropped", moved, nil, false},
 		{"moved to another file, guard kept", map[string]string{"g.go": goneFile, "h.go": totalGuarded}, nil, true},
 		{"moved to another file, guard kept with another message", map[string]string{"g.go": goneFile, "h.go": strings.Replace(totalGuarded, `"empty"`, `"none"`, 1)}, nil, true},
@@ -346,7 +346,7 @@ func TestAGuardWrittenSweptAndDeletedOnTheBranchIsARemoval(t *testing.T) {
 
 func TestADeletionOfASweptGuardWithATrailerIsAllowed(t *testing.T) {
 	work := sweptNew(t)
-	commitNew(t, work, newUnguarded, "-m", "Refusal-Removed: n.go:New: the caller never passes nil, reviewed")
+	commitNew(t, work, newUnguarded, "-m", "Refusal-Removed: n.go:New: with == nil: the caller never passes nil, reviewed")
 	v := judged(t, work)
 	if len(v.removed) != 0 || len(v.allowed) != 1 || !strings.Contains(v.allowed[0], "the caller never passes nil") {
 		t.Errorf("removed %q allowed %q", removedOf(v), v.allowed)
