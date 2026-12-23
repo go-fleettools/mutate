@@ -253,6 +253,8 @@ func TestAZeroSpelledOutIsNotJudgedAndAProvenValueKeepsItsMutant(t *testing.T) {
 		{"an empty slice literal is no nil", "func F(s string) []int {\n\tswitch s {\n\tdefault:\n\t\treturn []int{}\n\t}\n}\n", true},
 		{"a constant converted to any", "func F(s string) any {\n\tswitch s {\n\tdefault:\n\t\treturn any(0)\n\t}\n}\n", true},
 		{"a parameter interface converted to its interface", "func F(s string, e error) error {\n\tswitch s {\n\tdefault:\n\t\treturn error(e)\n\t}\n}\n", true},
+		{"a struct literal of zero elements put in an interface", "func F(s string) any {\n\tswitch s {\n\tdefault:\n\t\treturn P{n: 0}\n\t}\n}\n", true},
+		{"a struct literal with an element read from a parameter", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\treturn P{n: len(s)}\n\t}\n}\n", true},
 		{"a struct literal of an unread package with a zero element", "func F(s string) other.P {\n\tswitch s {\n\tdefault:\n\t\treturn other.P{N: 0}\n\t}\n}\n", false},
 		{"a struct literal of an unread package with a non-zero element", "func F(s string) other.P {\n\tswitch s {\n\tdefault:\n\t\treturn other.P{N: 1}\n\t}\n}\n", true},
 	} {
