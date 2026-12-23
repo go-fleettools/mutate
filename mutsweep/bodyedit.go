@@ -98,7 +98,17 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if isGenerated(now) {
 		return true
 	}
-	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
+	if r.clause != "" {
+		// A clause is found by its condition as an `if` is; one that two clauses of
+		// the function share cannot be told apart, and stays refused.
+		line, n := keptClause(r.file, now, r.fn, r.cond)
+		if n > 1 {
+			return false
+		}
+		r.edit.now = line
+	} else {
+		r.edit.now = keptLine(r.file, now, r.fn, r.cond)
+	}
 	if r.edit.now == 0 {
 		return true // the guard is gone: the sweep of the edited line judges it
 	}
@@ -153,6 +163,43 @@ func keptLine(file string, src []byte, key, cond string) int {
 	return line
 }
 
+// clausesOf is the case and default clauses of the expression switches under n whose
+// condition, as guards.go forms it, is cond.
+func clausesOf(fset *token.FileSet, n ast.Node, cond string) []*ast.CaseClause {
+	var out []*ast.CaseClause
+	ast.Inspect(n, func(x ast.Node) bool {
+		if sw, is := x.(*ast.SwitchStmt); is && sw.Body != nil {
+			for _, s := range sw.Body.List {
+				if cc, is := s.(*ast.CaseClause); is && clauseCond(fset, sw, cc) == cond {
+					out = append(out, cc)
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// keptClause is the line of the clause of cond in the function key of file's source
+// src and how many clauses of that function have that condition: line is 0 when none
+// does, and the caller refuses when more than one does.
+func keptClause(file string, src []byte, key, cond string) (line, n int) {
+	fset := token.NewFileSet()
+	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
+	if err != nil {
+		return 0, 0
+	}
+	for _, d := range f.Decls {
+		if fd, is := d.(*ast.FuncDecl); is && fd.Body != nil && funcKey(fd) == key {
+			for _, cc := range clausesOf(fset, fd.Body, cond) {
+				line = fset.PositionFor(cc.Pos(), false).Line
+				n++
+			}
+		}
+	}
+	return line, n
+}
+
 // caughtByAssertion says whether every one of lines is a site of the swept bytes
 // that the record's sweep asked about and held by an assertion: the record lists
 // what nothing holds (survived, hung, caught by PANIC), so a line it names is not.
@@ -184,8 +231,8 @@ func caughtByAssertion(rec record, sites []guard, plain int, lines []int) bool {
 // the base spelled once and the head twice is inserted once. ok is false when
 // either guard is not found, or when nothing was inserted.
 func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
-	oldConds, _, ok1 := innerIfs(r.file, was, r.edit.was, r.cond)
-	newConds, newLines, ok2 := innerIfs(r.file, now, r.edit.now, r.cond)
+	oldConds, _, ok1 := innerIfsOf(r.file, was, r.edit.was, r.cond, r.clause)
+	newConds, newLines, ok2 := innerIfsOf(r.file, now, r.edit.now, r.cond, r.clause)
 	if !ok1 || !ok2 {
 		return nil, false
 	}
@@ -211,6 +258,28 @@ func guardAt(fset *token.FileSet, f *ast.File, line int, cond string) *ast.IfStm
 	return guard
 }
 
+// guardStmts is the statements of the body of the guard of cond that starts on line
+// in f: of the `if`, or, when clause is "case" or "default", of the clause. ok is
+// false when there is none, or, for a clause, more than one.
+func guardStmts(fset *token.FileSet, f *ast.File, line int, cond, clause string) (list []ast.Stmt, ok bool) {
+	if clause == "" {
+		if guard := guardAt(fset, f, line, cond); guard != nil {
+			return guard.Body.List, true
+		}
+		return nil, false
+	}
+	var at []*ast.CaseClause
+	for _, cc := range clausesOf(fset, f, cond) {
+		if fset.PositionFor(cc.Pos(), false).Line == line && (cc.List == nil) == (clause == "default") {
+			at = append(at, cc)
+		}
+	}
+	if len(at) != 1 {
+		return nil, false
+	}
+	return at[0].Body, true
+}
+
 // stmtText is a statement as the printer writes it, on one line.
 func stmtText(fset *token.FileSet, n ast.Node) string {
 	var b strings.Builder
@@ -221,16 +290,14 @@ func stmtText(fset *token.FileSet, n ast.Node) string {
 // guardBody is the statements of the body of the guard of cond at line in src, with
 // the file set their positions belong to; none when src does not parse or holds no
 // such guard.
-func guardBody(file string, src []byte, line int, cond string) (*token.FileSet, []ast.Stmt) {
+func guardBody(file string, src []byte, line int, cond, clause string) (*token.FileSet, []ast.Stmt) {
 	fset := token.NewFileSet()
 	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
 	if err != nil {
 		return fset, nil
 	}
-	if guard := guardAt(fset, f, line, cond); guard != nil {
-		return fset, guard.Body.List
-	}
-	return fset, nil
+	list, _ := guardStmts(fset, f, line, cond, clause)
+	return fset, list
 }
 
 // lastAndRest is the text of the last statement of list and the texts of the others;
@@ -254,8 +321,8 @@ func lastAndRest(fset *token.FileSet, list []ast.Stmt) (last string, rest []stri
 // that went missing from the body (a `w.WriteHeader(403)` dropped beside a decoy
 // `if verbose {...}` is a refusal that lost its answer).
 func bodyKept(r removal, was, now []byte) bool {
-	wf, wl := guardBody(r.file, was, r.edit.was, r.cond)
-	nf, nl := guardBody(r.file, now, r.edit.now, r.cond)
+	wf, wl := guardBody(r.file, was, r.edit.was, r.cond, r.clause)
+	nf, nl := guardBody(r.file, now, r.edit.now, r.cond, r.clause)
 	wlast, wrest := lastAndRest(wf, wl)
 	nlast, _ := lastAndRest(nf, nl)
 	if wlast == "" || wlast != nlast {
@@ -293,14 +360,20 @@ func bodyKept(r removal, was, now []byte) bool {
 // innerIfs lists the conditions of the `if` statements inside the body of the guard
 // at line whose condition is cond, at any depth, with the line each starts on.
 func innerIfs(file string, src []byte, line int, cond string) (conds []string, lines []int, ok bool) {
+	return innerIfsOf(file, src, line, cond, "")
+}
+
+// innerIfsOf is innerIfs for the guard that is the clause "case" or "default" of a
+// switch when clause says so.
+func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds []string, lines []int, ok bool) {
 	fset := token.NewFileSet()
 	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
 	if err != nil {
 		return nil, nil, false
 	}
-	guard := guardAt(fset, f, line, cond)
-	if guard != nil {
-		ast.Inspect(guard.Body, func(n ast.Node) bool {
+	list, found := guardStmts(fset, f, line, cond, clause)
+	for _, s := range list {
+		ast.Inspect(s, func(n ast.Node) bool {
 			if ifs, is := n.(*ast.IfStmt); is {
 				conds = append(conds, norm(fset, ifs.Cond))
 				lines = append(lines, fset.PositionFor(ifs.Pos(), false).Line)
@@ -308,5 +381,5 @@ func innerIfs(file string, src []byte, line int, cond string) (conds []string, l
 			return true
 		})
 	}
-	return conds, lines, guard != nil
+	return conds, lines, found
 }

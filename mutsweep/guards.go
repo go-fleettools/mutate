@@ -902,23 +902,40 @@ func (cg caseGuard) key() string {
 	return fmt.Sprint(cg.line, "\x00", cg.cond, "\x00", cg.init)
 }
 
-// caseGuards is the refusing clauses of sw.
-func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
-	conds := func(cc *ast.CaseClause) []string {
-		var out []string
-		for _, e := range cc.List {
-			if sw.Tag == nil {
-				out = append(out, norm(fset, e))
-			} else {
-				out = append(out, norm(fset, sw.Tag)+" == "+norm(fset, e))
-			}
+// clauseOrs is the values of cc as conditions: C for a switch with no tag, `tag == C`
+// for one with a tag; nil for a default.
+func clauseOrs(fset *token.FileSet, sw *ast.SwitchStmt, cc *ast.CaseClause) []string {
+	var out []string
+	for _, e := range cc.List {
+		if sw.Tag == nil {
+			out = append(out, norm(fset, e))
+		} else {
+			out = append(out, norm(fset, sw.Tag)+" == "+norm(fset, e))
 		}
-		return out
+	}
+	return out
+}
+
+// clauseCond is the condition cc of sw is keyed by: the `||` of its values, or for a
+// default the negation of every value of the other clauses ("true" when it has none).
+// Any clause has one, whether it refuses or not (bodyedit.go finds a kept one by it).
+func clauseCond(fset *token.FileSet, sw *ast.SwitchStmt, cc *ast.CaseClause) string {
+	if cc.List != nil {
+		return strings.Join(clauseOrs(fset, sw, cc), " || ")
 	}
 	var others []string
 	for _, s := range sw.Body.List {
-		others = append(others, conds(s.(*ast.CaseClause))...)
+		others = append(others, clauseOrs(fset, sw, s.(*ast.CaseClause))...)
 	}
+	if len(others) == 0 {
+		return "true"
+	}
+	return "!(" + strings.Join(others, " || ") + ")"
+}
+
+// caseGuards is the refusing clauses of sw.
+func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
+	conds := func(cc *ast.CaseClause) []string { return clauseOrs(fset, sw, cc) }
 	var out []caseGuard
 	fell := false
 	for _, s := range sw.Body.List {
@@ -956,12 +973,8 @@ func caseGuards(fset *token.FileSet, sw *ast.SwitchStmt) []caseGuard {
 		if sw.Init != nil {
 			cg.init = norm(fset, sw.Init)
 		}
-		cg.cond = strings.Join(cg.ors, " || ")
+		cg.cond = clauseCond(fset, sw, cc)
 		if cc.List == nil {
-			cg.cond = "true"
-			if len(others) > 0 {
-				cg.cond = "!(" + strings.Join(others, " || ") + ")"
-			}
 			cg.ors = []string{cg.cond}
 		}
 		out = append(out, cg)
