@@ -75,10 +75,13 @@ func pkgInfo(dir, p string, fset *token.FileSet, f *ast.File) *types.Info {
 // device, a pipe, or a file over siblingBytes. The bound is on the bytes read, not on
 // a size looked at before, so no change between the check and the read can lift it.
 func readSibling(path string) []byte {
-	fh, err := openSibling(path) // never follows a link, never waits on a pipe (#91 N5)
-	if err != nil {
-		return nil
-	}
+	// openSibling never follows a link and never waits on a pipe (#91 N5). Its error is
+	// not looked at here because it cannot change the answer: every openSibling returns a
+	// nil *os.File with its error, and Stat and Close on a nil *os.File return
+	// os.ErrInvalid, so the check below returns nil for a failed open. A separate
+	// `if err != nil` was a mutant no test could kill (the 5406c78 sweep);
+	// TestReadSiblingFailedOpenIsNil holds both facts it relies on.
+	fh, _ := openSibling(path)
 	defer fh.Close()
 	// The kind is read from the handle that is read, not from the name before the open.
 	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
