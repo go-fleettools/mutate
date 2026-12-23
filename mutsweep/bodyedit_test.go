@@ -519,6 +519,39 @@ func TestAnUnreadSourceOfAKeptGuardIsRefused(t *testing.T) {
 	}
 }
 
+// A kept guard that is gone from the head is judged by the sweep of the edited
+// line: keptGuardHeld answers at once, with the one parse of the head that looks
+// for the guard, and does not walk the base and the head again for inserted conditions.
+func TestAKeptGuardGoneFromTheHeadTakesTheFastPath(t *testing.T) {
+	work := beRepo(t, beTriBase, beTriHead)
+	v := &verdictOf{root: work}
+	_, base, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := parseSource
+	t.Cleanup(func() { parseSource = old })
+	parses := 0
+	parseSource = func(fset *token.FileSet, name string, src any, mode parser.Mode) (*ast.File, error) {
+		parses++
+		return old(fset, name, src, mode)
+	}
+	gone := removal{file: "f.go", fn: "T", cond: "noSuchCondition(dir)", changed: true, edit: editSite{was: 4, kept: true}}
+	if !keptGuardHeld(v, base, false, gone) {
+		t.Fatal("a kept guard gone from the head is refused")
+	}
+	if parses != 1 {
+		t.Errorf("the fast path parsed %d times, want 1 (keptLine only)", parses)
+	}
+	// The control: a guard still there goes on to look for inserted conditions.
+	parses = 0
+	here := removal{file: "f.go", fn: "T", cond: "hasTestMain(dir)", changed: true, edit: editSite{was: 4, kept: true}}
+	keptGuardHeld(v, base, false, here)
+	if parses <= 1 {
+		t.Errorf("a guard still in the head parsed %d times, want more than 1", parses)
+	}
+}
+
 func TestAParseErrorOfTheGuardSourcesIsNoGuard(t *testing.T) {
 	old := parseSource
 	t.Cleanup(func() { parseSource = old })
