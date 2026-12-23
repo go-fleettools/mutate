@@ -38,8 +38,11 @@ func TestLexableLooksPastTheEndOfTheLineAsABlank(t *testing.T) {
 		{"echo >", true},  // a redirection with its target missing, no `>(`
 		{"echo <", true},  // no `<<` and no `<(`
 		{"echo a;", true}, // `;` then the end, not `;;`
-		{"echo {", false}, // a `{` word followed by the end opens a group
-		{"echo }", false}, // and a `}` word closes one
+		// A shell reads `{` and `}` as reserved words only where a command
+		// starts, so `echo {` just prints a brace; lexable does not track the
+		// command position and refuses any brace word, which only refuses more.
+		{"echo {", false},
+		{"echo }", false},
 		{"echo $'", false},
 		{`echo $"`, false},
 		{"echo x{", true}, // not at a word start: a letter of the word
