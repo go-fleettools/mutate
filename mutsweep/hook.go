@@ -284,7 +284,7 @@ type verdictOf struct {
 	broken    []string            // a file the build includes that does not parse at HEAD: refused, whatever the waiver
 	failed    []string            // git could not be read for the removal check: refused, unless MUTSWEEP_SKIP=1 says so
 	unread    []string            // the branch's ledger of swept refusals cannot be read: refused, whatever the waiver
-	unmatched []string            // Refusal-Removed lines that name no removed condition: they answer nothing, said with the refusal
+	unmatched []string            // Refusal-Removed lines that name no removed condition: they answer nothing, said on every path
 	stray     []string            // removals whose Refusal-Removed line sits outside the last paragraph: git does not read it, said with the refusal
 }
 
@@ -769,7 +769,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	pushes := pushesIn(p.ToolInput.Command, p.Cwd)
 	var refusal, waived, said []string
 	var removals []removal
-	var broken, unread, failed, stray, unmatched []string
+	var broken, unread, failed, stray []string
 	// absorb keeps what a verdict says that no waiver reaches: a deleted refusal
 	// and a package that cannot be read are answered by a trailer or a fix, never
 	// by the variable, so they are read BEFORE it, on every path. What git could
@@ -788,7 +788,7 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 		said = append(said, v.allowed...)
 		removals = append(removals, v.removed...)
 		stray = append(stray, v.stray...)
-		unmatched = append(unmatched, v.unmatched...)
+		said = append(said, v.unmatched...)
 		broken = append(broken, v.broken...)
 		unread = append(unread, v.unread...)
 	}
@@ -862,9 +862,6 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 	if len(refusal) > 0 || len(removals) > 0 || len(broken) > 0 || len(unread) > 0 || len(failed) > 0 {
 		if len(removals) > 0 {
 			refuseRemovals(stderr, removals)
-			for _, u := range unmatched {
-				fmt.Fprintln(stderr, "⚠ a "+trailerKey+" line names no removed condition, so it answers nothing: "+u)
-			}
 			for _, k := range stray {
 				fmt.Fprintln(stderr, "⚠ a trailer outside the last paragraph is not read by git; move it into the trailer block:")
 				fmt.Fprintln(stderr, "  the "+trailerKey+" line for "+k+" is in a paragraph above the last one of its message,")

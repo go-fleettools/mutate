@@ -1681,7 +1681,7 @@ func answerRemovals(gone []removal, lines []trailerLine) (reasons []string, unma
 				continue
 			}
 			reason, ok := strings.CutPrefix(l.rest, r.cond+": ")
-			if reason = strings.TrimSpace(reason); !ok || reason == "" {
+			if reason = strings.TrimSpace(reason); !ok || reason == reasonPlaceholder {
 				continue
 			}
 			spent[j] = true
@@ -1690,12 +1690,27 @@ func answerRemovals(gone []removal, lines []trailerLine) (reasons []string, unma
 		}
 	}
 	for j, l := range lines {
-		if !spent[j] {
-			unmatched = append(unmatched, l.key+": "+l.rest)
+		if spent[j] {
+			continue
 		}
+		said := "⚠ a " + trailerKey + " line names no removed condition, so it answers nothing: " + l.key + ": " + l.rest
+		for _, r := range gone {
+			if reason, ok := strings.CutPrefix(l.rest, r.cond+": "); l.key == r.trailerKeyOf() && ok {
+				said = "⚠ a " + trailerKey + " line names a condition already answered by a newer line, so it answers nothing: " + l.key + ": " + l.rest
+				if strings.TrimSpace(reason) == reasonPlaceholder {
+					said = "⚠ a " + trailerKey + " line keeps the placeholder " + reasonPlaceholder + " in place of a reason, so it answers nothing: " + l.key + ": " + l.rest
+				}
+				break
+			}
+		}
+		unmatched = append(unmatched, said)
 	}
 	return reasons, unmatched
 }
+
+// reasonPlaceholder is what the remedy prints where the reason goes: a line that
+// keeps it has said nothing.
+const reasonPlaceholder = "<reason>"
 
 // strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
 // messages that spell a Refusal-Removed trailer and that git does not read as one:
@@ -1823,6 +1838,10 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	}
 	gone = mergeSwept(gone, swept)
 	if len(gone) == 0 {
+		// Nothing to answer: lines that name no removed condition are still said.
+		if why, err := removalTrailers(v.root, base); err == nil {
+			_, v.unmatched = answerRemovals(nil, why)
+		}
 		return
 	}
 	why, err := removalTrailers(v.root, base)

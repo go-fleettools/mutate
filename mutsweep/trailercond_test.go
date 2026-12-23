@@ -157,3 +157,87 @@ func TestALaterCommitRemovingAnotherGuardOfTheFunctionIsNotAnswered(t *testing.T
 		t.Errorf("removed %q allowed %q, want a > 9 refused", got, v.allowed)
 	}
 }
+
+const (
+	tcPrefix = `package g
+
+func P(a, b int) int {
+	if a < 0 {
+		return 0
+	}
+	if a < 0 && b > 0 {
+		return 1
+	}
+	return a
+}
+`
+	tcPrefixNone = `package g
+
+func P(a, b int) int {
+	return a
+}
+`
+)
+
+func TestAConditionThatIsAPrefixOfAnotherIsNotAnsweredByTheLongerLine(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": tcPrefix}, map[string]string{"g.go": tcPrefixNone},
+		"-m", "Refusal-Removed: g.go:P: a < 0 && b > 0: reviewed")
+	v := tcJudged(t, work)
+	if got := removedOf(v); len(got) != 1 || strings.Contains(got[0], "&&") || len(v.allowed) != 1 || !strings.Contains(v.allowed[0], "&&") {
+		t.Errorf("removed %q allowed %q, want the longer allowed and a < 0 refused", got, v.allowed)
+	}
+}
+
+func TestALineWithNoReasonAnswersNothing(t *testing.T) {
+	for _, line := range []string{"Refusal-Removed: g.go:F: a < 0:", "Refusal-Removed: g.go:F: a < 0:    "} {
+		work := removalRepo(t, map[string]string{"g.go": tcTwo}, map[string]string{"g.go": tcNone}, "-m", line)
+		if v := tcJudged(t, work); len(v.removed) != 2 || len(v.allowed) != 0 {
+			t.Errorf("%q: removed %q allowed %q, want both refused", line, removedOf(v), v.allowed)
+		}
+	}
+}
+
+func TestTheRemedyPlaceholderPastedAsIsAnswersNothing(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": tcTwo}, map[string]string{"g.go": tcNone},
+		"-m", "Refusal-Removed: g.go:F: a < 0: <reason>")
+	v := tcJudged(t, work)
+	if len(v.removed) != 2 || len(v.allowed) != 0 || len(v.unmatched) != 1 || !strings.Contains(v.unmatched[0], "placeholder") {
+		t.Errorf("removed %q allowed %q unmatched %q", removedOf(v), v.allowed, v.unmatched)
+	}
+}
+
+func TestAnUnmatchedLineIsSaidOnAnAllowedPushToo(t *testing.T) {
+	for name, tc := range map[string]struct{ base, head string }{
+		"allowed":          {tcTwo, tcFirstGone},
+		"removing nothing": {tcTwo, tcTwo + "\n// c\n"},
+	} {
+		msgs := []string{"Refusal-Removed: g.go:F: nowhere: old"}
+		if name == "allowed" {
+			msgs = append(msgs, "Refusal-Removed: g.go:F: a < 0: callers check")
+		}
+		work := removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head},
+			"-m", strings.Join(msgs, "\n"))
+		code, msg, why := hookOn(t, work, "gitpush")
+		if code != 0 || !strings.Contains(msg+why, "names no removed condition") {
+			t.Errorf("%s: exit %d, the unmatched line is not said:\n%s\n%s", name, code, msg, why)
+		}
+	}
+}
+
+func TestASupersededLineIsNotCalledUnmatched(t *testing.T) {
+	work := removalRepo(t, map[string]string{"g.go": tcTwo}, map[string]string{"g.go": tcFirstGone},
+		"-m", "Refusal-Removed: g.go:F: a < 0: first\nRefusal-Removed: g.go:F: a < 0: second\nRefusal-Removed: g.go:F: nowhere: third")
+	v := tcJudged(t, work)
+	var newer, none int
+	for _, u := range v.unmatched {
+		switch {
+		case strings.Contains(u, "already answered by a newer line"):
+			newer++
+		case strings.Contains(u, "names no removed condition"):
+			none++
+		}
+	}
+	if len(v.unmatched) != 2 || newer != 1 || none != 1 {
+		t.Errorf("unmatched %q, want one newer-line and one no-condition text", v.unmatched)
+	}
+}
