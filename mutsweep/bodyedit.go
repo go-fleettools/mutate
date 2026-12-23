@@ -403,13 +403,10 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 			case *ast.SwitchStmt:
 				// A clause of an expression switch is a condition like an `if`, keyed
 				// as caseGuards keys it so that the base and the head compare alike.
-				// Only a clause that is a site, or that returns somewhere in its body
-				// (then no site holds it, and heldByAssertion refuses), is one: a
-				// clause that cannot leave the function inserts no refusal.
-				sites := map[int]bool{}
-				for _, cg := range caseGuards(fset, n) {
-					sites[cg.line] = true
-				}
+				// EVERY clause counts, as every `if` does, whatever its body: a gate
+				// can leave by a goto, a flag, a labelled break or a panic as well as
+				// by a return. A clause that is no site is then not held by an
+				// assertion, and the removal stays refused (an intended over-refusal).
 				for _, st := range n.Body.List {
 					cc, isClause := st.(*ast.CaseClause)
 					key := ""
@@ -421,18 +418,6 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 						continue
 					}
 					line := fset.PositionFor(cc.Pos(), false).Line
-					returns := false
-					for _, b := range cc.Body {
-						ast.Inspect(b, func(m ast.Node) bool {
-							if _, is := m.(*ast.ReturnStmt); is {
-								returns = true
-							}
-							return !returns
-						})
-					}
-					if !sites[line] && !returns {
-						continue
-					}
 					conds = append(conds, "case\x00"+key)
 					lines = append(lines, line)
 				}

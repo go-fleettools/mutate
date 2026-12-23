@@ -224,10 +224,11 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	for name, tc := range map[string]struct {
 		base, head string
 		line       int
+		overRefuse bool // a clause beside it is no site: refused on a full sweep too
 	}{
-		"if to a nested case":    {ifBase, ifCase, 6},
-		"case to a nested case":  {caseBase, caseCase, 7},
-		"if to a nested default": {ifBase, ifDefault, 8},
+		"if to a nested case":    {ifBase, ifCase, 6, false},
+		"case to a nested case":  {caseBase, caseCase, 7, false},
+		"if to a nested default": {ifBase, ifDefault, 8, true},
 	} {
 		t.Run(name+", PANIC only", func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)
@@ -241,6 +242,14 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 			work := beRepo(t, tc.base, tc.head)
 			beSweep(t, tc.head, nil)
 			v := judged(t, work)
+			if tc.overRefuse {
+				// Intended over-refusal: the sibling `case b > 0: b++` is a clause no
+				// assertion holds, and every clause counts as an `if` does.
+				if len(v.removed) == 0 {
+					t.Errorf("a clause no assertion holds sits beside it, yet nothing removed: %+v", v)
+				}
+				return
+			}
 			if len(v.removed) != 0 || len(v.refused) != 0 {
 				t.Errorf("a clause caught by value, yet removed %v refused %v", removedOf(v), v.refused)
 			}
@@ -262,5 +271,29 @@ func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
 	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
 	if !keptGuardHeld(&verdictOf{root: work}, b, false, r) {
 		t.Error("nothing inserted, yet refused")
+	}
+}
+
+// A clause gating the guard's way out is an inserted condition whatever its body: a
+// goto, a flag, a tagged switch with an init statement, a labelled break or a panic
+// leave nothing for an assertion to hold, and the removal stays reported on a full
+// sweep, as it does for the same gate written as an `if`.
+func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T) {
+	const ifBase = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+	for name, head := range map[string]string{
+		"goto":                "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tgoto out\n\t\tcase b <= 0:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\nout:\n\treturn 1\n}\n",
+		"flag assignment":     "package g\n\nfunc F(a, b int) int {\n\tr := b\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tr = 1\n\t\tcase b <= 0:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn r\n}\n",
+		"tagged switch, init": "package g\n\nfunc F(a, b int) int {\n\tr := b\n\tif a < 0 {\n\t\tswitch x := b; x {\n\t\tcase 1:\n\t\t\tr = 1\n\t\tcase 2:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn r\n}\n",
+		"labelled break":      "package g\n\nfunc F(a, b int) int {\n\tr := b\n\tif a < 0 {\n\tL:\n\t\tfor {\n\t\t\tswitch {\n\t\t\tcase b > 0:\n\t\t\t\tbreak L\n\t\t\tcase b <= 0:\n\t\t\t\treturn 1\n\t\t\t}\n\t\t\tr = 1\n\t\t\tbreak\n\t\t}\n\t}\n\treturn r\n}\n",
+		"panic in the clause": "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tpanic(\"x\")\n\t\tcase b <= 0:\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, ifBase, head)
+			beSweep(t, head, nil)
+			v := judged(t, work)
+			if len(v.removed) == 0 {
+				t.Errorf("a gate no assertion holds, yet the removal is dropped: %+v", v)
+			}
+		})
 	}
 }
