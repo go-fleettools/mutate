@@ -3,6 +3,7 @@ package main
 import (
 	"go/ast"
 	"go/build/constraint"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"strings"
@@ -258,9 +259,7 @@ func zeroKind(e ast.Expr, r fnResult, info *types.Info, params map[types.Object]
 	case *ast.SelectorExpr, *ast.Ident:
 		return kindUnknown
 	case *ast.CompositeLit:
-		if len(x.Elts) == 0 {
-			return kindUnknown
-		}
+		return elementsKind(x, info, params)
 	case *ast.CallExpr:
 		// A conversion of a constant of a type of another package: `time.Duration(0)`.
 		if len(x.Args) == 1 {
@@ -280,8 +279,10 @@ func resolvedKind(e ast.Expr, r fnResult, tv types.TypeAndValue, info *types.Inf
 		return kindNonZero // a constant, and staticZero said it is no zero of this result
 	}
 	switch x := e.(type) {
-	case *ast.CompositeLit, *ast.FuncLit:
-		return kindNonZero // a literal that holds values, a slice or a map (never nil), a function
+	case *ast.FuncLit:
+		return kindNonZero // a function is never nil
+	case *ast.CompositeLit:
+		return literalKind(x, r, tv, info, params)
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
 			return kindNonZero // the address of something is no nil
@@ -290,7 +291,7 @@ func resolvedKind(e ast.Expr, r fnResult, tv types.TypeAndValue, info *types.Inf
 		// A conversion keeps what it converts: `[]int(nil)` is the zero its operand is.
 		if len(x.Args) == 1 && info.Types[x.Fun].IsType() {
 			if _, iface := r.typ.Underlying().(*types.Interface); iface {
-				return kindNonZero // a typed value in an interface is no nil
+				return interfaceConversionKind(x.Args[0], r, info, params)
 			}
 			if zeroKind(x.Args[0], r, info, params) == kindNonZero {
 				return kindNonZero
@@ -301,6 +302,65 @@ func resolvedKind(e ast.Expr, r fnResult, tv types.TypeAndValue, info *types.Inf
 		}
 	}
 	if dependsOnInput(e, info, params) {
+		return kindNonZero
+	}
+	return kindUnknown
+}
+
+// literalKind is the kind of a composite literal staticZero did not show to be a zero:
+// non-zero when it is a value put in an interface, or a slice or a map (never nil, even
+// empty), or when one of its elements is PROVEN non-zero. `P{n: 0}` and `[2]int{0, 0}`
+// are the zero of their type spelled out, which this tool does not read: not judged.
+func literalKind(lit *ast.CompositeLit, r fnResult, tv types.TypeAndValue, info *types.Info, params map[types.Object]bool) zeroness {
+	if _, iface := r.typ.Underlying().(*types.Interface); iface {
+		return kindNonZero // a value of any type in an interface is no nil
+	}
+	switch tv.Type.Underlying().(type) {
+	case *types.Slice, *types.Map:
+		return kindNonZero
+	}
+	return elementsKind(lit, info, params)
+}
+
+// elementsKind is kindNonZero when an element of lit is proven non-zero, else
+// kindUnknown: a literal whose elements are all zero, or unread, may be the zero.
+func elementsKind(lit *ast.CompositeLit, info *types.Info, params map[types.Object]bool) zeroness {
+	for _, el := range lit.Elts {
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			el = kv.Value
+		}
+		if bl, ok := ast.Unparen(el).(*ast.BasicLit); ok {
+			// Read from its spelling: unresolved, the checker has no word on it.
+			if v := constant.MakeFromLiteral(bl.Value, bl.Kind, 0); v.Kind() != constant.Unknown && !constZero(v) {
+				return kindNonZero
+			}
+			continue
+		}
+		var typ types.Type = types.Typ[types.Invalid]
+		if info != nil {
+			if tv, ok := info.Types[el]; ok && tv.Type != nil {
+				typ = tv.Type
+			}
+		}
+		if zeroKind(el, fnResult{expr: el, typ: typ}, info, params) == kindNonZero {
+			return kindNonZero
+		}
+	}
+	return kindUnknown
+}
+
+// interfaceConversionKind is the kind of a conversion of operand to an interface: a
+// value of a concrete type is no nil in it (a typed nil pointer included), but an
+// operand that is nil, or an interface value, is non-zero only when proven non-nil.
+func interfaceConversionKind(operand ast.Expr, r fnResult, info *types.Info, params map[types.Object]bool) zeroness {
+	tv := info.Types[operand]
+	if tv.IsNil() || tv.Type == nil {
+		return kindUnknown
+	}
+	if _, isIface := tv.Type.Underlying().(*types.Interface); !isIface {
+		return kindNonZero
+	}
+	if zeroKind(operand, r, info, params) == kindNonZero {
 		return kindNonZero
 	}
 	return kindUnknown

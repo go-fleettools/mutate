@@ -233,6 +233,39 @@ func TestEachShapeOfADefaultDecidesWhetherItKeepsItsMutant(t *testing.T) {
 	}
 }
 
+// A zero spelled out is no value proven to differ from the zero: a literal is non-zero
+// only when an element is proven non-zero (a slice or a map literal never is nil), and
+// a conversion to an interface only when its operand is proven non-nil.
+func TestAZeroSpelledOutIsNotJudgedAndAProvenValueKeepsItsMutant(t *testing.T) {
+	for _, tt := range []struct {
+		name, fn string
+		fallback bool
+	}{
+		{"a nil converted to error", "func F(s string) error {\n\tswitch s {\n\tdefault:\n\t\treturn error(nil)\n\t}\n}\n", false},
+		{"a nil converted to any", "func F(s string) any {\n\tswitch s {\n\tdefault:\n\t\treturn any(nil)\n\t}\n}\n", false},
+		{"a nil converted to a parenthesised interface", "func F(s string) error {\n\tswitch s {\n\tdefault:\n\t\treturn (error)(nil)\n\t}\n}\n", false},
+		{"a nil interface variable converted to its interface", "func F(s string) error {\n\tswitch s {\n\tdefault:\n\t\tvar err error\n\t\treturn error(err)\n\t}\n}\n", false},
+		{"a keyed struct literal of zero elements", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\treturn P{n: 0}\n\t}\n}\n", false},
+		{"a positional struct literal of zero elements", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\treturn P{0}\n\t}\n}\n", false},
+		{"an array literal of zero elements", "func F(s string) [2]int {\n\tswitch s {\n\tdefault:\n\t\treturn [2]int{0, 0}\n\t}\n}\n", false},
+		{"a struct literal with a proven non-zero element", "func F(s string) P {\n\tswitch s {\n\tdefault:\n\t\treturn P{n: 1}\n\t}\n}\n", true},
+		{"an array literal with a proven non-zero element", "func F(s string) [2]int {\n\tswitch s {\n\tdefault:\n\t\treturn [2]int{0, 1}\n\t}\n}\n", true},
+		{"an empty slice literal is no nil", "func F(s string) []int {\n\tswitch s {\n\tdefault:\n\t\treturn []int{}\n\t}\n}\n", true},
+		{"a constant converted to any", "func F(s string) any {\n\tswitch s {\n\tdefault:\n\t\treturn any(0)\n\t}\n}\n", true},
+		{"a parameter interface converted to its interface", "func F(s string, e error) error {\n\tswitch s {\n\tdefault:\n\t\treturn error(e)\n\t}\n}\n", true},
+		{"a struct literal of an unread package with a zero element", "func F(s string) other.P {\n\tswitch s {\n\tdefault:\n\t\treturn other.P{N: 0}\n\t}\n}\n", false},
+		{"a struct literal of an unread package with a non-zero element", "func F(s string) other.P {\n\tswitch s {\n\tdefault:\n\t\treturn other.P{N: 1}\n\t}\n}\n", true},
+	} {
+		src := shapeHead + tt.fn
+		if strings.Contains(tt.fn, "other.") {
+			src = strings.Replace(src, "import \"errors\"", "import (\n\t\"errors\"\n\t\"other\"\n)", 1)
+		}
+		if got := fallbackOf(t, tt.name, src); got != tt.fallback {
+			t.Errorf("%s: has a fallback mutant %v, want %v", tt.name, got, tt.fallback)
+		}
+	}
+}
+
 // A question asked with no types, or about a place outside every function, is
 // answered, not a crash.
 func TestTheHelpersOfTheUnknownJudgementAnswerWithoutTypes(t *testing.T) {
