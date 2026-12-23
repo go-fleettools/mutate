@@ -858,10 +858,12 @@ are no part of it.
   adds conditions around it: its last statement (the `return`, `panic` or call
   that ends it) is the same text, and every other statement of the base body is
   still there, as many times, in place or inside an `if` the push inserted (not
-  in an `else`, a loop or an `if` the base already had). The same holds when the
-  guard is kept and its unconditional `return` becomes conditional ones. Either
-  way, a sweep of the head's own bytes must hold the guard and **every inserted
-  condition by an assertion**: a condition caught only by a panic, a survivor, a
+  in an `else`, a loop or an `if` the base already had). A guard **kept** with
+  its unconditional `return` turned into conditional ones is not a removal
+  either, but by its own check, without this body comparison. Either way, a
+  sweep of the
+  head's own bytes must hold **every inserted condition by an assertion** (and,
+  for a body edited in place, the guard line too): a condition caught only by a panic, a survivor, a
   hang, a stale record or a file never swept leaves the push refused, and so
   does a source that cannot be read. This accepts a conditional weakening by
   design: `if !ok { if verbose { err = nil }; return err }` keeps the refusal
