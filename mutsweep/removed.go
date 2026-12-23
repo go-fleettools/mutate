@@ -55,8 +55,23 @@ package main
 //   - the count lets one thing through: deleting a guard while ADDING one with the
 //     same body to the same function reads as an edit. The new one is a changed
 //     refusal, so it is swept and must be held, but the deletion is not seen.
-//   - a callee is found by its NAME among the package's functions, so two types
-//     with a method of one name are one candidate: this errs toward allowing.
+//   - a call is followed to the ONE declaration the type checker resolves it to
+//     among the built files of the package: a bare call to a plain function, a
+//     selector call (`e.helper()`) to a method, by receiver and name. What the
+//     checker cannot show is followed to NOTHING, so the guard moved there is a
+//     removal and the trailer is the remedy: a method of an imported type or
+//     variable, an interface method, a func field, a method promoted through an
+//     embedded field, a local closure or an element of a local, and every selector
+//     call of a package whose checker fails or is over budget (an error elsewhere
+//     in the package does not matter). The imports are not read, so a receiver of
+//     an imported type is never a method of the package's.
+//     A function with one copy per platform is answered for only by what EVERY
+//     copy holds: each copy, built or not, must keep the guard. A name another
+//     platform declares as a non-function is not followed, and a copy of another
+//     package name is another declaration. The counters are per declaration, and what a
+//     function that vanished held is netted against what a new one holds before it
+//     is called new (a rename, a function made a method). A call from a file the
+//     build leaves out follows only the plain function of that name in its file.
 //   - one new function can answer the same refusal of two changed files.
 //   - only the package's own directory is looked at, so a check moved to another
 //     package is not found, and is a removal here.
@@ -71,6 +86,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/build"
+	"go/build/constraint"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -152,10 +168,98 @@ func (r ref) id() string { return r.cond + "\x00" + r.body }
 // fnRefusals is one function's refusals and what it calls.
 type fnRefusals struct {
 	bare  string // the name a call spells
+	key   string // funcKey: what a trailer names, and what tells a method from a function of its name
+	file  string // the file it is declared in, as the package's map names it
 	refs  []ref
-	calls []string // the names it calls
+	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
+	// shadowed says that a file the build leaves out declares something that this
+	// name or its receiver type could mean on another platform, beyond a copy of the
+	// same key (see shadows): a call from another file is not shown to run it.
+	shadowed bool
+}
+
+// declaredIn is what the files of one package say about a name: the keys of the
+// functions and methods that bear it, and the names of the fields, interface
+// methods, variables, constants and types.
+type declaredIn struct {
+	funcs map[string]map[string]bool // name -> funcKeys
+	names map[string]bool            // variables, constants and types: what a bare name can mean
+	// members is the fields and interface methods of the package's types: what a
+	// selector can mean, and never a bare name.
+	members map[string]bool
+}
+
+func declsOf(files []*ast.File) declaredIn {
+	d := declaredIn{funcs: map[string]map[string]bool{}, names: map[string]bool{}, members: map[string]bool{}}
+	fields := func(l *ast.FieldList) {
+		if l != nil {
+			for _, f := range l.List {
+				for _, n := range f.Names {
+					d.members[n.Name] = true
+				}
+			}
+		}
+	}
+	// The fields and methods a declaration spells, however deep in its types: more
+	// than a declared type, when a value spells one, which only shadows more.
+	typeFields := func(spec ast.Node) {
+		ast.Inspect(spec, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.StructType:
+				fields(n.Fields)
+			case *ast.InterfaceType:
+				fields(n.Methods)
+			}
+			return true
+		})
+	}
+	// Only what is declared at package scope can mean a name where the file is
+	// built: a local, or a field of a type no declaration of the package names, is
+	// never what a call of that name in another file runs.
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if d.funcs[decl.Name.Name] == nil {
+					d.funcs[decl.Name.Name] = map[string]bool{}
+				}
+				d.funcs[decl.Name.Name][funcKey(decl)] = true
+			case *ast.GenDecl:
+				for _, spec := range decl.Specs {
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						for _, id := range spec.Names {
+							d.names[id.Name] = true
+						}
+						typeFields(spec)
+					case *ast.TypeSpec:
+						d.names[spec.Name.Name] = true
+						typeFields(spec)
+					}
+				}
+			}
+		}
+	}
+	return d
+}
+
+// shadows says whether fr may not be the declaration that runs where another
+// platform's files are built: one of them declares its name as anything else than
+// a function of the same key, or declares its receiver type.
+func (d declaredIn) shadows(fr *fnRefusals) bool {
+	if d.names[fr.bare] {
+		return true
+	}
+	for k := range d.funcs[fr.bare] {
+		if k != fr.key {
+			return true
+		}
+	}
+	recv, _, isMethod := strings.Cut(fr.key, ".")
+	// A field can be what a selector means, not what a bare name does.
+	return isMethod && (d.names[recv] || d.members[fr.bare])
 }
 
 // removal is one refusal of the base that the pushed tree no longer has.
@@ -170,6 +274,15 @@ type removal struct {
 	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
 	// and it answers nothing.
 	unswept spot
+	// edit is where the guard stood in the base and stands in the head, for a
+	// removal that is a body edited in place (bodyedit.go); zero for any other.
+	edit editSite
+}
+
+// editSite is the line of a guard in the base and in the head.
+type editSite struct {
+	was, now int
+	kept     bool // the head's guard of that condition is not a refusal: now is 0
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -214,7 +327,10 @@ func funcKey(fd *ast.FuncDecl) string {
 	}
 	recv := strings.TrimLeft(types.ExprString(fd.Recv.List[0].Type), "(*")
 	recv, _, _ = strings.Cut(recv, "[")
-	return strings.TrimRight(recv, ")") + "." + fd.Name.Name
+	if recv = strings.TrimRight(recv, ")"); recv == "" {
+		recv = "_" // a receiver text with no type name: its key must not read as ".name", a call of no function
+	}
+	return recv + "." + fd.Name.Name
 }
 
 // calleeName is the name a call spells, or "" for a call of anything else (a
@@ -402,17 +518,462 @@ func sameBody(base, head ref) bool {
 	return true
 }
 
-// funcsOf groups the refusals of one file by their function.
-func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments)
+// resolver is what the type checker made of the built files of one package: which
+// declared function a selector call runs. A package that does not check leaves none.
+type resolver struct {
+	fset  *token.FileSet
+	files map[string]*ast.File // repo-relative name -> the file the checker read
+	info  *types.Info
+	keys  map[token.Pos]string // where a function is named -> "<file>\x00<funcKey>"
+	// always is the files, as fset names them, that every platform builds: no
+	// build constraint in their name or in their header.
+	always map[string]bool
+	// declared is the names that some file declares at package scope, built or not.
+	declared map[string]bool
+	// specs is where a type is named -> its declaration, and specBusy the types
+	// specFixed is reading (a type may name itself, or another that names it).
+	specs    map[token.Pos]*ast.TypeSpec
+	specBusy map[types.Object]bool
+}
+
+// constrained says whether a platform may leave the file out: a GOOS or GOARCH suffix
+// in its name, a build line in its header, or an import of "C": cgo files are left
+// out where cgo is off. A file that does not parse is one.
+func constrained(name string, src []byte) bool {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH = "zzz", "zzz" // a platform that no suffix names
+	ctx.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("package p\n")), nil
+	}
+	if ok, err := ctx.MatchFile(".", name); err != nil || !ok {
+		return true
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments)
 	if err != nil {
-		return nil, err
+		return true
+	}
+	for _, imp := range f.Imports {
+		if imp.Path.Value == `"C"` {
+			return true
+		}
+	}
+	for _, g := range f.Comments {
+		if g.End() >= f.Package {
+			break
+		}
+		for _, c := range g.List {
+			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// always says whether every platform builds the file that declares obj.
+func (r *resolver) alwaysDeclared(obj types.Object) bool {
+	return obj != nil && obj.Pkg() != nil && r.always[r.fset.Position(obj.Pos()).Filename]
+}
+
+// specFixed says whether a named type is declared from always built declarations
+// only: every type its declaration names, at package scope of its own package, is
+// declared in an always built file and is itself so. A type declared as another one
+// takes what that one is on every platform.
+func (r *resolver) specFixed(obj types.Object) bool {
+	if r.specBusy[obj] {
+		return true // a type that names itself: the rest of its declaration says
+	}
+	// Never nil: a type is asked about only once alwaysDeclared says it is declared in a
+	// file of always, and pkgOf records every TypeSpec of every such file in specs.
+	ts := r.specs[obj.Pos()]
+	if r.specBusy == nil {
+		r.specBusy = map[types.Object]bool{}
+	}
+	r.specBusy[obj] = true
+	defer delete(r.specBusy, obj)
+	ok := true
+	ast.Inspect(ts.Type, func(n ast.Node) bool {
+		if id, isID := n.(*ast.Ident); isID {
+			tn, isType := r.info.Uses[id].(*types.TypeName)
+			switch {
+			case !isType:
+			case tn.Pkg() == nil:
+				ok = ok && !r.declared[tn.Name()] // a predeclared type that a platform may declare
+			case tn.Pkg() == obj.Pkg() && tn.Parent() == tn.Pkg().Scope():
+				ok = ok && r.alwaysDeclared(tn) && r.specFixed(tn)
+			}
+		}
+		return ok
+	})
+	return ok
+}
+
+// typeFixed says whether every named type that t is made of is fixed, however it is
+// reached: through a pointer, an element, a field, a parameter or a result.
+func (r *resolver) typeFixed(t types.Type, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch t := t.(type) {
+	case *types.Basic, *types.TypeParam:
+		return true
+	case *types.Named, *types.Alias:
+		return r.fixedType(t, depth+1, false)
+	case *types.Pointer:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Slice:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Array:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Chan:
+		return r.typeFixed(t.Elem(), depth+1)
+	case *types.Map:
+		return r.typeFixed(t.Key(), depth+1) && r.typeFixed(t.Elem(), depth+1)
+	case *types.Tuple:
+		for i := range t.Len() {
+			if !r.typeFixed(t.At(i).Type(), depth+1) {
+				return false
+			}
+		}
+		return true
+	case *types.Signature:
+		return r.typeFixed(t.Params(), depth+1) && r.typeFixed(t.Results(), depth+1)
+	case *types.Struct:
+		for i := range t.NumFields() {
+			if !r.typeFixed(t.Field(i).Type(), depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// predeclaredFixed says whether a type of the universe (error, any, int...) is the
+// same on every platform: it is, as a type that is only on the path to a method
+// (never the one the method is looked up in), unless some file declares the name at
+// package scope, which a platform that builds that file means by it instead.
+func (r *resolver) predeclaredFixed(obj types.Object, top bool) bool {
+	return !top && !r.declared[obj.Name()]
+}
+
+// fixedType says whether the methods a value of type t has cannot vary with the
+// platform: every named type and alias on the path to it is declared in an always
+// built file, from always built declarations only, and the type the method is looked
+// up in embeds nothing, so no promoted method can stand in for one that a platform
+// does not declare. A type parameter is the argument of a type, never its methods.
+func (r *resolver) fixedType(t types.Type, depth int, top bool) bool {
+	if depth > 16 {
+		return false
+	}
+	switch t := t.(type) {
+	case *types.TypeParam:
+		return !top
+	case *types.Pointer:
+		return r.fixedType(t.Elem(), depth+1, top)
+	case *types.Alias:
+		if t.Obj().Pkg() == nil {
+			return r.predeclaredFixed(t.Obj(), top)
+		}
+		return r.alwaysDeclared(t.Obj()) && r.fixedType(t.Rhs(), depth+1, top)
+	case *types.Named:
+		if t.Obj().Pkg() == nil {
+			return r.predeclaredFixed(t.Obj(), top)
+		}
+		if !r.alwaysDeclared(t.Obj()) || !r.specFixed(t.Obj()) {
+			return false
+		}
+		for i := range t.TypeArgs().Len() {
+			if !r.fixedType(t.TypeArgs().At(i), depth+1, false) {
+				return false
+			}
+		}
+		if !top {
+			return true
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Struct:
+			for i := range u.NumFields() {
+				if u.Field(i).Embedded() {
+					return false
+				}
+			}
+		case *types.Interface:
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// declaredNames is the names the package scope of any of files declares: a function
+// that is no method, a type, a variable, a constant, or an import.
+func declaredNames(files []*ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					out[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						out[s.Name.Name] = true
+					case *ast.ValueSpec:
+						for _, id := range s.Names {
+							out[id.Name] = true
+						}
+					case *ast.ImportSpec:
+						if s.Name != nil {
+							out[s.Name.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// ownMethod says whether the selector f, called in the function fd, names a method
+// that runs the same on every platform: the operand is the receiver or a parameter of
+// fd, never assigned to (a closure included) and never has its address taken; the name
+// is a method of the operand's type that the package declares once, in a file every
+// platform builds, and the types of its signature are fixed ones; and the operand's
+// type is a named type that is no interface and embeds nothing, or a pointer to one.
+// A promoted method, a field, a method value, a chain, a type parameter, an interface
+// and anything but a parameter are not shown to be it.
+func (r *resolver) ownMethod(f *ast.SelectorExpr, fd *ast.FuncDecl) bool {
+	// A call is found while its function's body is walked, so fd has one. An operand
+	// that is no identifier, or one the checker does not resolve, is the nil of Uses:
+	// no parameter is it.
+	id, _ := f.X.(*ast.Ident)
+	v := r.info.Uses[id]
+	// spelled is nil for anything that is no parameter of fd; namedPlain(nil) is false,
+	// so such an operand is refused by the last conjunct, and the lookups before it
+	// only read.
+	spelled := r.paramSpelling(fd, v)
+	// The name is looked up in the parameter's own type; a name nothing declares is nil.
+	// A field of function type is found too, and callee then finds no function for it.
+	// fixedType of that type refuses an interface, a type parameter and a type that
+	// embeds a field, so the method found is never promoted nor an interface's.
+	typ, pkg := varType(v)
+	m, _, _ := types.LookupFieldOrMethod(typ, true, pkg, f.Sel.Name)
+	return r.alwaysDeclared(m) && r.fixedType(typ, 0, true) &&
+		r.typeFixed(objType(m), 0) && !r.changes(fd.Body, v) &&
+		r.namedPlain(spelled) && r.namedPlain(r.recvSpelling(m))
+}
+
+// recvSpelling is the receiver type as the declaration of the method m writes it; nil
+// for anything that is no method a file of the package declares.
+func (r *resolver) recvSpelling(m types.Object) ast.Expr {
+	var pos token.Pos // no declaration is named at it
+	if fn, ok := m.(*types.Func); ok {
+		pos = fn.Pos()
+	}
+	for _, f := range r.files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Pos() == pos {
+				return fd.Recv.List[0].Type
+			}
+		}
+	}
+	return nil
+}
+
+// namedPlain says whether the type expression e, as written, is the name of a type
+// itself, optionally behind a pointer or an instantiation, and no alias: a file the
+// build leaves out may declare an alias another way, and the method a call finds
+// through it is then another one on that platform. Of a type that is no alias the
+// name is the type the method is looked up in (fixedType has shown it a named type
+// that embeds nothing), so the receiver of the method found is that very type. A
+// qualified name, a parenthesis and any other expression are not shown to be one.
+func (r *resolver) namedPlain(e ast.Expr) bool {
+	for {
+		switch x := e.(type) {
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		case *ast.Ident:
+			tn, _ := r.info.Uses[x].(*types.TypeName) // nil for anything else
+			return tn != nil && !tn.IsAlias()
+		default:
+			return false
+		}
+	}
+}
+
+// objType is the type of a variable or a function; of anything else, nil included, the
+// invalid type.
+func objType(o types.Object) types.Type {
+	switch o := o.(type) {
+	case *types.Var:
+		return o.Type()
+	case *types.Func:
+		return o.Type()
+	}
+	return types.Typ[types.Invalid]
+}
+
+// varType is the type and package of the variable v; of anything else, nil included,
+// the invalid type, in which no name is found.
+func varType(v types.Object) (types.Type, *types.Package) {
+	switch v := v.(type) {
+	case *types.Var:
+		return v.Type(), v.Pkg()
+	}
+	return types.Typ[types.Invalid], nil
+}
+
+// paramSpelling is the type expression, as written, of the receiver or of the parameter
+// fd declares that is v (a result is not one: it is assigned to); nil when v is none.
+// In type-checked code a nil v matches no name, a blank one included, which the checker
+// defines as a variable: were it to match, the invalid type of nil has no method, and
+// the lookup in it finds nil, which alwaysDeclared refuses.
+func (r *resolver) paramSpelling(fd *ast.FuncDecl, v types.Object) ast.Expr {
+	for _, fl := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
+		if fl == nil {
+			continue
+		}
+		for _, field := range fl.List {
+			for _, n := range field.Names {
+				if r.info.Defs[n] == v {
+					return field.Type
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// changes says whether body assigns to the variable v, or takes its address.
+func (r *resolver) changes(body *ast.BlockStmt, v types.Object) bool {
+	is := func(e ast.Expr) bool {
+		id, _ := ast.Unparen(e).(*ast.Ident) // nil for a nil or another expression: no object
+		return r.info.Uses[id] == v
+	}
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		hit := false
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			hit = slices.ContainsFunc(n.Lhs, is)
+		case *ast.IncDecStmt:
+			hit = is(n.X)
+		case *ast.RangeStmt:
+			hit = is(n.Key) || is(n.Value)
+		case *ast.UnaryExpr:
+			hit = n.Op == token.AND && is(n.X)
+		}
+		if hit {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// calledExpr is what a call calls, without its parentheses and the instantiation or
+// index applied to it: check[0](n) calls check, f[T](x) calls f.
+func calledExpr(fun ast.Expr) ast.Expr {
+	for {
+		fun = ast.Unparen(fun)
+		switch f := fun.(type) {
+		case *ast.IndexExpr:
+			fun = f.X
+		case *ast.IndexListExpr:
+			fun = f.X
+		default:
+			return fun
+		}
+	}
+}
+
+// callee is the declaration the call c runs, as "<file>\x00<funcKey>", or "" when it
+// runs none the checker can show: a function of an import, a method of an imported
+// type (its package is not read, so the type is invalid and nothing is recorded), an
+// interface method, a field of function type, a method value called through a local.
+// A method promoted through an embedded field is not followed either: the checker
+// does not see an imported embedded type, so a promoted name could be the wrong one.
+// It is the one declaration, in its own file: a copy in a file the build leaves out
+// is another declaration.
+//
+// A selector call is followed only where it is shown to run that method on every
+// platform (ownMethod): a method of the type the function in fd is a method of, called
+// on its receiver. Every other selector call is followed to nothing, so the push is
+// refused.
+func (r *resolver) callee(c *ast.CallExpr, fd *ast.FuncDecl) string {
+	switch f := calledExpr(c.Fun).(type) {
+	case *ast.SelectorExpr:
+		if !r.ownMethod(f, fd) {
+			return ""
+		}
+	case *ast.Ident:
+	default:
+		return ""
+	}
+	var pos token.Pos // no function: no position, and no key is kept for it
+	if fn := calleeOf(r.info, c); fn != nil {
+		pos = fn.Pos()
+	}
+	return r.keys[pos]
+}
+
+// bodyCalls is the names fd's body calls that can run, a local closure or parameter
+// excepted. With res (nil: none) a call is "\x00" and the file and funcKey of the
+// declaration it runs, and ".name", which names nothing and is never followed, when
+// the checker does not show one. Without res a call spells a bare name, followed to
+// the plain function of that name in the same file, or ".name".
+func bodyCalls(fd *ast.FuncDecl, res *resolver) []string {
+	var out []string
+	locals := localNames(fd)
+	liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
+		if id, ok := calledExpr(c.Fun).(*ast.Ident); ok && locals[id.Name] {
+			return // a local closure or parameter, not the package's function
+		}
+		name := calleeName(c.Fun)
+		if res != nil {
+			if k := res.callee(c, fd); k != "" {
+				name = "\x00" + k
+			} else if !strings.HasPrefix(name, ".") {
+				name = "." + name
+			}
+		}
+		out = append(out, name)
+	})
+	return out
+}
+
+// funcsOf groups the refusals of one file by their function, with no selector
+// call resolved.
+func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
+	return funcsIn(dir, name, src, nil)
+}
+
+// funcsIn is funcsOf given the resolver of the package the file is in.
+func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusals, error) {
+	fset := token.NewFileSet()
+	var f *ast.File
+	if res != nil {
+		fset, f = res.fset, res.files[path.Join(dir, name)]
+	}
+	if f == nil {
+		var err error
+		fset = token.NewFileSet()
+		if f, err = parser.ParseFile(fset, path.Join(dir, name), src, parser.ParseComments); err != nil {
+			return nil, err
+		}
 	}
 	out := map[string]*fnRefusals{}
 	get := func(key, bare string) *fnRefusals {
 		if out[key] == nil {
-			out[key] = &fnRefusals{bare: bare}
+			out[key] = &fnRefusals{bare: bare, key: key}
 		}
 		return out[key]
 	}
@@ -442,13 +1003,7 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 			}
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
-			locals := localNames(fd)
-			liveCalls(nil, fd.Body, func(c *ast.CallExpr) {
-				if id, ok := ast.Unparen(c.Fun).(*ast.Ident); ok && locals[id.Name] {
-					return // a local closure or parameter, not the package's function
-				}
-				fr.calls = append(fr.calls, calleeName(c.Fun))
-			})
+			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
@@ -511,46 +1066,143 @@ func take(refs *[]ref, ok func(ref) bool) bool {
 	return false
 }
 
-// freshConds counts, per function name and condition, the refusals the head has
-// beyond the base: what a callee ADDED, as opposed to what it always had.
+// freshConds counts, per declaration (its file and key: receiver and name) and
+// condition, the refusals the head has beyond the base: what a callee ADDED, as
+// opposed to what it always had. Two declarations share nothing, not a name and not a
+// platform copy. A condition that a base function had and that no function of the
+// head has under that key any more (the receiver renamed, a function made a method)
+// is moved, not added: it is netted against the declarations new in the head.
 func freshConds(base, head pkgFuncs) map[string]int {
 	count := map[string]int{}
-	for sign, pkg := range map[int]pkgFuncs{1: head, -1: base} {
-		for _, fns := range pkg {
-			for _, fn := range fns {
-				for _, r := range fn.refs {
-					count[fn.bare+"\x00"+r.cond] += sign
+	gone := map[string]int{} // condition -> how many of a vanished base function
+	for file, fns := range base {
+		for key, fn := range fns {
+			for _, r := range fn.refs {
+				count[file+"\x00"+key+"\x00"+r.cond]--
+				if head[file][key] == nil {
+					gone[r.cond]++
 				}
+			}
+		}
+	}
+	var added []string
+	for file, fns := range head {
+		for key, fn := range fns {
+			for _, r := range fn.refs {
+				count[file+"\x00"+key+"\x00"+r.cond]++
+			}
+			if base[file][key] == nil {
+				added = append(added, file+"\x00"+key)
+			}
+		}
+	}
+	slices.Sort(added)
+	for _, id := range added {
+		file, key, _ := strings.Cut(id, "\x00")
+		for _, r := range head[file][key].refs {
+			if k := id + "\x00" + r.cond; gone[r.cond] > 0 && count[k] > 0 {
+				gone[r.cond]--
+				count[k]--
 			}
 		}
 	}
 	return count
 }
 
+// declOf is the declaration a call names, or nil. "\x00", the file and the key name
+// the one declaration the type checker resolved, in the file it is in; a bare name
+// (a file the checker did not read) names the plain function of that name in the
+// caller's own file; ".name" names nothing and is not followed.
+func declOf(name string, caller *fnRefusals, head pkgFuncs) *fnRefusals {
+	if rest, ok := strings.CutPrefix(name, "\x00"); ok {
+		file, key, _ := strings.Cut(rest, "\x00")
+		return head[file][key]
+	}
+	// ".name" is no function's key, so the lookup finds nothing.
+	return head[caller.file][name]
+}
+
 // newCallee is the conditions of the refusals that every function fn calls,
 // transitively, among the package's, has ADDED (see freshConds).
-func newCallee(fn *fnRefusals, byName map[string][]*fnRefusals, fresh map[string]int) map[string]int {
+func newCallee(fn *fnRefusals, head pkgFuncs, fresh map[string]int) map[string]int {
 	left := maps.Clone(fresh)
 	got := map[string]int{}
 	seen := map[*fnRefusals]bool{fn: true}
 	for queue := []*fnRefusals{fn}; len(queue) > 0; queue = queue[1:] {
 		for _, name := range queue[0].calls {
-			for _, c := range byName[name] {
-				if seen[c] {
+			c := declOf(name, queue[0], head)
+			if c == nil || seen[c] {
+				continue
+			}
+			// A declaration of the caller's own file runs wherever the caller is built:
+			// any other declaration of its key there would not compile, so no other copy
+			// runs with this caller. That holds for a function by its name, and for a
+			// method because ownMethod follows one only when its receiver, and the type
+			// the call is made on, are written as the type's own name: a key that spells
+			// an alias, which a platform may mean otherwise, is never followed. One of
+			// another file is not shown to be the one that runs when a file the build
+			// leaves out may mean its name or type otherwise.
+			copies := []*fnRefusals{c}
+			if c.file != queue[0].file {
+				if c.shadowed {
 					continue
 				}
-				seen[c] = true
-				for _, r := range c.refs {
-					if k := c.bare + "\x00" + r.cond; left[k] > 0 {
-						left[k]--
-						got[r.cond]++
-					}
-				}
+				copies = copiesOf(c, head)
+			}
+			for _, o := range copies {
+				seen[o] = true
+			}
+			for cond, n := range commonFresh(copies, left) {
+				got[cond] += n
+			}
+			// What a copy calls runs only where that copy is built: it is not what
+			// the other copies run, so it is followed for a lone declaration only.
+			if len(copies) == 1 {
 				queue = append(queue, c)
 			}
 		}
 	}
 	return got
+}
+
+// copiesOf is every declaration a call may run: the one the checker resolved and
+// each other declaration of the same key in the package's files, built or not,
+// since another platform builds the other one.
+func copiesOf(c *fnRefusals, head pkgFuncs) []*fnRefusals {
+	var out []*fnRefusals
+	for _, file := range slices.Sorted(maps.Keys(head)) {
+		if o := head[file][c.key]; o != nil {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// commonFresh is the fresh conditions (see freshConds) that every one of copies
+// holds, with how many of each; it takes them out of left.
+func commonFresh(copies []*fnRefusals, left map[string]int) map[string]int {
+	var common map[string]int
+	for _, c := range copies {
+		have := map[string]int{}
+		for _, r := range c.refs {
+			if have[r.cond] < left[c.file+"\x00"+c.key+"\x00"+r.cond] {
+				have[r.cond]++
+			}
+		}
+		if common == nil {
+			common = have
+			continue
+		}
+		for cond, n := range common {
+			common[cond] = min(n, have[cond])
+		}
+	}
+	for cond, n := range common {
+		for _, c := range copies {
+			left[c.file+"\x00"+c.key+"\x00"+cond] -= n
+		}
+	}
+	return common
 }
 
 // answered settles the base refusals of a function that still exists and that
@@ -587,12 +1239,23 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 	}
 	var gone []removal
 	for i, u := range unmatched {
+		var site editSite // the head's guard the take above matched last: the one it took
 		switch {
 		case done[i]:
-		case take(&spare, func(r ref) bool { return r.cond == u.cond }):
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true})
+		case take(&spare, func(r ref) bool {
+			if r.cond != u.cond {
+				return false
+			}
+			site = editSite{was: u.line, now: r.line}
+			return true
+		}):
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: site})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
 			// The condition was edited in place: the sweep judges the edited line.
+			// Or the guard stayed and only its unconditional return went: kept
+			// says so, and judgeRemoved drops it unless conditions were inserted
+			// into the guard that no assertion holds (bodyedit.go).
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: editSite{was: u.line, kept: true}})
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause})
 		}
@@ -602,11 +1265,9 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
-	byName := map[string][]*fnRefusals{}
 	var pool []ref // the refusals of functions the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
-			byName[fn.bare] = append(byName[fn.bare], fn)
 			if base[f][key] == nil {
 				pool = append(pool, fn.refs...)
 			}
@@ -629,7 +1290,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			continue
 		}
 		spare := slices.Clone(now.refs)
-		helped := newCallee(now, byName, fresh)
+		helped := newCallee(now, head, fresh)
 		var unmatched []ref
 		for _, b := range was.refs {
 			switch {
@@ -647,7 +1308,13 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 
 // source is where a package is read from: a git ref's tree, or, with ref "", the
 // working tree.
-type source struct{ root, ref string }
+//
+// plain says the calls of what is read are not: the refusals are, and no type check
+// runs. The base side is read so, as only the pushed side's calls are followed.
+type source struct {
+	root, ref string
+	plain     bool
+}
 
 // names lists the entries of dir, repo-relative.
 func (s source) names(dir string) ([]string, error) {
@@ -865,7 +1532,7 @@ func (m pkgMemo) pkgOf(s source, dir string) (pkgRead, error) {
 	if s.ref == "" { // the working tree is not a fixed thing
 		return pkgOf(s, dir)
 	}
-	k := s.root + "\x00" + s.ref + "\x00" + dir
+	k := s.root + "\x00" + s.ref + "\x00" + strconv.FormatBool(s.plain) + "\x00" + dir
 	if e, ok := m[k]; ok {
 		return e.pkg, e.err
 	}
@@ -898,22 +1565,111 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 		return io.NopCloser(bytes.NewReader(all[filepath.ToSlash(p)])), nil
 	}
 	out := pkgRead{funcs: pkgFuncs{}, src: map[string][]byte{}}
+	// The files the build selects are type-checked together, one package name at a
+	// time, so that a selector call can be followed to the method it runs and to no
+	// other. A file the build leaves out is read alone and follows no selector call,
+	// which errs toward refusing.
+	built := map[string]bool{}
+	var unbuilt []*ast.File // the files the build leaves out, read alone
+	fset := token.NewFileSet()
+	byPkg := map[string][]*ast.File{}
+	parsed := map[string]*ast.File{}
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		ok, err := ctx.MatchFile(dir, path.Base(n))
 		if err != nil {
 			return pkgRead{}, &parseError{n, err}
 		}
+		built[n] = ok
+		if !ok {
+			if f, err := parser.ParseFile(token.NewFileSet(), n, all[n], 0); err == nil {
+				unbuilt = append(unbuilt, f)
+			}
+			continue
+		}
+		name := path.Join(dir, path.Base(n))
+		if f, err := parser.ParseFile(fset, name, all[n], parser.ParseComments); err == nil {
+			parsed[n] = f
+			if !s.plain { // the calls of this side are not read: nothing to check
+				byPkg[f.Name.Name] = append(byPkg[f.Name.Name], f)
+			}
+		}
+	}
+	// The names any file declares, built or not, whatever its package: a platform
+	// that builds one may mean by `error` what it declares.
+	declared := declaredNames(append(slices.Collect(maps.Values(parsed)), unbuilt...))
+	resolvers := map[string]*resolver{} // file -> the resolver of its package
+	for _, pkgName := range slices.Sorted(maps.Keys(byPkg)) {
+		// funcsIn merges the declarations that share a key, in one file or in
+		// several built ones, so a key stands for the declaration the checker
+		// resolved only when it is the package's one: a call to any of two is
+		// followed to nothing.
+		per := map[string]int{}
+		for _, f := range byPkg[pkgName] {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok {
+					per[funcKey(fd)]++
+				}
+			}
+		}
+		res := &resolver{fset: fset, files: map[string]*ast.File{}, keys: map[token.Pos]string{},
+			always: map[string]bool{}, declared: declared,
+			specs: map[token.Pos]*ast.TypeSpec{}}
+		res.info = &types.Info{
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+		// A package the checker does not answer for resolves nothing: its selector
+		// calls are followed to nothing, so the push is refused, never released.
+		if err := checked(pkgName, fset, byPkg[pkgName], res.info); err != nil {
+			res = nil
+		}
+		for n, f := range parsed {
+			if f.Name.Name != pkgName {
+				continue
+			}
+			if res != nil {
+				res.files[path.Join(dir, path.Base(n))] = f
+				res.always[path.Join(dir, path.Base(n))] = !constrained(path.Base(n), all[n])
+				ast.Inspect(f, func(m ast.Node) bool {
+					if ts, ok := m.(*ast.TypeSpec); ok {
+						res.specs[ts.Name.Pos()] = ts
+					}
+					return true
+				})
+				for _, d := range f.Decls {
+					if fd, ok := d.(*ast.FuncDecl); ok {
+						if k := funcKey(fd); per[k] == 1 {
+							res.keys[fd.Name.Pos()] = n + "\x00" + k
+						}
+					}
+				}
+			}
+			resolvers[n] = res
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(all)) {
+		ok := built[n]
 		// ⛔ A file the build leaves out is judged all the same: a guard in
 		// g_windows.go or behind a tag is a guard, and deleting it from a host that
 		// does not build it must not pass. Only its PARSE failure is not a refusal.
-		funcs, err := funcsOf(dir, path.Base(n), all[n])
+		funcs, err := funcsIn(dir, path.Base(n), all[n], resolvers[n])
 		if err != nil {
 			if ok {
 				return pkgRead{}, &parseError{n, err}
 			}
 			continue
 		}
+		for _, fr := range funcs {
+			fr.file = n
+		}
 		out.funcs[n], out.src[n] = funcs, all[n]
+	}
+	other := declsOf(unbuilt)
+	for _, fns := range out.funcs {
+		for _, fr := range fns {
+			fr.shadowed = other.shadows(fr)
+		}
 	}
 	return out, nil
 }
@@ -926,6 +1682,7 @@ func pkgOf(s source, dir string) (pkgRead, error) {
 // of the branch asked about is judged on its own, by content (ledger.go).
 func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken bool, err error) {
 	dir := path.Dir(f)
+	was.plain = true
 	old, err := memo.pkgOf(was, dir)
 	if err != nil {
 		return nil, false, err
@@ -946,30 +1703,75 @@ func removalsIn(was, now source, f string, memo pkgMemo) (gone []removal, broken
 	return removedFrom(f, old.funcs, cur.funcs, fresh), false, nil
 }
 
-// removalTrailers reads the Refusal-Removed trailers of the pushed commits:
-// "<file>:<func>: <reason>" becomes the key "<file>:<func>" and the reason. A
-// trailer without a reason answers nothing. Of two commits that answer for one
-// key, the newest is the one read.
-func removalTrailers(root, base string) (map[string]string, error) {
+// trailerLine is one Refusal-Removed trailer: "<file>:<func>" and the rest, which
+// answers a removal only when it starts with that removal's condition and ": ".
+type trailerLine struct{ key, rest string }
+
+// removalTrailers reads the Refusal-Removed trailers of the pushed commits,
+// newest commit first: "<file>:<func>: <condition>: <reason>" is the key
+// "<file>:<func>" and the rest. The rest is NOT split further (a condition holds
+// colons); answerRemovals matches it by prefix against a removal's condition. A
+// line with no rest answers nothing.
+func removalTrailers(root, base string) ([]trailerLine, error) {
 	out, err := gitOut(root, "log", "--format=%(trailers:key="+trailerKey+",valueonly,unfold)", base+"..HEAD")
 	if err != nil {
 		return nil, err
 	}
-	why := map[string]string{}
+	var lines []trailerLine
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.SplitN(line, ":", 3)
 		if len(parts) != 3 || strings.TrimSpace(parts[2]) == "" {
 			continue
 		}
-		// git log lists the newest commit first, and its word is the last one: a
-		// reason a later commit corrects must not be answered by the stale one.
-		key := strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1])
-		if _, said := why[key]; !said {
-			why[key] = strings.TrimSpace(parts[2])
+		lines = append(lines, trailerLine{strings.TrimSpace(parts[0]) + ":" + strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])})
+	}
+	return lines, nil
+}
+
+// answerRemovals pairs removals with trailer lines, one line to one removal: a
+// line answers the first removal, in order, of its key whose condition it starts
+// with ("<condition>: <reason>"), and is then spent. reasons[i] is the reason of
+// gone[i], or "" when nothing answers it. unmatched is the lines that answered
+// no removal at all.
+func answerRemovals(gone []removal, lines []trailerLine) (reasons []string, unmatched []string) {
+	reasons = make([]string, len(gone))
+	spent := make([]bool, len(lines))
+	for i, r := range gone {
+		for j, l := range lines {
+			if spent[j] || l.key != r.trailerKeyOf() {
+				continue
+			}
+			reason, ok := strings.CutPrefix(l.rest, r.cond+": ")
+			if reason = strings.TrimSpace(reason); !ok || reason == reasonPlaceholder {
+				continue
+			}
+			spent[j] = true
+			reasons[i] = reason
+			break
 		}
 	}
-	return why, nil
+	for j, l := range lines {
+		if spent[j] {
+			continue
+		}
+		said := "⚠ a " + trailerKey + " line names no removed condition, so it answers nothing: " + l.key + ": " + l.rest
+		for _, r := range gone {
+			if reason, ok := strings.CutPrefix(l.rest, r.cond+": "); l.key == r.trailerKeyOf() && ok {
+				said = "⚠ a " + trailerKey + " line names a condition already answered by a newer line, so it answers nothing: " + l.key + ": " + l.rest
+				if strings.TrimSpace(reason) == reasonPlaceholder {
+					said = "⚠ a " + trailerKey + " line keeps the placeholder " + reasonPlaceholder + " in place of a reason, so it answers nothing: " + l.key + ": " + l.rest
+				}
+				break
+			}
+		}
+		unmatched = append(unmatched, said)
+	}
+	return reasons, unmatched
 }
+
+// reasonPlaceholder is what the remedy prints where the reason goes: a line that
+// keeps it has said nothing.
+const reasonPlaceholder = "<reason>"
 
 // strayTrailers is the keys ("<file>:<func>") of the lines of the pushed commits'
 // messages that spell a Refusal-Removed trailer and that git does not read as one:
@@ -1041,9 +1843,9 @@ func judgedFilesZ(list string) []string {
 func mergeSwept(gone, swept []removal) []removal {
 	for _, r := range swept {
 		at := slices.IndexFunc(gone, func(g removal) bool {
-			g.unswept = spot{}
+			g.unswept, g.edit = spot{}, editSite{}
 			plain := r
-			plain.unswept = spot{}
+			plain.unswept, plain.edit = spot{}, editSite{}
 			return g == plain
 		})
 		switch {
@@ -1054,6 +1856,16 @@ func mergeSwept(gone, swept []removal) []removal {
 		}
 	}
 	return gone
+}
+
+// answerThenMerge drops what the head answers, THEN merges the ledger's removals
+// in: a removal the ledger says, equal on file, function and condition to one
+// dropped here, is a refusal of its own that this answer does not excuse.
+func answerThenMerge(v *verdictOf, base string, worktree bool, gone, swept []removal) []removal {
+	gone = slices.DeleteFunc(gone, func(r removal) bool {
+		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
+	})
+	return mergeSwept(gone, swept)
 }
 
 // judgeRemoved fills v.removed, v.allowed and v.broken from what the push
@@ -1082,7 +1894,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 	var gone []removal
 	memo := pkgMemo{}
 	for _, f := range judgedFilesZ(string(list)) {
-		g, broken, err := removalsIn(source{v.root, base}, source{v.root, head}, f, memo)
+		g, broken, err := removalsIn(source{root: v.root, ref: base}, source{root: v.root, ref: head}, f, memo)
 		switch {
 		case broken:
 			v.broken = append(v.broken, err.Error()) // a *parseError names its file
@@ -1095,7 +1907,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	gone = mergeSwept(gone, swept)
+	gone = answerThenMerge(v, base, worktree, gone, swept)
 	if len(gone) == 0 {
 		return
 	}
@@ -1109,14 +1921,16 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		v.failed = append(v.failed, "refusals removed: "+err.Error())
 		return
 	}
-	for _, r := range gone {
-		if _, ok := why[r.trailerKeyOf()]; !ok && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
+	reasons, unmatched := answerRemovals(gone, why)
+	for i, r := range gone {
+		if reasons[i] == "" && strays[r.trailerKeyOf()] && !slices.Contains(v.stray, r.trailerKeyOf()) {
 			v.stray = append(v.stray, r.trailerKeyOf())
 		}
-		if reason, ok := why[r.trailerKeyOf()]; ok {
+		if reason := reasons[i]; reason != "" {
 			v.allowed = append(v.allowed, fmt.Sprintf("refusal REMOVED, allowed by %s: %s — %s", trailerKey, r, reason))
 			continue
 		}
 		v.removed = append(v.removed, r)
 	}
+	v.unmatched = append(v.unmatched, unmatched...)
 }

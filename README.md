@@ -884,6 +884,23 @@ are no part of it.
   Naming it credits nothing: a sweep of other bytes, of another line, or one the
   guard survived leaves the push refused. A reworded message (a `panic` text, an
   error string) is not a changed outcome; a different returned value is.
+* A guard whose **body was edited in place**, same condition, new body, is not a
+  removal when the head body still does everything the base body did and only
+  adds conditions around it: its last statement (the `return`, `panic` or call
+  that ends it) is the same text, and every other statement of the base body is
+  still there, as many times, in place or inside an `if` the push inserted (not
+  in an `else`, a loop or an `if` the base already had). A guard **kept** with
+  its unconditional `return` turned into conditional ones is not a removal
+  either, but by its own check, without this body comparison. Either way, a
+  sweep of the
+  head's own bytes must hold **every inserted condition by an assertion** (and,
+  for a body edited in place, the guard line too): a condition caught only by a panic, a survivor, a
+  hang, a stale record or a file never swept leaves the push refused, and so
+  does a source that cannot be read. This accepts a conditional weakening by
+  design: `if !ok { if verbose { err = nil }; return err }` keeps the refusal
+  except when `verbose` holds, and passes once a test asserts what `verbose`
+  changes. What the gate proves is that the new path is tested, not that it is
+  wanted; that is the reviewer's question.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 
@@ -942,22 +959,50 @@ restructure so the check has one home; a survivor you believe unkillable goes to
 an independent reviewer. The one way through is public and carries a reason, a
 trailer in a commit of the pushed range:
 
-    Refusal-Removed: mutsweep/hook.go:judge: callers already validate, see #123
+    Refusal-Removed: mutsweep/hook.go:judge: len(xs) == 0: callers already validate, see #123
 
-`<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
-to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable. When two commits of the range
-answer for the same key, the newest is the one read: a later commit corrects a
-reason without rewriting history.
+`<file>:<func>: <condition>: <reason>`, with `Type.Method` for a method, and
+`<condition>` the removed guard's condition exactly as the refusal prints it
+(`refusal removed  <file>:<func>  if <condition>`; it may hold colons and
+backticks, the line is matched by prefix, never split). One line answers ONE
+removal: a trailer is matched per removed condition, not per function, so a
+function that loses two guards needs two lines, and two removals of an identical
+condition need two identical lines. The refusal prints the exact line to write.
+A line whose condition names no removed condition answers nothing and is said, on
+every push that removes a guard, allowed ones included (a push that removes
+nothing reads no trailer, to keep its git cost, so says nothing; the old form
+`<file>:<func>: <reason>` is such a line); a line for a condition that a newer
+line already answers is said as that, and one that keeps the placeholder
+`<reason>` answers nothing. The reason is printed to the user on the allowed push
+and stays in git history. A trailer without a reason answers nothing, and there
+is no variable.
 
 ⚠ **Limits**, said rather than implied:
 
+* a line binds to (file, function, condition text), not to one particular guard:
+  with several refusals of identical text in one function, a line answers
+  whichever of them is removed;
 * the condition is compared as text: a check moved into a helper under other
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as
   an edit (the new one is swept and must be held, the deletion is not seen);
-* a callee is found by name among the package's functions, so two methods of one
-  name are one candidate (this errs toward allowing);
+* a call is followed to the one declaration the type checker resolves it to, in
+  the package's built files: a bare call to a plain function, a selector call
+  (`e.helper()`) to a method, by receiver and name. What it cannot show is
+  followed to nothing, so a guard moved there is a removal (a trailer answers
+  it): a method of an imported type or variable, an interface method, a func
+  field, a method promoted through an embedded field, a local closure or an
+  element of a local, and every selector call of a package whose checker fails
+  or is over its time budget (a type error elsewhere in the package does not
+  matter). A function with one copy per platform is answered for only by what
+  EVERY copy holds: each copy, whether the native build includes it or a file
+  the build leaves out, must keep the guard, or the guard is read as removed.
+  A name that another platform declares as something other than a function (a
+  variable, a constant, a type) is not followed either. A copy in a file of
+  another package name is another declaration and answers for nothing. The
+  counters are per declaration. What a function that vanished held
+  is netted against what a new function holds before it is called new, so a
+  rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);

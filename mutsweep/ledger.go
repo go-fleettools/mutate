@@ -1204,7 +1204,7 @@ func (t *trees) missingAt(ref, f string) bool {
 func (t *trees) worktree() (state, error) {
 	out := state{}
 	for _, f := range t.files {
-		src, err := source{t.root, ""}.read(f)
+		src, err := source{root: t.root}.read(f)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // a file the push deletes
 		}
@@ -1278,7 +1278,7 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		if t.work++; t.work > maxWork {
 			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
 		}
-		src, err := source{t.root, ref}.read(f)
+		src, err := source{root: t.root, ref: ref}.read(f)
 		if err != nil {
 			// A key may name a file the head no longer has: follow rekeys the head under
 			// a function's first name, in the file the push deletes. It has no function
@@ -1966,7 +1966,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	for _, i := range alone(edges, rights) {
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i]})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}})
 	}
 	return out, nil
 }

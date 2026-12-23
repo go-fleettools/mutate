@@ -88,7 +88,7 @@ func TestADirectoryThatBecomesANonTreeLosesItsGuards(t *testing.T) {
 // trailer, on a commit of a fixture.
 func TestARemovalTrailerAnswersADirectoryThatBecameAFile(t *testing.T) {
 	work := removalRepo(t, map[string]string{"p/x.go": typeGuarded}, map[string]string{"README.md": "r\n"},
-		"--trailer", "Refusal-Removed: p/x.go:F: the directory is a file now")
+		"--trailer", "Refusal-Removed: p/x.go:F: a < 0: the directory is a file now")
 	retype(t, work, "160000", "p") // the only kind git ls-tree lists as the entry p for `p/`
 	v := judged(t, work)
 	if len(v.removed) != 0 || len(v.allowed) != 1 || len(v.failed) != 0 {
@@ -107,7 +107,7 @@ func TestAForeignLsTreeEntryIsStillRefused(t *testing.T) {
 				}
 				return nil, nil, false
 			})
-			_, _, err := source{"/nowhere", "HEAD"}.goTree("p")
+			_, _, err := source{root: "/nowhere", ref: "HEAD"}.goTree("p")
 			if err == nil || !strings.Contains(err.Error(), "is not in") {
 				t.Errorf("err = %v, want the foreign entry refused", err)
 			}
@@ -144,7 +144,7 @@ func TestAnEmptyLsTreeEntryBetweenTwoNULsIsRefused(t *testing.T) {
 		}
 		return nil, nil, false
 	})
-	_, _, err := source{"/nowhere", "HEAD"}.goTree("g")
+	_, _, err := source{root: "/nowhere", ref: "HEAD"}.goTree("g")
 	if err == nil || !strings.Contains(err.Error(), `entry "" is not`) {
 		t.Errorf("err = %v, want the empty entry refused", err)
 	}
