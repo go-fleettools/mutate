@@ -280,11 +280,6 @@ type removal struct {
 type editSite struct {
 	was, now int
 	kept     bool // the head's guard of that condition is not a refusal: now is 0
-	// maybe says the removal is plain (no head refusal has its condition or its body) but
-	// a head refusal has its shape: the guard may have been kept with conditions
-	// inserted in it (mutate#92), which keptGuardHeld answers only when it finds the
-	// guard kept and every inserted condition held by an assertion.
-	maybe bool
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -405,13 +400,7 @@ func alwaysTrue(e ast.Expr) bool {
 // (#119): a string or character literal is kept as written, because a returned
 // "deny" made "allow" is another refusal, and normalising that away loses
 // information. (A reworded message is a body that changed: it asks for its sweep.)
-func tokensOf(text []byte) string { return scanTokens(text, false) }
-
-// looseTokens is tokensOf with every string and character literal blanked: what
-// keptShape compares, never what a refusal is judged by.
-func looseTokens(text []byte) string { return scanTokens(text, true) }
-
-func scanTokens(text []byte, blank bool) string {
+func tokensOf(text []byte) string {
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
 	var out []string
@@ -420,8 +409,6 @@ func scanTokens(text []byte, blank bool) string {
 		switch {
 		case tok == token.EOF:
 			return strings.Join(out, " ")
-		case blank && (tok == token.STRING || tok == token.CHAR):
-			out = append(out, `""`)
 		case tok.IsLiteral():
 			out = append(out, lit)
 		default:
@@ -436,7 +423,6 @@ func scanTokens(text []byte, blank bool) string {
 type retRes struct {
 	toks  []string
 	zeros []bool
-	loose []string // toks with the literals blanked (keptShape only)
 }
 
 // shape is what bodyShape read of a refusal's block.
@@ -514,7 +500,6 @@ func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) shape {
 			})
 			text := src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]
 			rr.toks = append(rr.toks, tokensOf(text))
-			rr.loose = append(rr.loose, looseTokens(text))
 			rr.zeros = append(rr.zeros, zeroResult(e))
 		}
 		rets = append(rets, rr)
@@ -593,27 +578,6 @@ func sameReturns(base, head ref) bool {
 	}
 	for i, b := range base.rets {
 		if !carries(b, head.rets[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-// keptShape says whether a head refusal has the shape of a base one apart from the
-// text of its string literals: the same statements around the same number of
-// returns, each carrying the base's results once literals are blanked. It proves
-// nothing about the refusal's value and is only the entry to keptGuardHeld.
-func keptShape(base, head ref) bool {
-	if base.skel == "" || base.skel != head.skel || len(base.rets) == 0 || len(base.rets) != len(head.rets) {
-		return false
-	}
-	for i, b := range base.rets {
-		h := head.rets[i]
-		if len(b.loose) == 0 || len(h.loose) < len(b.loose) {
-			return false
-		}
-		extra := len(h.loose) - len(b.loose)
-		if !slices.Equal(b.loose, h.loose[extra:]) || slices.Contains(h.zeros[:extra], false) {
 			return false
 		}
 	}
@@ -1335,11 +1299,6 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			// says so, and judgeRemoved drops it unless conditions were inserted
 			// into the guard that no assertion holds (bodyedit.go).
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: editSite{was: u.line, kept: true}})
-		case take(&spare, func(r ref) bool { return keptShape(u, r) }):
-			// Plain, and said so unless the guard is found kept with inserted
-			// conditions that a sweep holds (keptGuardHeld): a literal that differs
-			// is not proof of the same refusal, the held conditions are.
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, edit: editSite{was: u.line, maybe: true}})
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}
