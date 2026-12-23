@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -319,6 +320,40 @@ func TestAConversionToAnInterfaceOfAnOperandWithNoTypeIsUnknown(t *testing.T) {
 	r := fnResult{typ: types.Universe.Lookup("error").Type()}
 	if got := interfaceConversionKind(ast.NewIdent("x"), r, newInfo(), nil); got != kindUnknown {
 		t.Errorf("an operand with no type: kind %v, want unknown", got)
+	}
+}
+
+// A floating literal is non-zero only by a value the checker holds with a type: none,
+// no type, a value it could not compute and a type it never gave (untyped) are each
+// not read, whereas a typed non-zero value is.
+func TestAFloatingConstantIsReadOnlyByATypedValue(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("floatConstNonZero failed to answer: %v", r)
+		}
+	}()
+	one := constant.MakeInt64(1)
+	for _, tt := range []struct {
+		name string
+		tv   types.TypeAndValue
+		want bool
+	}{
+		{"a typed non-zero value", types.TypeAndValue{Type: types.Typ[types.Float64], Value: one}, true},
+		{"a typed zero value", types.TypeAndValue{Type: types.Typ[types.Float64], Value: constant.MakeInt64(0)}, false},
+		{"no value", types.TypeAndValue{Type: types.Typ[types.Float64]}, false},
+		{"no type", types.TypeAndValue{Value: one}, false},
+		{"a value the checker could not compute", types.TypeAndValue{Type: types.Typ[types.Float64], Value: constant.MakeUnknown()}, false},
+		{"an untyped value", types.TypeAndValue{Type: types.Typ[types.UntypedFloat], Value: one}, false},
+	} {
+		e := ast.NewIdent("x")
+		info := newInfo()
+		info.Types[e] = tt.tv
+		if got := floatConstNonZero(e, info); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if floatConstNonZero(ast.NewIdent("x"), nil) {
+		t.Error("no types: read as non-zero")
 	}
 }
 
