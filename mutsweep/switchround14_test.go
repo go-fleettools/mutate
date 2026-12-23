@@ -236,7 +236,7 @@ func TestEachShapeOfADefaultDecidesWhetherItKeepsItsMutant(t *testing.T) {
 // A question asked with no types, or about a place outside every function, is
 // answered, not a crash.
 func TestTheHelpersOfTheUnknownJudgementAnswerWithoutTypes(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n\nvar a = 1\n", 0)
+	f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package g\n\nimport \"errors\"\n\nvar a = errors.New(\"x\")\n\nfunc F(n int) int {\n\treturn n\n}\n", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,8 @@ func TestTheHelpersOfTheUnknownJudgementAnswerWithoutTypes(t *testing.T) {
 	try("conversionOrNew with no types", func() bool {
 		return !conversionOrNew(&ast.CallExpr{Fun: ast.NewIdent("new")}, nil)
 	})
-	try("paramsAt with no types", func() bool { return len(paramsAt(f, f.Package, nil)) == 0 })
+	inF := f.Decls[len(f.Decls)-1].Pos() + 1 // inside F, which has a parameter
+	try("paramsAt with no types", func() bool { return len(paramsAt(f, inF, nil)) == 0 })
 	try("paramsAt outside a function", func() bool { return len(paramsAt(f, f.Package, newInfo())) == 0 })
 	try("sentinelsOf with no types", func() bool { return len(sentinelsOf(f, nil)) == 0 })
 }
@@ -272,14 +273,7 @@ func TestASentinelOfErrorsNewIsNonZeroAndAnyOtherPackageVariableIsUnknown(t *tes
 		{"var nilErr error\nvar e = nilErr\nvar _ = fmt.Sprint\nvar _ = errors.New\n", false},
 		{"var e error\nvar _ = fmt.Sprint\nvar _ = errors.New\n", false},
 	} {
-		gs, err := guardsIn("x", "x.go", []byte(head+tt.decl+fn), false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(gs) != 1 {
-			t.Fatalf("%q: %d guards", tt.decl, len(gs))
-		}
-		if got := gs[0].altFrom != ""; got != tt.fallback {
+		if got := fallbackOf(t, tt.decl, head+tt.decl+fn); got != tt.fallback {
 			t.Errorf("%q: has a fallback mutant %v, want %v", tt.decl, got, tt.fallback)
 		}
 	}
