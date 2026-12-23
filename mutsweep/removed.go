@@ -378,8 +378,9 @@ func (r *resolver) aliasedIn(fd *ast.FuncDecl) map[*ast.Object]bool {
 			case sel.Kind() == types.MethodVal:
 				// A pointer variable already shares what its method writes; a value
 				// variable has its address taken by a pointer-receiver method.
-				_, ownPtr := r.info.TypeOf(x.X).Underlying().(*types.Pointer)
-				// A method value always selects a *types.Func.
+				_, ownPtr := sel.Recv().Underlying().(*types.Pointer)
+				// A method value always selects a *types.Func, whose signature has a
+				// receiver.
 				_, recvPtr := sel.Obj().(*types.Func).Type().(*types.Signature).Recv().Type().(*types.Pointer)
 				if recvPtr && !ownPtr {
 					add(x.X)
