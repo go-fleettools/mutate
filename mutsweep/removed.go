@@ -672,7 +672,7 @@ func (r removal) String() string {
 		s += fmt.Sprintf("  (a guard of this condition is at %s:%s, line %d, which no sweep of %s as committed holds)",
 			r.unswept.file, r.unswept.fn, r.unswept.line, r.unswept.file)
 	case r.changed:
-		s += "  (its returned value or error changed)"
+		s += "  (its guard body changed)"
 	}
 	return s
 }

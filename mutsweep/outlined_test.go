@@ -118,7 +118,7 @@ func TestAnOutlinedGuardIsStillSweptWhereItIs(t *testing.T) {
 	ciClean(t, "g.go", outBase)
 	ciCommit(t, work, "g.go", head)
 
-	const want = "g.go:start  if hi != 0  (its returned value or error changed)"
+	const want = "g.go:start  if hi != 0  (its guard body changed)"
 	all, err := guardsIn(".", "g.go", []byte(head), false)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestAnOutlinedGuardBodyThatPassesAPackageVariableIsRemoved(t *testing.T) {
 }
 
 func TestAnOutlinedGuardBodyThatIsNotTheSameIsRemoved(t *testing.T) {
-	const want = "g.go:start  if hi != 0  (its returned value or error changed)"
+	const want = "g.go:start  if hi != 0  (its guard body changed)"
 	for name, tc := range map[string]struct{ call, callee string }{
 		"a callee that changed a statement":                 {"return startWide(hi, lo, d)", "func startWide(hi, lo uint64, d int) (q, rem int) {\n\tquo, r := bits.Div64(hi, lo, uint64(d))\n\treturn int(r), int(quo)\n}\n"},
 		"a callee that dropped a statement":                 {"return startWide(hi, lo, d)", "func startWide(hi, lo uint64, d int) (q, rem int) {\n\treturn 0, 0\n}\n"},

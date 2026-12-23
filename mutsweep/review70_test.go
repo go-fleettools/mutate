@@ -43,7 +43,7 @@ func TestReview70NamesTheGainedCopyNotAnOlderOne(t *testing.T) {
 // R2. The base side and the swept side used to report the same removal once
 // (judgeRemoved dedups with slices.Contains on the whole struct). The new
 // unswept field makes the two values differ: the push is refused with the same
-// guard twice, once as "its returned value or error changed" and once as "a
+// guard twice, once as "its guard body changed" and once as "a
 // guard of this condition is at ...", which contradict each other.
 func TestReview70OneRemovalIsSaidOnce(t *testing.T) {
 	two := rngHead + "func rndrWord() uint64 {\n\tif val, ok := read_rndr(); ok {\n\t\treturn val\n\t}\n" +

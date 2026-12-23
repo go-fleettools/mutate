@@ -10,7 +10,7 @@ import (
 // tamago, 2026-12-07 (reported by another session; branch v4-new at 6cf3a27).
 // v0.24.0 refused its push with
 //
-//	refusal removed  arm64/rng.go:rndrWord  if ok  (its returned value or error changed)
+//	refusal removed  arm64/rng.go:rndrWord  if ok  (its guard body changed)
 //
 // for a retry loop the branch had moved, as it was, from rndrWord into a helper
 // rndrWord now calls (retryRNDR, the reader passed as a parameter). Nothing it
@@ -135,7 +135,7 @@ func TestWhatARemovalSaysOfTheGuardThatReplacedIt(t *testing.T) {
 		{"the helper is not called", rngUncalled, rngGone},
 		{"the helper asks another question", rngOtherCond, rngGone},
 		{"the helper answers something else", rngOtherBody, rngMovedTo},
-		{"the guard is edited where it was", rngEdited, rngGone + "  (its returned value or error changed)"},
+		{"the guard is edited where it was", rngEdited, rngGone + "  (its guard body changed)"},
 		{"the guard is deleted", rngHead + "func rndrWord() uint64 {\n\tv, _ := read_rndr()\n\treturn v\n}\n", rngGone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
