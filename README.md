@@ -788,8 +788,15 @@ correct code. A gate that must always be waived teaches waiving.
   terminated quotes, the modelled operators (`;` `&&` `||` `|` `&`, newline)
   and the modelled first words. Anything else anywhere in the line (a comment
   `#`, a here-document or here-string `<<` `<<<`, `$(`, a backtick, `<(` `>(`,
-  `(` `)`, a `{` or `}` group, `;;`, a non-empty `$'…'`, an unterminated quote)
-  makes the directory unknown, and the push is refused. **Accepted cost:** a
+  `(` `)`, a `{` or `}` group, `;;`, a non-empty `$'…'`, an unterminated quote,
+  a control byte other than tab and newline, a non-ASCII byte outside quotes)
+  makes the directory unknown, and the push is refused. The reader splits
+  words on space and tab only (like a shell), never on `\r`, `\v`, `\f`,
+  U+0085 or U+00A0, which a shell takes as letters of a word. A `time` is
+  followed only when NO option or `--` comes after it (`time -p cd W` is not
+  followed: zsh runs `-p` as a command). A backslash-newline is a continuation
+  only when the backslash is not itself escaped and not inside single quotes
+  (`echo x\\` then a newline is a real line break). **Accepted cost:** a
   plain push on such a line is refused too (`gitpush o x # note`), where it
   would be refused. **Runner wrappers are transparent** (`brief`,
   `time`, `nice`, `nohup`, `timeout`, with their options and `--`): the wrapper

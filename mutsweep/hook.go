@@ -174,14 +174,14 @@ func readLine(command, cwd string) (out, floors []push) {
 	known := true
 	moved := ""
 	// A backslash-newline is a line continuation: `git\<nl>push` is `gitpush`.
-	command = strings.ReplaceAll(command, "\\\n", "")
+	command = joinContinuations(command)
 	// ⛔ The place is followed only on a line whose every token the reader lexes
 	// (see lexable): a comment or a here-document makes it read text the shell
 	// never runs, or skip text it does.
 	lost := !lexable(command)
 	for _, sg := range splitOps(command) {
 		seg := sg.text
-		f := strings.Fields(seg)
+		f := words(seg)
 		named := namesGitpush(seg)
 		skip := false
 		assigned := false
@@ -343,8 +343,12 @@ func unwrap(f []string) (eff []string, onlyTime bool) {
 		if wordOf(f[0]) != "time" {
 			onlyTime = false
 		}
+		isTime := wordOf(f[0]) == "time"
 		f = f[1:]
-		for len(f) > 0 {
+		// ⛔ `time` options are NOT skipped: zsh runs `-p` as a command and
+		// `time -- cd C` leaves the shell where it was, so the words after `time`
+		// stay in eff and a `-p` or `--` there is an unmodelled first word.
+		for len(f) > 0 && !isTime {
 			w := f[0]
 			if w != "--" && !strings.HasPrefix(w, "-") && (w == "" || w[0] < '0' || w[0] > '9') {
 				break
@@ -360,7 +364,7 @@ func unwrap(f []string) (eff []string, onlyTime bool) {
 
 func modelled(seg string, f []string) bool {
 	if len(f) == 0 {
-		return strings.TrimSpace(seg) == ""
+		return len(words(seg)) == 0
 	}
 	// The empty ANSI-C and locale quotes spell nothing: they are not an expansion.
 	empty := strings.NewReplacer(`$''`, "", `$""`, "")

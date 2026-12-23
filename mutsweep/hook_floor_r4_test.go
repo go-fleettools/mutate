@@ -37,7 +37,6 @@ func TestTimeCdIsACd(t *testing.T) {
 	for _, line := range []string{
 		"time cd " + name + " && brief -n 60 -- gitpush origin x",
 		"time cd " + name + "; brief -n 60 -- gitpush origin x",
-		"time -p cd " + name + " && brief -- gitpush origin x",
 	} {
 		code, _, why := hookOn(t, parent, line)
 		if code != 2 || !strings.Contains(why, "refusal removed") {
@@ -154,7 +153,7 @@ func TestUnwrapIsTransparent(t *testing.T) {
 	}{
 		{"brief -n 60 -- gitpush o x", "gitpush o x", false},
 		{"time cd W", "cd W", true},
-		{"time -p cd W", "cd W", true},
+		{"time -p cd W", "-p cd W", true},
 		{"nice -n 5 timeout 60 make", "make", false},
 		{"timeout -k 5 60 find r", "find r", false},
 		{"cd W", "cd W", true},
@@ -204,7 +203,7 @@ func TestUnwrapStopsAtTheOptionTerminator(t *testing.T) {
 	}{
 		{"brief -- -x gitpush", "-x gitpush", false},
 		{"timeout -- 60 gitpush", "60 gitpush", false},
-		{"time -- 5 cd W", "5 cd W", true},
+		{"time -- 5 cd W", "-- 5 cd W", true},
 		{"time cd W", "cd W", true},
 		{"brief cd W", "cd W", false},
 		{"time brief cd W", "cd W", false},
