@@ -9,21 +9,27 @@ package main
 //
 // What is proven, and nothing else:
 //
-//   - identical text;
+//   - identical text, the whole text: a tree holding a node that types.ExprString
+//     abbreviates (`T{…}`, `(func… literal)`, a bad expression) proves nothing
+//     but byte equality of the two conditions;
 //   - the same operand (an identifier or a selector chain) compared to integer
-//     constants, by inclusion of the integer sets: n < 0 => n < 1, a < 0 => a <= 0,
-//     x == 3 => x >= 0, x == 3 => x != 4;
+//     constants, by inclusion of the REAL intervals: n < 0 => n < 1,
+//     a < 0 => a <= 0, x == 3 => x >= 0, x == 3 => x != 4. The operand's type is
+//     not known here, so only what holds on every ordered type is proven: a
+//     float64 `r > 0` does NOT imply `r >= 1`. Real inclusion is sound on the
+//     integers (a subset), and on NaN: every comparison but != is false there, so
+//     a true OLD other than != excludes NaN, and != implies only the same !=;
 //   - `NEW = A || B`: OLD => A or OLD => B; `NEW = A && B`: both;
 //     `OLD = A && B`: A => NEW or B => NEW; `OLD = A || B`: both.
 //
-// Anything else (calls, other operands, floats, an overflowing bound) is changed.
+// Anything else (calls, other operands, float literals, an overflowing bound) is
+// changed.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"math"
 	"strconv"
 )
 
@@ -41,7 +47,24 @@ func implies(old, new string) bool {
 	if err != nil {
 		return false
 	}
+	if abbreviated(o) || abbreviated(n) {
+		return false
+	}
 	return impliesExpr(o, n, 0)
+}
+
+// abbreviated says whether e holds a node types.ExprString does not print in
+// full, so that two different trees could print alike.
+func abbreviated(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.CompositeLit, *ast.FuncLit, *ast.BadExpr:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func unparen(e ast.Expr) ast.Expr {
@@ -90,12 +113,14 @@ func impliesExpr(o, n ast.Expr, depth int) bool {
 	return oa.within(na)
 }
 
-// atom is `x op c` read as a set of integers: the interval [lo, hi], or, when ne,
-// every integer but lo.
+// atom is `x op c` read as a set of reals: the interval from lo to hi, each end
+// absent (infinite) or present, open or closed; or, when ne, every real but lo.
 type atom struct {
-	x      string
-	lo, hi int64
-	ne     bool
+	x              string
+	lo, hi         int64
+	loInf, hiInf   bool
+	loOpen, hiOpen bool
+	ne             bool
 }
 
 // atomOf reads a comparison of an identifier or selector chain with an integer
@@ -127,22 +152,16 @@ func atomOf(e ast.Expr) (atom, bool) {
 	if !operand(x) {
 		return atom{}, false
 	}
-	a := atom{x: types.ExprString(x), lo: math.MinInt64, hi: math.MaxInt64}
+	a := atom{x: types.ExprString(x), lo: k, hi: k}
 	switch op {
 	case token.LSS:
-		if k == math.MinInt64 {
-			return atom{}, false
-		}
-		a.hi = k - 1
+		a.loInf, a.hiOpen = true, true
 	case token.LEQ:
-		a.hi = k
+		a.loInf = true
 	case token.GTR:
-		if k == math.MaxInt64 {
-			return atom{}, false
-		}
-		a.lo = k + 1
+		a.hiInf, a.loOpen = true, true
 	case token.GEQ:
-		a.lo = k
+		a.hiInf = true
 	case token.EQL:
 		a.lo, a.hi = k, k
 	case token.NEQ:
@@ -183,15 +202,21 @@ func intConst(e ast.Expr) (int64, bool) {
 	return v, true
 }
 
-// within says whether every integer of a is in b.
+// within says whether every real of a is in b. An interval atom is never empty
+// and never the whole line, so `!= k` is within nothing but `!= k`.
 func (a atom) within(b atom) bool {
 	switch {
 	case !a.ne && !b.ne:
-		return b.lo <= a.lo && a.hi <= b.hi
-	case !a.ne && b.ne:
-		return b.lo < a.lo || b.lo > a.hi
+		lowOK := b.loInf || (!a.loInf && (a.lo > b.lo || (a.lo == b.lo && (a.loOpen || !b.loOpen))))
+		highOK := b.hiInf || (!a.hiInf && (a.hi < b.hi || (a.hi == b.hi && (a.hiOpen || !b.hiOpen))))
+		return lowOK && highOK
+	case !a.ne && b.ne: // b.lo lies outside a
+		k := b.lo
+		below := !a.hiInf && (a.hi < k || (a.hi == k && a.hiOpen))
+		above := !a.loInf && (a.lo > k || (a.lo == k && a.loOpen))
+		return below || above
 	case a.ne && !b.ne:
-		return b.lo == math.MinInt64 && b.hi == math.MaxInt64
+		return false
 	}
 	return a.lo == b.lo
 }

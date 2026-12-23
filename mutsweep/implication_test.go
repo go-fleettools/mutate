@@ -42,7 +42,23 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 		{"f() < 0", "f() <= 0", false},
 		{"x < 1.5", "x < 2.5", false},
 		{"x < -9223372036854775808", "x < 0", false},
-		{"x > 9223372036854775807", "x > 0", false},
+		// True on the reals; on an int64 the antecedent is never true.
+		{"x > 9223372036854775807", "x > 0", true},
+		// Only what holds on every ordered type (review of b95f2e5, F2): the
+		// operand may be a float64, where 0 < r < 1 exists.
+		{"r > 0", "r >= 1", false},
+		{"r < 1", "r <= 0", false},
+		{"r > 5", "r >= 5", true},
+		{"r >= 5", "r > 5", false},
+		{"r <= 4", "r < 5", true},
+		{"r == 0", "r >= 0", true},
+		{"r != 0", "r < 0 || r > 0", false},
+		// A node ExprString abbreviates proves nothing but byte equality (F1).
+		{"x == T{1}", "x == T{2}", false},
+		{"x == T{1}", "x == T{1}", true},
+		{"ok(func() bool { return a })", "ok(func() bool { return b })", false},
+		{"ok(func() bool { return a }) && y", "ok(func() bool { return b })", false},
+		{"y && x == T{1}", "y", false},
 		{"x <", "x < 1", false},
 		{"x < 0", "x <", false},
 		// Decomposition.
