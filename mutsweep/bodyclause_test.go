@@ -106,3 +106,106 @@ func TestAClauseEditedInPlaceStaysRefusedForItsLineIsNoSite(t *testing.T) {
 		t.Error("a clause that is no site of the head, yet answered")
 	}
 }
+
+// A guard re-spelled in another form keeps its condition all the same (guards.go:
+// `if C { R }` and `case C: R` are one refusal): the kept guard is looked for in the
+// head in ANY form, and its body read in whichever form it has.
+const (
+	bcIfBase = beBase // if a < 0 { return 1 }, line 4
+	// the `if` (line 4) kept, return conditional (line 5)
+	bcIfKept = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+	// default of bcDefaultBase re-spelled as an explicit case of the same condition
+	bcDefaultAsCaseKept = "package g\n\nfunc F(a, b int) int {\n\tswitch {\n\tcase a > 5:\n\t\tb++\n\tcase !(a > 5):\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+	bcDefaultAsCase     = "package g\n\nfunc F(a, b int) int {\n\tswitch {\n\tcase a > 5:\n\t\tb++\n\tcase !(a > 5):\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+	// two clauses of one base line with one condition
+	bcCaseSameLine = "package g\n\nfunc F(a, b int) int {\n\tswitch {\n\tcase a < 0: return 1; case a < 0: return 1\n\t}\n\treturn b\n}\n"
+	// a head with an `if` and a clause of one condition
+	bcMixedHead = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\tswitch {\n\tcase a < 0:\n\t\tif b > 1 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n"
+)
+
+func TestAGuardRespelledInAnotherFormIsRefusedUnlessItsInsertedConditionIsHeld(t *testing.T) {
+	for name, tc := range map[string]struct {
+		base, head string
+		r          removal
+		line       int
+	}{
+		"clause to if":    {bcCaseBase, bcIfKept, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}, 5},
+		"if to clause":    {bcIfBase, bcCaseHead, removal{cond: "a < 0", edit: editSite{was: 4}}, 6},
+		"default to case": {bcDefaultBase, bcDefaultAsCaseKept, removal{cond: "!(a > 5)", clause: "default", edit: editSite{was: 7}}, 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			v := &verdictOf{root: work}
+			_, base, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := tc.r
+			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
+			if keptGuardHeld(v, base, false, r) {
+				t.Fatal("no sweep, yet dropped")
+			}
+			beSweep(t, tc.head, []int{tc.line}, entry{Line: tc.line, Verdict: caughtByPanic})
+			if keptGuardHeld(v, base, false, r) {
+				t.Error("an inserted condition caught by PANIC, yet dropped")
+			}
+			beSweep(t, tc.head, []int{tc.line})
+			if !keptGuardHeld(v, base, false, r) {
+				t.Error("an inserted condition held by an assertion is refused")
+			}
+		})
+	}
+}
+
+// Nothing inserted, in another form: the body of the guard is the base's, the head
+// refuses elsewhere in its function as the base did, and the removal is dropped, as
+// it is for the same form. Pinned.
+func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		base, head string
+		r          removal
+	}{
+		"clause to if":    {bcCaseBase, bcIfBase, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}},
+		"if to clause":    {bcIfBase, bcCaseBase, removal{cond: "a < 0", edit: editSite{was: 4}}},
+		"default to case": {bcDefaultBase, bcDefaultAsCase, removal{cond: "!(a > 5)", clause: "default", edit: editSite{was: 7}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			_, base, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := tc.r
+			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
+			if !keptGuardHeld(&verdictOf{root: work}, base, false, r) {
+				t.Error("nothing inserted, yet refused")
+			}
+		})
+	}
+}
+
+func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		base, head string
+		r          removal
+		lines      []int
+	}{
+		"two clauses on one base line":                {bcCaseSameLine, bcCaseHead, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}, []int{6}},
+		"an if and a clause in the head, base an if":  {bcIfBase, bcMixedHead, removal{cond: "a < 0", edit: editSite{was: 4}}, []int{5, 11}},
+		"an if and a clause in the head, base a case": {bcCaseBase, bcMixedHead, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}, []int{5, 11}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			_, base, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := tc.r
+			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
+			beSweep(t, tc.head, tc.lines)
+			if keptGuardHeld(&verdictOf{root: work}, base, false, r) {
+				t.Error("an ambiguous guard, yet dropped")
+			}
+		})
+	}
+}
