@@ -309,6 +309,9 @@ func TestAZeroOfATypeParameterAndAnUnderflowIsNotJudged(t *testing.T) {
 		{"a float literal that is no zero", "type PF struct{ f float64 }\n\nfunc F(s string) PF {\n\tswitch s {\n\tdefault:\n\t\treturn PF{f: 0.5}\n\t}\n}\n", true},
 		{"an imaginary literal that is no zero", "type PC struct{ c complex128 }\n\nfunc F(s string) PC {\n\tswitch s {\n\tdefault:\n\t\treturn PC{c: 1i}\n\t}\n}\n", true},
 		{"an empty map literal is no nil", "func F(s string) map[string]int {\n\tswitch s {\n\tdefault:\n\t\treturn map[string]int{}\n\t}\n}\n", true},
+		{"a function literal is no nil", "func F(s string) func() {\n\tswitch s {\n\tdefault:\n\t\treturn func() {}\n\t}\n}\n", true},
+		{"a float literal put in an interface slice", "func F(s string) []any {\n\tswitch s {\n\tdefault:\n\t\treturn []any{1e-400}\n\t}\n}\n", true},
+		{"a float literal put in an interface map", "func F(s string) map[string]any {\n\tswitch s {\n\tdefault:\n\t\treturn map[string]any{\"k\": 1e-400}\n\t}\n}\n", true},
 	} {
 		src := shapeHead + tt.fn
 		if strings.Contains(tt.fn, "other.") {
@@ -501,5 +504,135 @@ func TestTheTypeAnElementIsPutInIsReadFromTheChecker(t *testing.T) {
 	tp := types.NewTypeParam(types.NewTypeName(token.NoPos, nil, "T", nil), anyT)
 	if isInterfaceType(tp) {
 		t.Error("a type parameter read as an interface")
+	}
+}
+
+// A sibling that is too big to read is left out of the package a file is checked with:
+// a name only it declares is then unresolved, and with a readable sibling it resolves.
+func TestAnOversizeSiblingIsLeftOutOfThePackageAFileIsCheckedWith(t *testing.T) {
+	src := "package g\n\nfunc F() int { return N }\n"
+	decl := "package g\n\nconst N = 1\n"
+	for _, tt := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"a readable sibling", decl, true},
+		{"a sibling over the limit", decl + "// " + strings.Repeat("x", siblingBytes), false},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "sib.go"), []byte(tt.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fset, f := parsed(t, src)
+		got := false
+		if info := pkgInfo(dir, "a.go", fset, f); info != nil {
+			ast.Inspect(f, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == "N" {
+					got = info.Types[id].Value != nil
+				}
+				return true
+			})
+		}
+		if got != tt.want {
+			t.Errorf("%s: the constant of the sibling is read %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// What was recorded for one parse of a file is carried to another parse of the same
+// bytes, a parse that keeps its comments or not; with no types, or a walk that does not
+// meet the same nodes, there is no answer.
+func TestWhatWasRecordedForOneParseIsCarriedToAnother(t *testing.T) {
+	text := "package g\n\n// a comment\nvar a = 1 // another\n"
+	fset := token.NewFileSet()
+	from, err := parser.ParseFile(fset, "g.go", text, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := parser.ParseFile(token.NewFileSet(), "g.go", text, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := checkedInfo("g", fset, []*ast.File{from})
+	if info == nil {
+		t.Fatal("the control file is not checked")
+	}
+	out := translate(info, from, to)
+	if out == nil || len(out.Types) == 0 || len(out.Types) != len(info.Types) {
+		t.Fatalf("a parse without comments: %v, want every recorded type carried", out)
+	}
+	if translate(nil, from, to) != nil {
+		t.Error("no types: an answer")
+	}
+	other, err := parser.ParseFile(token.NewFileSet(), "g.go", text+"var b = 2\n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if translate(info, from, other) != nil {
+		t.Error("a file with other nodes: an answer")
+	}
+}
+
+// panicFree is true of a name and of a name of an imported package, and of nothing
+// else: a selector on anything but a name can panic.
+func TestASelectorOnAnythingButANameCanPanic(t *testing.T) {
+	for _, tt := range []struct {
+		expr string
+		want bool
+	}{
+		{"a.b.c", false},
+		{"f().b", false},
+		{"a", true},
+	} {
+		e, err := parser.ParseExpr(tt.expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := panicFree(e, newInfo()); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.expr, got, tt.want)
+		}
+	}
+}
+
+// A name a type-switch clause declares, and a function literal, mean something else in
+// another clause; a name declared outside the clause means the same.
+func TestWhatAClauseDeclaresIsNotUsedOutsideIt(t *testing.T) {
+	src := "package g\n\nvar lit = func() {}\n\nfunc F(x any) int {\n\tswitch v := x.(type) {\n\tcase int:\n\t\treturn v\n\t}\n\treturn 0\n}\n"
+	fset, f := parsed(t, src)
+	info := checkedInfo("g", fset, []*ast.File{f})
+	if info == nil {
+		t.Fatal("the control file is not checked")
+	}
+	var cl *ast.CaseClause
+	var fl *ast.FuncLit
+	var inner, outer *ast.Ident
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CaseClause:
+			cl = x
+			inner = x.Body[0].(*ast.ReturnStmt).Results[0].(*ast.Ident)
+		case *ast.FuncLit:
+			fl = x
+		case *ast.TypeAssertExpr:
+			outer = x.X.(*ast.Ident)
+		}
+		return true
+	})
+	if cl == nil || fl == nil || inner == nil || outer == nil {
+		t.Fatal("the control file lacks a node")
+	}
+	for _, tt := range []struct {
+		name string
+		e    ast.Expr
+		want bool
+	}{
+		{"the variable the clause declares", inner, false},
+		{"a function literal", fl, false},
+		{"a name declared outside the clause", outer, true},
+	} {
+		if got := usesOutside(tt.e, cl, info); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
