@@ -49,12 +49,15 @@ func TestAGuardMovedWithinItsFunctionIsNotReported(t *testing.T) {
 	ciWant(t, v)
 }
 
-// The same condition under another body is an edit in place of the guard, which
-// the gate has always judged by the sweep of its new body (unchanged by #119,
-// which only binds the CONDITION): it is not reported. Pinned so that a change of
-// that rule is a decision, not a side effect.
-func TestAGuardOfTheSameConditionWithAnotherBodyIsAnEditInPlaceAsBefore(t *testing.T) {
+// The same condition under a body that returns another value is NOT the guard it
+// was: the ledger judges it by the rule of the base path (sameBody), so the edit is
+// reported and the push refused. (Review of #119: it was accepted, the sweep of the
+// new body being taken for the old one's.)
+func TestAGuardOfTheSameConditionWithAnotherReturnedValueIsReported(t *testing.T) {
 	changed := "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tprintln(x)\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
-	_, v := sbPushed(t, sbOne, changed)
-	ciWant(t, v)
+	work, v := sbPushed(t, sbOne, changed)
+	ciWant(t, v, "n.go:Run  if err != nil")
+	if code, _, _ := hookOn(t, work, "gitpush"); code != 2 {
+		t.Fatalf("hook exit %d, want 2", code)
+	}
 }

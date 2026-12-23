@@ -495,14 +495,58 @@ func sameBody(base, head ref) bool {
 		return false
 	}
 	for i, b := range base.rets {
-		h := head.rets[i]
-		if len(b.toks) == 0 || len(h.toks) < len(b.toks) {
+		if !carries(b, head.rets[i]) {
 			return false
 		}
-		extra := len(h.toks) - len(b.toks)
-		if !slices.Equal(b.toks, h.toks[extra:]) || slices.Contains(h.zeros[:extra], false) {
+	}
+	return true
+}
+
+// carries says whether the return h still returns what b returned: it has at least
+// as many results, b's being its last ones token for token, each one added at the
+// left a zero value.
+func carries(b, h retRes) bool {
+	if len(b.toks) == 0 || len(h.toks) < len(b.toks) {
+		return false
+	}
+	extra := len(h.toks) - len(b.toks)
+	return slices.Equal(b.toks, h.toks[extra:]) && !slices.Contains(h.zeros[:extra], false)
+}
+
+// sameReturns says whether head still returns everything base returned (#119), by
+// the rule of sameBody on the results alone: each return of base is carried by a
+// return of head, in order. The statements around them, and returns head added, are
+// not judged here (an extended body is the business of the sweep of its bytes). A
+// block with no return, or whose returns hold a function literal (no shape), never
+// does.
+func sameReturns(base, head ref) bool {
+	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(head.rets) == 0 {
+		return false
+	}
+	// Extended: head carries each return of base. Or reduced: each return of head is
+	// one base had, token for token (a return NESTED in a guard of its own that the
+	// head no longer holds is that inner guard's loss, said on its own line).
+	return subsequence(base.rets, head.rets, carries) ||
+		subsequence(head.rets, base.rets, func(h, b retRes) bool { return slices.Equal(h.toks, b.toks) })
+}
+
+// refuses says whether some return of the guard hands back a result that is not a
+// zero value: a guard whose every return is nil, false, 0 or "" refuses nothing.
+func refuses(r ref) bool {
+	return slices.ContainsFunc(r.rets, func(rr retRes) bool { return slices.Contains(rr.zeros, false) })
+}
+
+// subsequence says whether every element of want is matched, in order, by one of in.
+func subsequence(want, in []retRes, match func(want, got retRes) bool) bool {
+	at := 0
+	for _, w := range want {
+		for at < len(in) && !match(w, in[at]) {
+			at++
+		}
+		if at == len(in) {
 			return false
 		}
+		at++
 	}
 	return true
 }
