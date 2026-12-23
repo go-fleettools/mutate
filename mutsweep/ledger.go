@@ -1892,9 +1892,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			for _, h := range headIDs[fn] {
 				id, cond, body := h.id, h.cond, h.body
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				// Another function answers only for the condition that is gone: the
-				// same body under another condition is another question.
-				if gained <= 0 || (cond != g.cond && (body != g.body || fn != g.fn)) {
+				// #119: a gained guard answers only for the condition that is gone,
+				// in this function or another, whatever its body and however the
+				// losses sort: the same body under another condition is another
+				// question, and the removal is printed.
+				if gained <= 0 || cond != g.cond {
 					continue
 				}
 				// A guard in a function the one that lost its own never calls refuses
