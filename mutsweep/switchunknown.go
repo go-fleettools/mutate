@@ -248,6 +248,12 @@ func zeroKind(e ast.Expr, r fnResult, info *types.Info, params map[types.Object]
 			return kindUnknown
 		}
 	}
+	// A type parameter's underlying type is its constraint, an interface: `T{}`,
+	// `T(0)`, `return 0` and `return ""` of a result of type T are the zero of the type
+	// it is instantiated with, so no value spelled out is shown non-zero.
+	if _, isParam := r.typ.(*types.TypeParam); isParam {
+		return kindUnknown
+	}
 	if resolved {
 		return resolvedKind(e, r, tv, info, params)
 	}
@@ -330,7 +336,15 @@ func elementsKind(lit *ast.CompositeLit, info *types.Info, params map[types.Obje
 			el = kv.Value
 		}
 		if bl, ok := ast.Unparen(el).(*ast.BasicLit); ok {
-			// Read from its spelling: unresolved, the checker has no word on it.
+			if floatingKind(bl.Kind) {
+				// `1e-400` spells a non-zero and is rounded to the zero of its type:
+				// only the value the checker holds for the type says.
+				if floatConstNonZero(el, info) {
+					return kindNonZero
+				}
+				continue
+			}
+			// An integer, a character or a string is exact in its spelling.
 			if v := constant.MakeFromLiteral(bl.Value, bl.Kind, 0); v.Kind() != constant.Unknown && !constZero(v) {
 				return kindNonZero
 			}
@@ -347,6 +361,25 @@ func elementsKind(lit *ast.CompositeLit, info *types.Info, params map[types.Obje
 		}
 	}
 	return kindUnknown
+}
+
+func floatingKind(k token.Token) bool { return k == token.FLOAT || k == token.IMAG }
+
+// floatConstNonZero says whether the checker holds, for the typed literal e, a value
+// that is not zero: rounded to its type, so an underflow is the zero. A literal it has
+// not given a type (an unresolved composite) is not read.
+func floatConstNonZero(e ast.Expr, info *types.Info) bool {
+	if info == nil {
+		return false
+	}
+	tv := info.Types[e]
+	if tv.Value == nil || tv.Type == nil || tv.Value.Kind() == constant.Unknown {
+		return false
+	}
+	if b, isBasic := tv.Type.(*types.Basic); isBasic && b.Info()&types.IsUntyped != 0 {
+		return false // never converted to a type: the exact value, not the rounded one
+	}
+	return !constZero(tv.Value)
 }
 
 // interfaceConversionKind is the kind of a conversion of operand to an interface: a

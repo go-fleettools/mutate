@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strings"
@@ -265,6 +266,59 @@ func TestAZeroSpelledOutIsNotJudgedAndAProvenValueKeepsItsMutant(t *testing.T) {
 		if got := fallbackOf(t, tt.name, src); got != tt.fallback {
 			t.Errorf("%s: has a fallback mutant %v, want %v", tt.name, got, tt.fallback)
 		}
+	}
+}
+
+// A result of a type parameter has its constraint, an interface, for underlying type,
+// but is the zero of the type it is instantiated with: a literal, a conversion or a
+// constant spelled out is no proof of a non-zero. A floating literal that underflows
+// is the zero of its type, whatever its spelling says. A map literal is no nil, and a
+// conversion of what the checker has no type of is not read.
+func TestAZeroOfATypeParameterAndAnUnderflowIsNotJudged(t *testing.T) {
+	const gen = "func F[T %s](s string) T {\n\tswitch s {\n\tdefault:\n\t\treturn %s\n\t}\n}\n"
+	for _, tt := range []struct {
+		name, fn string
+		fallback bool
+	}{
+		{"a keyed literal of a type parameter", fmt.Sprintf(gen, "~struct{ n int }", "T{n: 0}"), false},
+		{"an empty literal of a type parameter", fmt.Sprintf(gen, "~struct{ n int }", "T{}"), false},
+		{"a positional array literal of a type parameter", fmt.Sprintf(gen, "~[2]int", "T{0, 0}"), false},
+		{"a conversion of a constant to a type parameter", fmt.Sprintf(gen, "~int", "T(0)"), false},
+		{"an integer constant of a type parameter", fmt.Sprintf(gen, "~int", "0"), false},
+		{"a string constant of a type parameter", fmt.Sprintf(gen, "~string", `""`), false},
+		{"a parameter of a type parameter", "func F[T any](s string, v T) T {\n\tswitch s {\n\tdefault:\n\t\treturn v\n\t}\n}\n", true},
+		{"a float literal that underflows", "type PF struct{ f float64 }\n\nfunc F(s string) PF {\n\tswitch s {\n\tdefault:\n\t\treturn PF{f: 1e-400}\n\t}\n}\n", false},
+		{"a parenthesised float literal that underflows", "type PF struct{ f float64 }\n\nfunc F(s string) PF {\n\tswitch s {\n\tdefault:\n\t\treturn PF{f: (1e-400)}\n\t}\n}\n", false},
+		{"a float32 array literal that underflows", "func F(s string) [1]float32 {\n\tswitch s {\n\tdefault:\n\t\treturn [1]float32{1e-46}\n\t}\n}\n", false},
+		{"a positional float32 literal that underflows", "type PG struct{ f float32 }\n\nfunc F(s string) PG {\n\tswitch s {\n\tdefault:\n\t\treturn PG{1e-50}\n\t}\n}\n", false},
+		{"an imaginary literal that underflows", "type PC struct{ c complex128 }\n\nfunc F(s string) PC {\n\tswitch s {\n\tdefault:\n\t\treturn PC{c: 1e-400i}\n\t}\n}\n", false},
+		{"a float literal of an unread package that underflows", "func F(s string) other.P {\n\tswitch s {\n\tdefault:\n\t\treturn other.P{F: 1e-400}\n\t}\n}\n", false},
+		{"a float literal that is no zero", "type PF struct{ f float64 }\n\nfunc F(s string) PF {\n\tswitch s {\n\tdefault:\n\t\treturn PF{f: 0.5}\n\t}\n}\n", true},
+		{"an imaginary literal that is no zero", "type PC struct{ c complex128 }\n\nfunc F(s string) PC {\n\tswitch s {\n\tdefault:\n\t\treturn PC{c: 1i}\n\t}\n}\n", true},
+		{"an empty map literal is no nil", "func F(s string) map[string]int {\n\tswitch s {\n\tdefault:\n\t\treturn map[string]int{}\n\t}\n}\n", true},
+	} {
+		src := shapeHead + tt.fn
+		if strings.Contains(tt.fn, "other.") {
+			src = strings.Replace(src, "import \"errors\"", "import (\n\t\"errors\"\n\t\"other\"\n)", 1)
+		}
+		if got := fallbackOf(t, tt.name, src); got != tt.fallback {
+			t.Errorf("%s: has a fallback mutant %v, want %v", tt.name, got, tt.fallback)
+		}
+	}
+}
+
+// An operand the checker recorded no type for is not read: the whole conversion is
+// then not resolved either, so only a direct call reaches the guard, which answers
+// unknown without looking at a type that is not there.
+func TestAConversionToAnInterfaceOfAnOperandWithNoTypeIsUnknown(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("interfaceConversionKind failed to answer: %v", r)
+		}
+	}()
+	r := fnResult{typ: types.Universe.Lookup("error").Type()}
+	if got := interfaceConversionKind(ast.NewIdent("x"), r, newInfo(), nil); got != kindUnknown {
+		t.Errorf("an operand with no type: kind %v, want unknown", got)
 	}
 }
 
