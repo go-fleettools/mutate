@@ -853,6 +853,23 @@ are no part of it.
   Naming it credits nothing: a sweep of other bytes, of another line, or one the
   guard survived leaves the push refused. A reworded message (a `panic` text, an
   error string) is not a changed outcome; a different returned value is.
+* A guard whose **body was edited in place**, same condition, new body, is not a
+  removal when the head body still does everything the base body did and only
+  adds conditions around it: its last statement (the `return`, `panic` or call
+  that ends it) is the same text, and every other statement of the base body is
+  still there, as many times, in place or inside an `if` the push inserted (not
+  in an `else`, a loop or an `if` the base already had). A guard **kept** with
+  its unconditional `return` turned into conditional ones is not a removal
+  either, but by its own check, without this body comparison. Either way, a
+  sweep of the
+  head's own bytes must hold **every inserted condition by an assertion** (and,
+  for a body edited in place, the guard line too): a condition caught only by a panic, a survivor, a
+  hang, a stale record or a file never swept leaves the push refused, and so
+  does a source that cannot be read. This accepts a conditional weakening by
+  design: `if !ok { if verbose { err = nil }; return err }` keeps the refusal
+  except when `verbose` holds, and passes once a test asserts what `verbose`
+  changes. What the gate proves is that the new path is tested, not that it is
+  wanted; that is the reviewer's question.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 
