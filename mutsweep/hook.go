@@ -253,13 +253,12 @@ func readLine(command, cwd string) (out, floors []push) {
 // its directory is unknown and a floor push there is refused.
 func runsGitpush(f []string) bool {
 	eff, _ := unwrap(f)
-	// Only the first word counts; an empty list has none (no index to guard).
-	for _, w := range eff[:min(1, len(eff))] {
-		// The empty ANSI-C and locale quotes spell nothing (see modelled).
-		first := strings.NewReplacer(`$''`, "", `$""`, "").Replace(w)
-		return filepath.Base(wordOf(first)) == "gitpush"
+	if len(eff) == 0 {
+		return false
 	}
-	return false
+	// The empty ANSI-C and locale quotes spell nothing (see modelled).
+	first := strings.NewReplacer(`$''`, "", `$""`, "").Replace(eff[0])
+	return filepath.Base(wordOf(first)) == "gitpush"
 }
 
 // floorDirs names the directories the floor pushes were judged in (the cwd of
