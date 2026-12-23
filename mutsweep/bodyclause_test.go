@@ -257,8 +257,10 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	}
 }
 
-// Nothing inserted: a clause the base had too is no inserted condition.
-func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
+// A clause the base had too is a condition of the kept guard like any other: the guard
+// falls through in the head, so the removal stays refused unless an assertion holds
+// the clause (it used to be dropped on the ground that the base had it).
+func TestAClauseTheBaseHadIsRefusedLikeAnyOtherInAKeptGuard(t *testing.T) {
 	const (
 		base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
 		head = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t}\n\treturn b\n}\n"
@@ -269,8 +271,15 @@ func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
-	if !keptGuardHeld(&verdictOf{root: work}, b, false, r) {
-		t.Error("nothing inserted, yet refused")
+	beSweep(t, head, nil, entry{Line: 6, Verdict: caughtByPanic})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause caught by PANIC only, yet dropped")
+	}
+	// A clause with no return is no site, so no sweep holds it: the intended
+	// over-refusal of "every clause counts as an `if` does" (see the nested default).
+	beSweep(t, head, []int{6})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause no assertion can hold, yet dropped on a full sweep")
 	}
 }
 
@@ -316,12 +325,9 @@ func TestADuplicatedConditionTextInsertedIntoAKeptGuardIsHeldOnEveryCopy(t *test
 		dropped          bool
 	}{
 		{"if form, outer copy unheld", dupIfBase, dupIfHead, 5, false},
-		// An inner copy is the base's own statement, unchanged, so it is no
-		// insertion: only the statement wrapped around it is, and that one is
-		// held (keptGuardHeld keys a statement by its whole text).
-		{"if form, inner copy unheld", dupIfBase, dupIfHead, 6, true},
+		{"if form, inner copy unheld", dupIfBase, dupIfHead, 6, false},
 		{"clause form, outer copy unheld", dupClauseBase, dupClauseHead, 6, false},
-		{"clause form, inner copy unheld", dupClauseBase, dupClauseHead, 8, true},
+		{"clause form, inner copy unheld", dupClauseBase, dupClauseHead, 8, false},
 		{"if form, every copy held", dupIfBase, dupIfHead, 0, true},
 		{"clause form, every copy held", dupClauseBase, dupClauseHead, 0, true},
 		{"clause form, new text, gate unheld", dupClauseBase, newClauseHead, 6, false},
