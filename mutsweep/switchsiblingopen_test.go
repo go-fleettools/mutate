@@ -1,4 +1,4 @@
-package mutsweep
+package main
 
 import (
 	"os"
