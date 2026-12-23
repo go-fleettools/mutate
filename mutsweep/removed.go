@@ -334,6 +334,84 @@ func (r *resolver) takesParamAddr(fd *ast.FuncDecl) bool {
 	return found
 }
 
+// aliasedIn is the variables of fd that something other than the names of one block can
+// reach: one whose address is taken (`&x`, a slice of it, a pointer-receiver method
+// called or bound on it), or that a function literal captures. A block carried into a
+// function of its own reads and writes a copy of such a variable, so it means another
+// thing there. A method call that the checker has no selection for (a type of another
+// package, which is not read) is taken for one that needs a pointer receiver: an
+// unknown is never read as safe.
+func (r *resolver) aliasedIn(fd *ast.FuncDecl) map[*ast.Object]bool {
+	al := map[*ast.Object]bool{}
+	add := func(e ast.Expr) {
+		if id := footOf(e); id != nil && id.Obj != nil && id.Obj.Kind == ast.Var {
+			al[id.Obj] = true
+		}
+	}
+	called := map[*ast.SelectorExpr]bool{}
+	typed := r != nil && r.info != nil
+	var lits []*ast.FuncLit
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				add(x.X)
+			}
+		case *ast.SliceExpr:
+			add(x.X)
+		case *ast.CallExpr:
+			if se, ok := x.Fun.(*ast.SelectorExpr); ok {
+				called[se] = true
+			}
+		case *ast.FuncLit:
+			lits = append(lits, x)
+		case *ast.SelectorExpr:
+			var sel *types.Selection
+			if r != nil && r.info != nil {
+				sel = r.info.Selections[x]
+			}
+			switch {
+			case sel == nil:
+				if called[x] && typed {
+					add(x.X)
+				}
+			case sel.Kind() == types.MethodVal:
+				// A pointer variable already shares what its method writes; a value
+				// variable has its address taken by a pointer-receiver method.
+				_, ownPtr := r.info.TypeOf(x.X).Underlying().(*types.Pointer)
+				// A method value always selects a *types.Func.
+				_, recvPtr := sel.Obj().(*types.Func).Type().(*types.Signature).Recv().Type().(*types.Pointer)
+				if recvPtr && !ownPtr {
+					add(x.X)
+				}
+			}
+		}
+		return true
+	})
+	for _, lit := range lits {
+		ast.Inspect(lit, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && id.Obj != nil && id.Obj.Kind == ast.Var && (id.Obj.Pos() < lit.Pos() || id.Obj.Pos() >= lit.End()) {
+				al[id.Obj] = true
+			}
+			return true
+		})
+	}
+	return al
+}
+
+// usesAliased says the block names a variable of al that is declared outside it: one
+// it would carry, and that something else can reach.
+func usesAliased(b *ast.BlockStmt, al map[*ast.Object]bool) bool {
+	used := false
+	ast.Inspect(b, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && id.Obj != nil && al[id.Obj] && (id.Obj.Pos() < b.Pos() || id.Obj.Pos() >= b.End()) {
+			used = true
+		}
+		return !used
+	})
+	return used
+}
+
 // outCallOf is the function a block calls and the identifiers it passes, when the
 // block is exactly one such call, returned; "" otherwise. A call that is not returned
 // makes the block no refusal at all, so no refusal of the head is of that shape.
@@ -861,7 +939,7 @@ func constrained(name string, src []byte) bool {
 
 // always says whether every platform builds the file that declares obj.
 func (r *resolver) alwaysDeclared(obj types.Object) bool {
-	return obj != nil && obj.Pkg() != nil && r.always[r.fset.Position(obj.Pos()).Filename]
+	return obj != nil && obj.Pkg() != nil && r.always[r.fset.PositionFor(obj.Pos(), false).Filename]
 }
 
 // specFixed says whether a named type is declared from always built declarations
@@ -1271,6 +1349,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		}
 	}
 	out := map[string]*fnRefusals{}
+	aliased := map[*ast.FuncDecl]map[*ast.Object]bool{}
 	get := func(key, bare string) *fnRefusals {
 		if out[key] == nil {
 			out[key] = &fnRefusals{bare: bare, key: key}
@@ -1326,7 +1405,14 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		}
 		skel, rets := bodyShape(fset, src, ifs.Body)
 		oc, oa := outCallOf(ifs.Body)
-		rf := ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, oc, oa, outlinable(ifs.Body), nil, nil, false}
+		carry := outlinable(ifs.Body)
+		if carry && encl != nil {
+			if aliased[encl] == nil {
+				aliased[encl] = bres.aliasedIn(encl)
+			}
+			carry = !usesAliased(ifs.Body, aliased[encl])
+		}
+		rf := ref{g.cond, bodyTokens(fset, src, ifs.Body), orsOf(fset, ifs.Cond), g.line, in, skel, rets, oc, oa, carry, nil, nil, false}
 		if rf.plain && encl != nil {
 			rf.bind = bindOf(ifs.Body, encl, ifs.Body.Pos(), ifs.Body.End(), nil)
 		}
