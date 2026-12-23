@@ -1293,12 +1293,12 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			return true
 		}):
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: site})
-		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
-			// The condition was edited in place: the sweep judges the edited line.
-			// Or the guard stayed and only its unconditional return went: kept
-			// says so, and judgeRemoved drops it unless conditions were inserted
-			// into the guard that no assertion holds (bodyedit.go).
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: editSite{was: u.line, kept: true}})
+		case take(&spare, func(r ref) bool { return sameBody(u, r) && implies(u.cond, r.cond) }):
+			// #119: the condition was edited and the head refuses at least wherever the
+			// base did (old => new, proven by implies, never assumed): the new guard
+			// is a site of the diff and the sweep judges it. Any other condition
+			// answers nothing, whatever the body: it falls to the plain removal below
+			// and the spare stays free.
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
 		}

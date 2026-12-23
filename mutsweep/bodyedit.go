@@ -79,34 +79,14 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 // are, and each must be caught by an assertion, not by PANIC, or the guard falls
 // through on inputs nothing shows to be refused.
 func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
-	if !r.edit.kept {
-		return false
-	}
-	headRef := "HEAD"
-	if worktree {
-		headRef = ""
-	}
-	// A source that cannot be read judges nothing: the removal stays refused.
-	was, err := editRead(source{root: v.root, ref: base}, r.file)
-	if err != nil {
-		return false
-	}
-	now, err := editRead(source{root: v.root, ref: headRef}, r.file)
-	if err != nil {
-		return false
-	}
-	if isGenerated(now) {
-		return true
-	}
-	r.edit.now = keptLine(r.file, now, r.fn, r.cond)
-	if r.edit.now == 0 {
-		return true // the guard is gone: the sweep of the edited line judges it
-	}
-	inserted, ok := insertedConds(r, was, now)
-	if !ok {
-		return true // nothing inserted: not the shape this answers
-	}
-	return heldByAssertion(v, r.file, now, inserted)
+	// #119 (R1, R3): answered() no longer produces a kept removal. A base refusal
+	// is answered by another guard of the head only when the new condition is
+	// PROVEN implied by the old one (implies); a guard that merely stayed, its
+	// return gone, whose inserted conditions an assertion holds, did not hand the
+	// refusal to the other guard (`if a < 0 { if verbose { return nil } }` beside
+	// `if c < 0 { return err }`). So nothing is dropped here: whatever arrives is
+	// refused, fail closed.
+	return false
 }
 
 // heldByAssertion says whether a sweep recorded for the bytes now of file holds
