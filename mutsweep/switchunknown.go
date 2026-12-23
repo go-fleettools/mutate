@@ -128,11 +128,8 @@ func paramsAt(f *ast.File, pos token.Pos, info *types.Info) map[types.Object]boo
 	}
 	// What every function around pos is given: the receiver and the parameters of the
 	// one it is in, and of those it is a closure of, are chosen by a caller.
-	add := func(fl *ast.FieldList) {
-		if fl == nil {
-			return
-		}
-		for _, fld := range fl.List {
+	add := func(fields []*ast.Field) {
+		for _, fld := range fields {
 			for _, id := range fld.Names {
 				if obj := info.Defs[id]; obj != nil {
 					params[obj] = true
@@ -144,12 +141,14 @@ func paramsAt(f *ast.File, pos token.Pos, info *types.Info) map[types.Object]boo
 		switch x := n.(type) {
 		case *ast.FuncDecl:
 			if x.Pos() <= pos && pos < x.End() {
-				add(x.Recv)
-				add(x.Type.Params)
+				if x.Recv != nil {
+					add(x.Recv.List)
+				}
+				add(x.Type.Params.List) // a parsed FuncType always has Params
 			}
 		case *ast.FuncLit:
 			if x.Pos() <= pos && pos < x.End() {
-				add(x.Type.Params)
+				add(x.Type.Params.List)
 			}
 		}
 		return true
