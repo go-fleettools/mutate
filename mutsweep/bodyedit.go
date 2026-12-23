@@ -219,10 +219,24 @@ func caughtByAssertion(rec record, sites []guard, plain int, lines []int) bool {
 	return true
 }
 
+// countOf is how many of conds are c.
+func countOf(conds []string, c string) int {
+	n := 0
+	for _, x := range conds {
+		if x == c {
+			n++
+		}
+	}
+	return n
+}
+
 // insertedConds is the head lines of the conditions the head's guard holds in its
-// body that the base's did not: matched one for one by their text, so a condition
-// the base spelled once and the head twice is inserted once. ok is false when
-// either guard is not found, or when nothing was inserted.
+// body that the base's did not: the conditions are compared as a multiset by their
+// text. When the head holds a text more often than the base, EVERY head line with
+// that text is inserted, since which copy is the new one cannot be told and each
+// must be held by an assertion; when it holds it no more often, none is. That
+// over-refusal on a duplicated text is intended. ok is false when either guard is
+// not found, or when nothing was inserted.
 func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 	lines, found := insertedIn(r, was, now, r.clause)
 	return lines, found && len(lines) > 0
@@ -240,11 +254,9 @@ func insertedIn(r removal, was, now []byte, form string) (lines []int, found boo
 		return nil, false
 	}
 	for i, c := range newConds {
-		if j := slices.Index(oldConds, c); j >= 0 {
-			oldConds = slices.Delete(oldConds, j, j+1)
-			continue
+		if countOf(newConds, c) > countOf(oldConds, c) {
+			lines = append(lines, newLines[i])
 		}
-		lines = append(lines, newLines[i])
 	}
 	return lines, true
 }

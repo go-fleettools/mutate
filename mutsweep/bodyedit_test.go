@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,7 +291,7 @@ func TestCaughtByAssertionAsksEverySite(t *testing.T) {
 	}
 }
 
-func TestInsertedCondsMatchesConditionsOneForOne(t *testing.T) {
+func TestInsertedCondsComparesConditionsAsAMultisetByText(t *testing.T) {
 	r := removal{file: "f.go", cond: "a < 0", edit: editSite{was: 4, now: 4}}
 	for name, tc := range map[string]struct {
 		was, now string
@@ -300,13 +301,13 @@ func TestInsertedCondsMatchesConditionsOneForOne(t *testing.T) {
 		"inserted":                          {beBase, beHead, []int{5}, true},
 		"nothing inserted":                  {beWrite, beWriteLess, nil, false},
 		"the same twice":                    {beBaseInner, beBaseInner, nil, false},
-		"spelled twice":                     {beBaseInner, beHeadTwice, []int{8}, true},
+		"spelled twice":                     {beBaseInner, beHeadTwice, []int{5, 8}, true}, // which copy is new cannot be told: both are inserted
 		"base unparsable":                   {"package g\nfunc(", beHead, nil, false},
 		"head unparsable":                   {beBase, "package g\nfunc(", nil, false},
 		"guard not at its line in the base": {"package g\n\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n", beHead, nil, false},
 	} {
 		lines, ok := insertedConds(r, []byte(tc.was), []byte(tc.now))
-		if ok != tc.ok || len(lines) != len(tc.lines) || (ok && lines[0] != tc.lines[0]) {
+		if ok != tc.ok || !slices.Equal(lines, tc.lines) {
 			t.Errorf("%s: %v %v, want %v %v", name, lines, ok, tc.lines, tc.ok)
 		}
 	}
