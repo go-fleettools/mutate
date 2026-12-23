@@ -18,7 +18,12 @@ package main
 //     amend, a reset or a rebase took out of the push (droppedCommits), each read
 //     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
 //     reach a commit, are never asked. Anything else (a draft never committed,
-//     another branch's guard) removes nothing.
+//     another branch's guard) removes nothing. ONE exception, and only for the
+//     dropped commits: an entry a sweep CAUGHT cleanly (every result at its line a
+//     caught, under an exit set with no runner status in it) is not counted from a
+//     dropped commit the push log (pushlog.go) proves never pushed, which is work
+//     never published. A commit of base..HEAD, and a dropped commit the log cannot
+//     vouch for, count it as any entry.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -72,6 +77,47 @@ package main
 // ⚠ LIMITS, stated because a gate that overstates itself is the next lie:
 //
 //   - a guard swept and deleted WITHOUT ever being committed is not seen (3).
+//   - a clean catch exempts a guard in a dropped, unpublished commit WITHOUT asking
+//     whether the test that caught it is still there: a commit that adds guard and
+//     test, a sweep that catches, and an `amend` that drops both, is not refused
+//     (mutate#103, first review). Bounded to what was never pushed and never in
+//     base..HEAD; the owner accepts it, or the push-time re-check of the catch is
+//     the follow-up. "Never pushed" rests on POSITIVE evidence (pushlog.go), never
+//     on the absence of a remote-tracking ref (a single-branch clone, a push by
+//     URL, `branch -dr` and `fetch --prune` leave none): the push log that the gate
+//     keeps in the git directory exists, was begun (by the first clean catch filed
+//     or push let through) no later than the commit was made, and no tip it holds
+//     reaches the commit. What the log holds is what the push NAMES, read from the
+//     arguments of the `gitpush` in the command (the gate is a PreToolUse hook: it
+//     has the command text, no pre-push stdin): HEAD, the local branches, and the
+//     source of each refspec, a tag or a raw commit id included, resolved. A word
+//     the hook cannot expand or resolve is a `blind` line: everything made before
+//     it is published. A push naming no refspec sends what git's configuration says
+//     (`remote.<name>.push`, `mirror`, `push.default`), which the hook does not
+//     resolve: it logs every ref. A git command earlier in the same line that moves
+//     a ref (`git tag -f`, `git branch -f`, `git update-ref`, `git fetch`) makes the
+//     push blind, since the hook read the refs before the line ran. Shell
+//     redirections (`</dev/null`, `2>&1`) are not arguments and are dropped. The log
+//     is begun atomically (a file written whole, then linked to its name). A commit
+//     made before the log began, and a log that is
+//     missing or unreadable, are published; a log that cannot be WRITTEN refuses
+//     the push. A push that did not pass the gate (a plain `git push` in a
+//     terminal) is not in the log, so such a push after the log began is not seen.
+//   - the log is read whole, over at most 2000 distinct tips: past that it is
+//     UNREAD and every dropped commit counts as published (the exemption turns off,
+//     the refusal stands). It is not trimmed: a rewrite would race a concurrent
+//     append, and a lost tip reads a pushed commit as a draft.
+//   - a tip the log holds whose object git no longer has makes every dropped commit
+//     count as published: ignoring it could read a commit that tip pushed as a
+//     draft. Again the refusal stands.
+//   - Caught is read over every branch of the clone, as Branches is: a clean catch
+//     on one branch exempts the same guard, in the same function, dropped on
+//     another.
+//   - a clean catch is keyed on the function it was caught in as well as the guard's
+//     condition and body: the same guard in another function is not exempted.
+//   - a verdict is trusted only from a record that carries its exit sets and holds
+//     no runner status among its caught ones (record.suspectCaught); an entry a
+//     version-0 record or a suspect set filed counts as any other.
 //   - a commit amended or reset away is read only while git has it and one of
 //     THREE reflogs names it: HEAD's, back to its last checkout from another
 //     commit; the checked-out branch's; and that of each local branch standing on
@@ -158,7 +204,10 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // ledgerEntry is one refusal a sweep asked about. Cond and Body are what it is;
@@ -177,6 +226,15 @@ type ledgerEntry struct {
 type ledger struct {
 	Repo     string                   `json:"repo"` // the git common directory
 	Branches map[string][]ledgerEntry `json:"branches"`
+	// Caught holds the refusals a sweep CAUGHT cleanly, under an exit set that
+	// takes no runner status for a failed test. Its only effect (sweptRemovals): a
+	// copy held only by a commit this push DROPPED (amended, reset or rebased away)
+	// that no remote ref reaches is never-published work and removes nothing. A
+	// copy in a commit of the push, or in a dropped commit a remote ref reaches,
+	// counts as any other entry. A refusal that survived, hung, panicked or was
+	// unread is in Branches, as is every entry filed before verdicts were recorded,
+	// and every one filed by a sweep whose caught exits included a suspect status.
+	Caught map[string][]ledgerEntry `json:"caught,omitempty"`
 }
 
 // branchOf is the checked-out branch of root, or "" on a detached HEAD.
@@ -325,6 +383,14 @@ func underADirectory(dir string) bool {
 // addToLedger files the refusals a sweep asked about, under the name of the branch
 // it ran on.
 func addToLedger(root, branch string, add []ledgerEntry) error {
+	return fileInLedger(root, branch, add, nil)
+}
+
+// fileInLedger files the refusals a sweep asked about: those it did not clean
+// catch (add) and those it caught (held). Only the first kind is ever refused as
+// removed from a branch (sweptRemovals); an entry written before verdicts were
+// recorded is in the first kind, so it fails closed.
+func fileInLedger(root, branch string, add, held []ledgerEntry) error {
 	common, err := commonDir(root)
 	if err != nil {
 		return err
@@ -345,9 +411,23 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 			l.Branches[branch] = append(l.Branches[branch], e)
 		}
 	}
+	if len(held) > 0 && l.Caught == nil {
+		l.Caught = map[string][]ledgerEntry{}
+	}
+	for _, e := range held {
+		if !slices.Contains(l.Caught[branch], e) {
+			l.Caught[branch] = append(l.Caught[branch], e)
+		}
+	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
 		return err
+	}
+	// A clean catch is only ever exempted by a push log begun before the commit it
+	// exempts (pushlog.go): beginning one here is what lets a later commit be a draft.
+	// A log that cannot be written is no evidence, and published is what that means.
+	if len(held) > 0 {
+		_ = appendPushLog(common, nil, false)
 	}
 	return os.WriteFile(markerAt(common), []byte(hashOf(b)), 0o644)
 }
@@ -357,6 +437,24 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 // origin to take a base from, the gate judges no push either, so there is nothing
 // to file, and that is no error.
 func noteBranch(p string, src []byte, swept []result) error {
+	return noteBranchUnder(p, src, swept, true)
+}
+
+// noteBranchFor is noteBranch for a sweep run under cfg that stored rec: a sweep
+// (or a record) that calls a runner's own statuses (64-78, 126 and above) a failed
+// test has verdicts that are about the runner, so none of its "caught" is a clean
+// catch. An exit set that cannot be read, and a record written before exit sets
+// were recorded, are not trusted either.
+func noteBranchFor(cfg config, rec record, p string, src []byte, swept []result) error {
+	caught, _, err := cfg.exitSets()
+	trusted := err == nil && rec.Version > 0 &&
+		!slices.ContainsFunc(slices.Collect(maps.Keys(caught)), exitset.Suspect) && len(rec.suspectCaught()) == 0
+	return noteBranchUnder(p, src, swept, trusted)
+}
+
+// noteBranchUnder files the sweep; trusted says its caught verdicts may be taken
+// as clean catches.
+func noteBranchUnder(p string, src []byte, swept []result, trusted bool) error {
 	dir := filepath.Dir(p)
 	root, base, err := baseOf(dir)
 	if err != nil {
@@ -372,19 +470,29 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	// A line is held only when EVERY result at it is a clean catch: no verdict, a
+	// survivor, a hang, a panic or an unread is not.
+	held := map[int]bool{} // present = asked
 	for _, r := range swept {
-		asked[r.line] = true
+		before, seen := held[r.line]
+		held[r.line] = (!seen || before) && trusted && r.verdict == caught
 	}
-	var add []ledgerEntry
+	var add, kept []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+			clean, asked := held[r.line]
+			if !asked {
+				continue
+			}
+			e := ledgerEntry{file, key, r.cond, r.body, commit, base}
+			if clean {
+				kept = append(kept, e)
+			} else {
+				add = append(add, e)
 			}
 		}
 	}
-	return addToLedger(root, branchOf(root), add)
+	return fileInLedger(root, branchOf(root), add, kept)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -1684,10 +1792,22 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return nil, err
 	}
-	asked := map[string]bool{}
+	asked, branchAsked, soft := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, entries := range l.Branches {
 		for _, e := range entries {
-			asked[e.Cond+"\x00"+e.Body] = true
+			id := e.Cond + "\x00" + e.Body
+			asked[id], branchAsked[id] = true, true
+		}
+	}
+	// A content only a sweep CAUGHT cleanly asked about is asked too, but in the
+	// function it was caught in, and only a dropped commit that was never pushed
+	// (published) is no copy of it: the same guard in another function was not swept.
+	for _, entries := range l.Caught {
+		for _, e := range entries {
+			id := e.Cond + "\x00" + e.Body
+			in := e.File + "\x00" + e.Fn + "\x00" + id // the key of a state: file, function, content
+			soft[in] = soft[in] || !branchAsked[id]
+			asked[id] = true
 		}
 	}
 	if len(asked) == 0 {
@@ -1764,6 +1884,33 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
+	// published says whether the commit may have been pushed. It is NO only on
+	// positive evidence (pushlog.go): the push log exists, was begun no later than
+	// the commit was made, and no tip it holds reaches the commit; and no remote ref
+	// of this clone does either. A log or a git that cannot answer says yes, so the
+	// entry counts: the refusal stands.
+	common, cerr := commonDir(root)
+	var since int64
+	var tips []string
+	if cerr == nil {
+		since, tips, cerr = readPushLog(common)
+	}
+	published := func(c string) bool {
+		if cerr != nil {
+			return true
+		}
+		made, err := t.git("show", "-s", "--format=%ct", c)
+		if when, perr := strconv.ParseInt(strings.TrimSpace(string(made)), 10, 64); err != nil || perr != nil || when <= since {
+			return true
+		}
+		out, err := t.git("for-each-ref", "--count=1", "--contains", c, "refs/remotes")
+		if err != nil || len(bytes.TrimSpace(out)) > 0 {
+			return true
+		}
+		// What `c` has that no logged tip has: nothing when a tip reaches it.
+		out, err = t.git(slices.Concat([]string{"rev-list", "--max-count=1", c, "--not"}, tips, []string{"--"})...)
+		return err != nil || len(bytes.TrimSpace(out)) == 0
+	}
 	dropped, err := t.drops(loose)
 	if err != nil {
 		return unread(err)
@@ -1799,6 +1946,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			var most state
 			lacks, when := 0, 0
 			for i, st := range held {
+				if soft[fn+"\x00"+id] && i >= len(commits) { // fn is file NUL function
+					if !published(loose[i-len(commits)]) {
+						continue
+					}
+				}
 				top, here := st[fn][id], 0
 				for _, p := range head[fn][id] {
 					if len(top) > 0 && covers(p.on, top[0].on) {

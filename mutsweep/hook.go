@@ -107,6 +107,49 @@ type push struct {
 	// remoteErr is why the line's destination cannot be read the way git reads it
 	// (an option the gate does not model): the push is refused as unread.
 	remoteErr error
+	// args is what follows `gitpush`, words joined by a space: what the push names
+	// is the evidence of what was published (pushlog.go).
+	args string
+	// refsMoved is true when a git command earlier in the same line moves a ref
+	// that is not HEAD (`git tag -f`, `git branch -f`, `git update-ref`, `git fetch`):
+	// the hook reads the refs BEFORE the line runs, so a name the push then sends
+	// points elsewhere than what it resolves to (pushlog.go: logged as blind).
+	refsMoved bool
+}
+
+// refMovers are the git subcommands that move a ref whatever their words are;
+// refMoversWithAWord (`tag`, `branch`) move one only when a non-option word
+// follows (`git tag -f v0 C`), so `git branch --show-current` is not one.
+var (
+	refMovers          = map[string]bool{"update-ref": true, "fetch": true, "symbolic-ref": true, "replace": true}
+	refMoversWithAWord = map[string]bool{"tag": true, "branch": true}
+)
+
+// refMover reports whether the words are a git invocation that moves a ref other
+// than HEAD, skipping git's own leading options the way headMover does.
+func refMover(f []string) bool {
+	if len(f) == 0 || filepath.Base(f[0]) != "git" {
+		return false
+	}
+	for i := 1; i < len(f); i++ {
+		switch {
+		case f[i] == "-C" || f[i] == "-c":
+			i++ // the option's value
+		case strings.HasPrefix(f[i], "-"):
+		case refMovers[f[i]]:
+			return true
+		case refMoversWithAWord[f[i]]:
+			for _, w := range f[i+1:] {
+				if !strings.HasPrefix(w, "-") {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // headMovers are the git subcommands after which HEAD is not what the hook read.
@@ -149,6 +192,7 @@ func headMover(f []string) string {
 func pushesIn(command, cwd string) []push {
 	dir := cwd
 	moved := ""
+	refsMoved := false
 	var out []push
 	for _, seg := range splitSegments(command) {
 		f := strings.Fields(seg)
@@ -166,12 +210,14 @@ func pushesIn(command, cwd string) []push {
 		case f[0] == "cd" && len(f) > 1:
 			dir = resolveDir(dir, f[1])
 		case filepath.Base(f[0]) == "gitpush":
-			remote, rerr := remoteOf(f)
-			out = append(out, push{dir: dir, skip: skip, moved: moved, remote: remote, remoteErr: rerr})
+			// the same words recordPush reads: a redirection is the shell's, not the remote
+			remote, rerr := remoteOf(dropRedirections(f))
+			out = append(out, push{dir: dir, skip: skip, moved: moved, args: strings.Join(f[1:], " "), refsMoved: refsMoved, remote: remote, remoteErr: rerr})
 		default:
 			if m := headMover(f); m != "" && moved == "" {
 				moved = "git " + m
 			}
+			refsMoved = refsMoved || refMover(f)
 		}
 	}
 	return out
@@ -689,6 +735,18 @@ func refuseUnreadable(stderr io.Writer, broken []string) {
 	fmt.Fprintln(stderr, "variable that skips this.")
 }
 
+// refuseUnlogged prints the refusal for a push whose commits could not be written
+// to the push log: it would publish what no record says was published.
+func refuseUnlogged(stderr io.Writer, err error) {
+	fmt.Fprintln(stderr, "⛔ mutsweep gate: this push is refused — the push log could not be written, so the")
+	fmt.Fprintln(stderr, "commits it publishes would leave no record (a later removal of a guard they hold")
+	fmt.Fprintln(stderr, "would be taken for a draft's).")
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "  said  "+err.Error())
+	fmt.Fprintln(stderr)
+	fmt.Fprintln(stderr, "Make the git directory writable (the log is <git-common-dir>/mutsweep-pushes), then push again.")
+}
+
 // refuseFailed prints the refusal for a push whose base git could not be asked
 // about: what it deletes is unknown, and unknown is not a pass.
 func refuseFailed(stderr io.Writer, failed []string) {
@@ -884,6 +942,16 @@ func hookRun(in io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, s)
 		}
 		return 2
+	}
+	// The push is let through only once what it names is logged, the evidence that a
+	// commit was pushed (pushlog.go): a commit that left with no line in the log
+	// would later read as a draft, and a removal of its guard would be let by. So a
+	// log that cannot be written refuses the push.
+	for _, ps := range pushes {
+		if err := recordPush(ps.dir, strings.Fields(ps.args), ps.refsMoved); err != nil {
+			refuseUnlogged(stderr, err)
+			return 2
+		}
 	}
 	var msg []string
 	if len(waived) > 0 {
