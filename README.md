@@ -928,16 +928,29 @@ restructure so the check has one home; a survivor you believe unkillable goes to
 an independent reviewer. The one way through is public and carries a reason, a
 trailer in a commit of the pushed range:
 
-    Refusal-Removed: mutsweep/hook.go:judge: callers already validate, see #123
+    Refusal-Removed: mutsweep/hook.go:judge: len(xs) == 0: callers already validate, see #123
 
-`<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
-to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable. When two commits of the range
-answer for the same key, the newest is the one read: a later commit corrects a
-reason without rewriting history.
+`<file>:<func>: <condition>: <reason>`, with `Type.Method` for a method, and
+`<condition>` the removed guard's condition exactly as the refusal prints it
+(`refusal removed  <file>:<func>  if <condition>`; it may hold colons and
+backticks, the line is matched by prefix, never split). One line answers ONE
+removal: a trailer is matched per removed condition, not per function, so a
+function that loses two guards needs two lines, and two removals of an identical
+condition need two identical lines. The refusal prints the exact line to write.
+A line whose condition names no removed condition answers nothing and is said, on
+every push that removes a guard, allowed ones included (a push that removes
+nothing reads no trailer, to keep its git cost, so says nothing; the old form
+`<file>:<func>: <reason>` is such a line); a line for a condition that a newer
+line already answers is said as that, and one that keeps the placeholder
+`<reason>` answers nothing. The reason is printed to the user on the allowed push
+and stays in git history. A trailer without a reason answers nothing, and there
+is no variable.
 
 ⚠ **Limits**, said rather than implied:
 
+* a line binds to (file, function, condition text), not to one particular guard:
+  with several refusals of identical text in one function, a line answers
+  whichever of them is removed;
 * the condition is compared as text: a check moved into a helper under other
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as

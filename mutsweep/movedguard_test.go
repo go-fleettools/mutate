@@ -85,7 +85,7 @@ func TestASweptGuardMovedIntoAHelperSaysWhereItIsAndWhatItLacks(t *testing.T) {
 		"refusal removed  " + rngMovedTo,
 		"A refusal that MOVED is answered by a sweep",
 		"rng.go:13",
-		trailerKey + ": rng.go:rndrWord: <reason>",
+		trailerKey + ": rng.go:rndrWord: ok: <reason>",
 	} {
 		if !strings.Contains(why, want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, why)
