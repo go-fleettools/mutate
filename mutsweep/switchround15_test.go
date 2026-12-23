@@ -283,7 +283,7 @@ func TestTheZeroInPlaceOfAMaybeZeroDefaultIsJudgedBeforeTheDeletion(t *testing.T
 	t.Setenv("STUB_EXIT", "1")
 	t.Setenv("STUB_OUT", "")
 	got := one(cfg, g, []string{"true"})
-	if got.verdict != noVerdict || !strings.HasPrefix(got.note, "NOT JUDGED: spell the zero (the zero value in place of its default survived: ") {
+	if got.verdict != noVerdict || !strings.HasPrefix(got.note, "NOT JUDGED: spell the zero (the zero value in place of its default gave SURVIVED: ") {
 		t.Errorf("a survivor: verdict %q, note %q", got.verdict, got.note)
 	}
 	if got.guard.maybeTo != "maybe-to" || got.mfrom != "maybe-from" || got.mto != "maybe-to" {
@@ -301,8 +301,157 @@ func TestTheZeroInPlaceOfAMaybeZeroDefaultIsJudgedBeforeTheDeletion(t *testing.T
 	t.Setenv("STUB_EXIT", "7")
 	t.Setenv("STUB_OUT", "something unexpected\n")
 	got = one(cfg, g, []string{"true"})
-	if got.verdict != unread || got.guard.maybeTo != "maybe-to" || got.mfrom != "maybe-from" {
-		t.Errorf("another answer stands: verdict %q, mutation %q, guard %+v", got.verdict, got.mfrom, got.guard)
+	if got.verdict != noVerdict || !strings.Contains(got.note, "gave "+string(unread)) || got.guard.maybeTo != "maybe-to" || got.mfrom != "maybe-from" {
+		t.Errorf("an unread status is no proof: verdict %q, note %q, mutation %q, guard %+v", got.verdict, got.note, got.mfrom, got.guard)
+	}
+}
+
+// Only a kill by an assertion is kept: every other answer of the zero probe is NOT JUDGED
+// with the remedy and the name of the verdict, and a verdict this code does not know yet
+// is one of them. A build error is the one answer that goes on to the deletion.
+func TestOnlyAKillByAnAssertionIsKeptFromTheZeroOfAMaybeZeroDefault(t *testing.T) {
+	g := guard{remedy: "spell the zero"}
+	for _, v := range []verdict{survived, caughtByPanic, hung, unread, unrun, noVerdict, envFail, "a verdict of the future"} {
+		got, final := judgeMaybeProbe(g, result{verdict: v, note: "the note"})
+		want := "NOT JUDGED: spell the zero (the zero value in place of its default gave " + string(v) + ": the note)"
+		if !final || got.verdict != noVerdict || got.note != want {
+			t.Errorf("%q: final %v, verdict %q, note %q, want NOT JUDGED %q", v, final, got.verdict, got.note, want)
+		}
+	}
+	if got, final := judgeMaybeProbe(g, result{verdict: caught, note: "n"}); !final || got.verdict != caught || got.note != "n" {
+		t.Errorf("a kill by an assertion is changed: %v %+v", final, got)
+	}
+	if got, final := judgeMaybeProbe(g, result{verdict: noBuild, note: "n"}); final || got.verdict != noBuild {
+		t.Errorf("a build error does not go on to the deletion: %v %+v", final, got)
+	}
+}
+
+// A default whose zero only makes a test that asserts nothing panic (a nil pointer, a nil
+// func, a nil interface method) proves no value: NOT JUDGED, the hook refuses.
+func TestAZeroThatOnlyMakesAWeakTestPanicDoesNotJudgeTheDefault(t *testing.T) {
+	cases := map[string]map[string]string{
+		"nil-pointer-dereference": {"g.go": `package g
+
+type T struct{ n int }
+
+var defT = &T{n: 5}
+
+func Get(k int) *T {
+	switch k {
+	case 1:
+		return &T{n: 1}
+	default:
+		return defT
+	}
+}
+`, "g_test.go": `package g
+
+import "testing"
+
+func TestGet(t *testing.T) {
+	if Get(1).n != 1 {
+		t.Fatal("wrong")
+	}
+	_ = Get(7).n
+}
+`},
+		"nil-func-call": {"g.go": `package g
+
+func mk() func() int { return func() int { return 1 } }
+
+func F(k int) func() int {
+	h := mk()
+	switch k {
+	case 1:
+		return func() int { return 2 }
+	default:
+		return h
+	}
+}
+`, "g_test.go": `package g
+
+import "testing"
+
+func TestF(t *testing.T) {
+	if F(1)() != 2 {
+		t.Fatal("wrong")
+	}
+	_ = F(3)()
+}
+`},
+		"nil-interface-method": {"g.go": `package g
+
+type I interface{ N() int }
+
+type impl struct{}
+
+func (impl) N() int { return 1 }
+
+func mkI() I { return impl{} }
+
+func G(k int) I {
+	v := mkI()
+	switch k {
+	case 1:
+		return impl{}
+	default:
+		return v
+	}
+}
+`, "g_test.go": `package g
+
+import "testing"
+
+func TestG(t *testing.T) {
+	if G(1).N() != 1 {
+		t.Fatal("wrong")
+	}
+	_ = G(3).N()
+}
+`},
+	}
+	bin := buildMutate(t)
+	for name, head := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(recordsEnv, t.TempDir())
+			work := removalRepo(t, map[string]string{"g.go": "package g\n\nfunc Stub() {}\n"}, head)
+			var out, errOut strings.Builder
+			if c := run([]string{"-dir", work, "-mutate-bin", bin, "--", "go", "test", "./..."}, &out, &errOut); c == 0 {
+				t.Fatalf("the sweep accepted a default only a panic holds:\n%s\n%s", out.String(), errOut.String())
+			}
+			if !strings.Contains(out.String()+errOut.String(), "NOT JUDGED") {
+				t.Fatalf("want NOT JUDGED:\n%s\n%s", out.String(), errOut.String())
+			}
+			if code, _, why := hookOn(t, work, "gitpush -u origin feature"); code != 2 {
+				t.Fatalf("the hook exited %d, want a refusal:\n%s", code, why)
+			}
+		})
+	}
+}
+
+// A function with no parameter at all: its closure's default still reads the enclosing
+// function's (here none) without a nil list to trip on.
+func TestAFunctionWithNoParametersHasNoInputsToReadAtItsDefault(t *testing.T) {
+	const src = `package g
+
+func M() func() string {
+	return func() string {
+		switch {
+		default:
+			return ""
+		}
+	}
+}
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := checkedInfo("g", fset, []*ast.File{f})
+	pos := fset.File(f.Pos()).Pos(strings.Index(src, "default:"))
+	if got := paramsAt(f, pos, info); len(got) != 0 {
+		t.Errorf("a function with no parameters and no receiver has inputs: %v", got)
 	}
 }
 

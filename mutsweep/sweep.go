@@ -286,20 +286,14 @@ func one(cfg config, g guard, cmd []string) result {
 	if g.maybeTo != "" {
 		// A default that may already return the zero: the zero in place of its body is
 		// run first. A kill proves a value a test asserts; a survivor says nothing (the
-		// two programs may be one), so it is NOT JUDGED, never SURVIVED. Any other
-		// answer (a PANIC, a hang, a build error) is kept as it is, and a build error
-		// goes on to the deletion below, as before.
+		// two programs may be one), so it is NOT JUDGED, never SURVIVED. Only a kill
+		// by an assertion is kept as it is; any other answer is NOT JUDGED too, and a build
+		// error goes on to the deletion below, as before.
 		probe := g
 		probe.from, probe.to, probe.maybeFrom, probe.maybeTo = g.maybeFrom, g.maybeTo, "", ""
 		r := oneMutation(cfg, probe, cmd)
 		r.guard = g
-		switch r.verdict {
-		case survived:
-			r.verdict, r.note = noVerdict, "NOT JUDGED: "+g.remedy+" (the zero value in place of its default survived: "+r.note+")"
-			return r
-		case noBuild:
-			// Fall through to the deletion.
-		default:
+		if r, final := judgeMaybeProbe(g, r); final {
 			return r
 		}
 	}
@@ -333,6 +327,24 @@ func one(cfg config, g guard, cmd []string) result {
 		r2.note = "by " + name + ", deleting it does not compile; " + r2.note
 	}
 	return r2
+}
+
+// judgeMaybeProbe reads the answer of the zero in place of a default that may be the
+// zero. final is false only for a build error, which goes on to the deletion. The ONE
+// answer kept as it is is a kill by an assertion (caught): any other (a survivor, a
+// PANIC of any kind -- a nil dereference in a test that asserts nothing proves no
+// value --, a hang, an unread status, or a verdict not known yet) is NOT JUDGED, so a
+// new kind of verdict fails closed.
+func judgeMaybeProbe(g guard, r result) (result, bool) {
+	switch r.verdict {
+	case caught:
+		return r, true
+	case noBuild:
+		return r, false
+	}
+	r.note = "NOT JUDGED: " + g.remedy + " (the zero value in place of its default gave " + string(r.verdict) + ": " + r.note + ")"
+	r.verdict = noVerdict
+	return r, true
 }
 
 func oneMutation(cfg config, g guard, cmd []string) result {
