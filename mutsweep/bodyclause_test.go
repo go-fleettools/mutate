@@ -210,6 +210,35 @@ func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
 	}
 }
 
+// A guard the head cannot tell apart from another of the same condition ACROSS
+// declarations (one line holds F's guard and G's) is not found in F alone, but the
+// whole file is ambiguous at that line: the removal stays refused. The control puts
+// the two on separate lines, where the guard is found and its inner gate, held by a
+// PANIC only, is refused too.
+func TestAKeptGuardAmbiguousAcrossDeclarationsInTheHeadStaysRefused(t *testing.T) {
+	const base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+	for name, tc := range map[string]struct {
+		head  string
+		lines []int
+	}{
+		"one line for both guards": {"package g\n\nfunc F(a, b int) int { if a < 0 { if b > 0 { return 1 } }; return b }; func G(a int) int { if a < 0 { a++ }; return a }\n", []int{3}},
+		"separate lines":           {"package g\n\nfunc G(a int) int { if a < 0 { a++ }; return a }\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n", []int{6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, base, tc.head)
+			_, b, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := removal{file: "f.go", fn: "F", cond: "a < 0", changed: true, edit: editSite{was: 4, kept: true}}
+			beSweep(t, tc.head, nil, entry{Line: tc.lines[0], Verdict: caughtByPanic})
+			if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+				t.Error("an ambiguous or unheld kept guard, yet dropped")
+			}
+		})
+	}
+}
+
 // A condition inserted into a kept guard as a nested switch clause is an inserted
 // condition like an `if`: judged through judge(), a PANIC-only sweep of it leaves the
 // removal reported (or the clause refused), a full by-value sweep drops it.
@@ -257,8 +286,10 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	}
 }
 
-// Nothing inserted: a clause the base had too is no inserted condition.
-func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
+// A clause the base had too is a condition of the kept guard like any other: the guard
+// falls through in the head, so the removal stays refused unless an assertion holds
+// the clause (it used to be dropped on the ground that the base had it).
+func TestAClauseTheBaseHadIsRefusedLikeAnyOtherInAKeptGuard(t *testing.T) {
 	const (
 		base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
 		head = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t}\n\treturn b\n}\n"
@@ -269,8 +300,15 @@ func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
-	if !keptGuardHeld(&verdictOf{root: work}, b, false, r) {
-		t.Error("nothing inserted, yet refused")
+	beSweep(t, head, nil, entry{Line: 6, Verdict: caughtByPanic})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause caught by PANIC only, yet dropped")
+	}
+	// A clause with no return is no site, so no sweep holds it: the intended
+	// over-refusal of "every clause counts as an `if` does" (see the nested default).
+	beSweep(t, head, []int{6})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause no assertion can hold, yet dropped on a full sweep")
 	}
 }
 
@@ -300,7 +338,7 @@ func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T
 
 // A condition inserted into a kept guard whose text the base body already spelled:
 // which copy is the new one cannot be told, so every line with that text must be held
-// by an assertion (bodyedit.go, insertedIn).
+// by an assertion (bodyedit.go, keptGuardHeld).
 const (
 	dupIfBase     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tb++\n\t\t}\n\t\treturn b\n\t}\n\treturn 0\n}\n"
 	dupIfHead     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tif b > 0 {\n\t\t\t\tb++\n\t\t\t}\n\t\t\treturn b\n\t\t}\n\t}\n\treturn 0\n}\n"
