@@ -969,16 +969,18 @@ are no part of it.
   except when `verbose` holds, and passes once a test asserts what `verbose`
   changes. What the gate proves is that the new path is tested, not that it is
   wanted; that is the reviewer's question.
-* A guard **kept** whose refusal changed only its **value** (another error, a
-  `%w` added for a sentinel) is not a removal either, when the head still has
-  exactly one guard of that condition, a refusal ending in a `return`; every
-  other statement of the base body is still in it, and none added to it chooses
-  or leaves; and a sweep of the head's own bytes holds the guard line by an
-  assertion. It is a declared change of behaviour, visible in the diff. Not
-  answered, so still refused: a return that stopped refusing (a result that
-  became `nil`, a flipped `true`/`false`, another number of results), a lost
-  statement, a catch by panic only, a hang, a stale or missing record, and a
-  guard whose condition changed too.
+* A guard **kept** whose refusal returns **another error** (a `%w` added for a
+  sentinel) is not a removal either, when the head still has exactly one guard of
+  that condition, a refusal ending in a `return`, and a sweep of the head's own
+  bytes holds the guard line by an assertion. Only what is listed here may
+  change: a result of that `return` which is, before and after, a call of
+  `fmt.Errorf` or `errors.New` (as the file imports them), the new call taking
+  literals, names, selectors or arguments the old one had. Everything else in the
+  function is the same, and it names no result. Any other changed result,
+  statement or surrounding condition stays refused, as do a catch by panic only,
+  a hang, and a stale or missing record. It is a declared change of behaviour,
+  visible in the diff. The rule judges the guard: what a caller in another
+  function does with the error it returns is outside its scope.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 

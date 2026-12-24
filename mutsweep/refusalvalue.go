@@ -5,46 +5,48 @@ package main
 // The removal check (removed.go) reads a guard whose condition the head still has
 // but whose body is not the base's as "its returned value or error changed", and
 // refuses it: the body may have lost the refusal. bodyedit.go answers one such
-// edit, an inserted condition. This answers another: the guard returns something
-// else (an error gained a sentinel wrapped with %w), and nothing else it did is
-// gone. Every one of these has to hold:
+// edit, an inserted condition. This answers another: the guard returns another
+// error (a sentinel now wrapped with %w), and nothing else changed.
+//
+// A sweep that catches the guard by assertion shows that a test sees the guard is
+// there, never what it returns: a test that pins an accepting outcome behind the
+// condition fails just as well when the guard is deleted. So "the head still
+// refuses" is read from the source, and by what is ALLOWED, never by a list of
+// what is not. Every one of these has to hold:
 //
 //  1. the head has exactly one guard of the condition in the function, at the line
-//     the removal matched, and it is a REFUSAL as guards.go says it (guardsOfIf,
-//     caseGuards): it still ends in a return. A result that is not nil in the base
-//     is not nil in the head, a `true`/`false` result is not changed, and the count
-//     of results is the same: under the condition the function still refuses;
-//  2. every statement of the base's body but its return is still in the head's,
-//     compared by printed node as a multiset, and the `if`'s init statement and
-//     else arm are the same: nothing else the guard did was lost;
-//  3. no statement the head added can choose or leave (a condition, a loop, a
-//     switch, a select, a return, a jump): a condition inserted into the body is
-//     bodyedit.go's to answer;
-//  4. a sweep of the head's own bytes holds the guard line by an ASSERTION: a test
-//     witnesses that refusal.
+//     the removal matched, a REFUSAL as guards.go says it (guardsOfIf,
+//     caseGuards), ending in a return;
+//  2. the function, head against base, is the same printed node but for results of
+//     that return: no statement added, lost or moved, no defer gained, no
+//     condition inserted around or inside the guard;
+//  3. the function has no named result;
+//  4. each result that changed is, on both sides, a call of fmt.Errorf or
+//     errors.New, the package resolved against the file's imports, which is never
+//     nil; and each argument of the head's call is a literal, a name, a selector of
+//     names, or an argument the base's call had, so that evaluating it calls
+//     nothing new;
+//  5. a sweep of the head's own bytes holds the guard line by an ASSERTION.
 //
-// What changed is then only the value of the refusal. That is a declared change of
-// behaviour, visible in the diff, and the head's assertion pins it.
+// What changed is then only which error the refusal returns. That is a declared
+// change of behaviour, visible in the diff.
 //
-// What is NOT answered, and stays refused:
-//
-//   - a return turned into a non-refusal (an error made nil, a bool flipped), or a
-//     body that no longer ends in a return;
-//   - a statement of the base that the head lost;
-//   - a guard caught by PANIC, survived, hung, or that no sweep of these bytes
-//     asked about, and a record that cannot be trusted (heldByAssertion);
-//   - a guard whose condition changed too;
-//   - a generated file, two guards of the condition, a source that cannot be read
-//     or parsed.
+// What is NOT answered, and stays refused: every other changed result (a
+// variable, a literal, a pointer, a boolean, another call); any other change in
+// the function; a guard caught by PANIC, survived, hung, or that no sweep of these
+// bytes asked about, and a record that cannot be trusted (heldByAssertion); a
+// generated file, two guards of the condition, a source that cannot be read or
+// parsed. What a caller does with the error is another function's matter.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"path"
+	"strconv"
 )
 
-// refusalValueChanged says whether r is a kept refusal whose value alone changed
+// refusalValueChanged says whether r is a kept refusal whose error alone changed
 // and that the sweep of the head's bytes holds: see the top of this file.
 // Anything it cannot read or establish is false: the removal stays refused.
 func refusalValueChanged(v *verdictOf, base string, worktree bool, r removal) bool {
@@ -71,10 +73,7 @@ func refusalValueChanged(v *verdictOf, base string, worktree bool, r removal) bo
 		return false
 	}
 	head, ok := guardOf(r.file, now, r.edit.now, r.cond, "*")
-	if !ok || !head.refuses || old.around != head.around {
-		return false
-	}
-	if !stillRefuses(old, head) || !nothingLost(old, head) {
+	if !ok || !head.refuses || !onlyTheErrorChanged(r.fn, old, head) {
 		return false
 	}
 	return heldByAssertion(v, r.file, now, []int{r.edit.now})
@@ -82,11 +81,9 @@ func refusalValueChanged(v *verdictOf, base string, worktree bool, r removal) bo
 
 // guardNode is one guard as one side has it.
 type guardNode struct {
-	fset *token.FileSet
-	list []ast.Stmt
-	// around is what an `if` does beside its body: its init statement and its else
-	// arm. "" when it has neither, and for a clause.
-	around  string
+	fset    *token.FileSet
+	file    *ast.File
+	list    []ast.Stmt
 	refuses bool // guards.go makes it a refusal
 }
 
@@ -102,14 +99,9 @@ func guardOf(file string, src []byte, line int, cond, clause string) (guardNode,
 	if !ok {
 		return guardNode{}, false
 	}
-	g := guardNode{fset: fset, list: list}
+	g := guardNode{fset: fset, file: f, list: list}
 	if ifs := guardAt(fset, f, line, cond); ifs != nil && (clause == "" || clause == "*") {
 		g.refuses = len(guardsOfIf("", file, fset, src, ifs, false, false, false)) > 0
-		if ifs.Init != nil || ifs.Else != nil {
-			beside := *ifs
-			beside.Body = &ast.BlockStmt{}
-			g.around = stmtText(fset, &beside)
-		}
 		return g, true
 	}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -125,21 +117,31 @@ func guardOf(file string, src []byte, line int, cond, clause string) (guardNode,
 	return g, true
 }
 
-// lastReturn is the return that ends list.
-func lastReturn(list []ast.Stmt) (*ast.ReturnStmt, bool) {
-	if len(list) == 0 {
-		return nil, false
+// refusalReturn is the return that ends the guard, and the function named key
+// that holds it.
+func refusalReturn(key string, g guardNode) (*ast.ReturnStmt, *ast.FuncDecl, bool) {
+	if len(g.list) == 0 {
+		return nil, nil, false
 	}
-	ret, is := list[len(list)-1].(*ast.ReturnStmt)
-	return ret, is
+	ret, is := g.list[len(g.list)-1].(*ast.ReturnStmt)
+	if !is {
+		return nil, nil, false
+	}
+	for _, d := range g.file.Decls {
+		if fd, is := d.(*ast.FuncDecl); is && funcKey(fd) == key && fd.Pos() <= ret.Pos() && ret.End() <= fd.End() {
+			return ret, fd, true
+		}
+	}
+	return nil, nil, false
 }
 
-// stillRefuses says whether the head's return refuses as the base's did: as many
-// results, none that became nil, and no bool literal changed.
-func stillRefuses(old, head guardNode) bool {
-	was, ok1 := lastReturn(old.list)
-	now, ok2 := lastReturn(head.list)
-	if !ok1 || !ok2 || len(was.Results) != len(now.Results) {
+// onlyTheErrorChanged says whether the function of the guard is the same on both
+// sides but for results of the guard's return that are errors never nil. It
+// rewrites those results in both parsed files before comparing.
+func onlyTheErrorChanged(key string, old, head guardNode) bool {
+	was, wfd, ok1 := refusalReturn(key, old)
+	now, nfd, ok2 := refusalReturn(key, head)
+	if !ok1 || !ok2 || namedResults(nfd) || len(was.Results) != len(now.Results) {
 		return false
 	}
 	for i, w := range was.Results {
@@ -147,65 +149,85 @@ func stillRefuses(old, head guardNode) bool {
 		if stmtText(old.fset, w) == stmtText(head.fset, n) {
 			continue
 		}
-		if (isNilResult(n) && !isNilResult(w)) || isBoolLiteral(w) || isBoolLiteral(n) {
+		wcall, ok1 := errorCall(old.file, w)
+		ncall, ok2 := errorCall(head.file, n)
+		if !ok1 || !ok2 || !inertArgs(old.fset, wcall, head.fset, ncall) {
 			return false
 		}
+		was.Results[i] = &ast.Ident{NamePos: w.Pos(), Name: "_"}
+		now.Results[i] = &ast.Ident{NamePos: n.Pos(), Name: "_"}
 	}
-	return true
+	wfd.Doc, nfd.Doc = nil, nil
+	return stmtText(old.fset, wfd) == stmtText(head.fset, nfd)
 }
 
-// isNilResult says whether e is nil, parenthesised or converted: `(nil)`,
-// `error(nil)`. A call of one nil argument reads as a conversion, which errs
-// toward refusing.
-func isNilResult(e ast.Expr) bool {
-	switch x := ast.Unparen(e).(type) {
-	case *ast.Ident:
-		return x.Name == "nil"
-	case *ast.CallExpr:
-		return len(x.Args) == 1 && isNilResult(x.Args[0])
-	}
-	return false
-}
-
-// isBoolLiteral says whether e is `true` or `false`.
-func isBoolLiteral(e ast.Expr) bool {
-	id, is := ast.Unparen(e).(*ast.Ident)
-	return is && (id.Name == "true" || id.Name == "false")
-}
-
-// nothingLost says whether every statement of the base's body but the last is in
-// the head's, and whether none the head added can choose or leave.
-func nothingLost(old, head guardNode) bool {
-	_, wrest := lastAndRest(old.fset, old.list)
-	_, nrest := lastAndRest(head.fset, head.list)
-	want := map[string]int{}
-	for _, text := range wrest {
-		want[text]++
-	}
-	for i, text := range nrest {
-		if want[text] > 0 {
-			want[text]--
-		} else if choosesOrLeaves(head.list[i]) {
-			return false
-		}
-	}
-	for _, n := range want {
-		if n > 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// choosesOrLeaves says whether s holds a condition, a loop or a way out.
-func choosesOrLeaves(s ast.Stmt) bool {
+// namedResults says whether fd, or a function literal in it, names a result.
+func namedResults(fd *ast.FuncDecl) bool {
 	found := false
-	ast.Inspect(s, func(n ast.Node) bool {
-		switch n.(type) {
-		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.ReturnStmt, *ast.BranchStmt:
-			found = true
+	ast.Inspect(fd, func(n ast.Node) bool {
+		if ft, is := n.(*ast.FuncType); is && ft.Results != nil {
+			for _, field := range ft.Results.List {
+				found = found || len(field.Names) > 0
+			}
 		}
 		return !found
 	})
 	return found
+}
+
+// errorCall is e when it calls fmt.Errorf or errors.New: the name before the dot
+// is the one f imports that package under, and nothing declared in f.
+func errorCall(f *ast.File, e ast.Expr) (*ast.CallExpr, bool) {
+	call, is := e.(*ast.CallExpr)
+	if !is {
+		return nil, false
+	}
+	sel, is := call.Fun.(*ast.SelectorExpr)
+	if !is {
+		return nil, false
+	}
+	pkg, is := sel.X.(*ast.Ident)
+	if !is || pkg.Obj != nil {
+		return nil, false
+	}
+	for _, spec := range f.Imports {
+		// The parser accepted the file, so the path is a quoted string.
+		from, _ := strconv.Unquote(spec.Path.Value)
+		name := path.Base(from)
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		if name == pkg.Name {
+			full := from + "." + sel.Sel.Name
+			return call, full == "fmt.Errorf" || full == "errors.New"
+		}
+	}
+	return nil, false
+}
+
+// inertArgs says whether evaluating each argument of now does nothing that
+// evaluating was did not: it is a literal, a name, a selector of names, or the
+// text of one of was's arguments.
+func inertArgs(wfset *token.FileSet, was *ast.CallExpr, nfset *token.FileSet, now *ast.CallExpr) bool {
+	had := map[string]bool{}
+	for _, a := range was.Args {
+		had[stmtText(wfset, a)] = true
+	}
+	for _, a := range now.Args {
+		if !had[stmtText(nfset, a)] && !isName(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// isName says whether e is a literal, a name or a selector of names.
+func isName(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit, *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return isName(x.X)
+	}
+	return false
 }
