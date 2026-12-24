@@ -17,15 +17,16 @@ package main
 //  1. the head has exactly one guard of the condition in the function, at the line
 //     the removal matched, a REFUSAL as guards.go says it (guardsOfIf,
 //     caseGuards), ending in a return;
-//  2. the function, head against base, is the same printed node but for results of
-//     that return: no statement added, lost or moved, no defer gained, no
-//     condition inserted around or inside the guard;
+//  2. the function, head against base, has the same tokens (literals as written)
+//     but for results of that return: no statement added, lost or moved, no defer
+//     gained, no condition inserted around or inside the guard;
 //  3. the function has no named result;
 //  4. each result that changed is, on both sides, a call of fmt.Errorf or
 //     errors.New, the package resolved against the file's imports, which is never
 //     nil; and each argument of the head's call is a literal, a name, a selector of
 //     names, or an argument the base's call had, so that evaluating it calls
-//     nothing new;
+//     nothing new. A new selector can panic, so it is refused when the function
+//     has a defer, which could recover and return accepting zero results;
 //  5. a sweep of the head's own bytes holds the guard line by an ASSERTION.
 //
 // What changed is then only which error the refusal returns. That is a declared
@@ -39,11 +40,15 @@ package main
 // parsed. What a caller does with the error is another function's matter.
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
+	"go/printer"
+	"go/scanner"
 	"go/token"
 	"path"
 	"strconv"
+	"strings"
 )
 
 // refusalValueChanged says whether r is a kept refusal whose error alone changed
@@ -144,21 +149,59 @@ func onlyTheErrorChanged(key string, old, head guardNode) bool {
 	if !ok1 || !ok2 || namedResults(nfd) || len(was.Results) != len(now.Results) {
 		return false
 	}
+	recovers := hasDefer(nfd)
 	for i, w := range was.Results {
 		n := now.Results[i]
-		if stmtText(old.fset, w) == stmtText(head.fset, n) {
+		if exactText(old.fset, w) == exactText(head.fset, n) {
 			continue
 		}
 		wcall, ok1 := errorCall(old.file, w)
 		ncall, ok2 := errorCall(head.file, n)
-		if !ok1 || !ok2 || !inertArgs(old.fset, wcall, head.fset, ncall) {
+		if !ok1 || !ok2 || !inertArgs(old.fset, wcall, head.fset, ncall, recovers) {
 			return false
 		}
 		was.Results[i] = &ast.Ident{NamePos: w.Pos(), Name: "_"}
 		now.Results[i] = &ast.Ident{NamePos: n.Pos(), Name: "_"}
 	}
 	wfd.Doc, nfd.Doc = nil, nil
-	return stmtText(old.fset, wfd) == stmtText(head.fset, nfd)
+	return exactText(old.fset, wfd) == exactText(head.fset, nfd)
+}
+
+// exactText is n as its tokens: white space and layout do not count, what is
+// inside a literal does. stmtText collapses both, which is too coarse here.
+func exactText(fset *token.FileSet, n ast.Node) string {
+	var b bytes.Buffer
+	printer.Fprint(&b, fset, n)
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, b.Len()), b.Bytes(), nil, 0)
+	var out []string
+	for {
+		_, tok, lit := s.Scan()
+		switch {
+		case tok == token.EOF:
+			return strings.Join(out, "\x00")
+		case tok == token.SEMICOLON:
+			lit = ";"
+		case lit == "":
+			lit = tok.String()
+		}
+		// The semicolon before a closing brace or parenthesis is layout.
+		if (tok == token.RBRACE || tok == token.RPAREN) && len(out) > 0 && out[len(out)-1] == ";" {
+			out = out[:len(out)-1]
+		}
+		out = append(out, lit)
+	}
+}
+
+// hasDefer says whether fd, or a function literal in it, defers a call.
+func hasDefer(fd *ast.FuncDecl) bool {
+	found := false
+	ast.Inspect(fd, func(n ast.Node) bool {
+		_, is := n.(*ast.DeferStmt)
+		found = found || is
+		return !found
+	})
+	return found
 }
 
 // namedResults says whether fd, or a function literal in it, names a result.
@@ -207,14 +250,18 @@ func errorCall(f *ast.File, e ast.Expr) (*ast.CallExpr, bool) {
 
 // inertArgs says whether evaluating each argument of now does nothing that
 // evaluating was did not: it is a literal, a name, a selector of names, or the
-// text of one of was's arguments.
-func inertArgs(wfset *token.FileSet, was *ast.CallExpr, nfset *token.FileSet, now *ast.CallExpr) bool {
+// text of one of was's arguments. Where a panic can be recovered, a new selector
+// is not inert: it panics through a nil value.
+func inertArgs(wfset *token.FileSet, was *ast.CallExpr, nfset *token.FileSet, now *ast.CallExpr, recovers bool) bool {
 	had := map[string]bool{}
 	for _, a := range was.Args {
-		had[stmtText(wfset, a)] = true
+		had[exactText(wfset, a)] = true
 	}
 	for _, a := range now.Args {
-		if !had[stmtText(nfset, a)] && !isName(a) {
+		if had[exactText(nfset, a)] {
+			continue
+		}
+		if _, selects := a.(*ast.SelectorExpr); !isName(a) || selects && recovers {
 			return false
 		}
 	}

@@ -975,12 +975,15 @@ are no part of it.
   bytes holds the guard line by an assertion. Only what is listed here may
   change: a result of that `return` which is, before and after, a call of
   `fmt.Errorf` or `errors.New` (as the file imports them), the new call taking
-  literals, names, selectors or arguments the old one had. Everything else in the
-  function is the same, and it names no result. Any other changed result,
-  statement or surrounding condition stays refused, as do a catch by panic only,
-  a hang, and a stale or missing record. It is a declared change of behaviour,
-  visible in the diff. The rule judges the guard: what a caller in another
-  function does with the error it returns is outside its scope.
+  literals, names, selectors or arguments the old one had (no new selector in a
+  function with a `defer`, which could recover its panic). Everything else in the
+  function is token for token the same, and it names no result. Any other changed
+  result, statement or surrounding condition stays refused, as do a catch by panic
+  only, a hang, and a stale or missing record. It is a declared change of
+  behaviour, visible in the diff. The rule judges the guard, not what is done with
+  the error it returns: a caller that filters it, including the function around a
+  guard written in a closure, is outside its scope, and so are the `Error`,
+  `String` or `Format` methods `fmt` runs on a newly passed name.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 

@@ -66,13 +66,16 @@ func TestAKeptGuardThatOnlyChangedItsRefusalValueAndIsCaughtByAssertionIsNotARem
 		return rvFile("\te \"errors\"\n\tf \"fmt\"\n", "func F(c bool) error {\n\tif c {\n\t\t"+ret+"\n\t}\n\treturn nil\n}\n\nvar errors = e.New\n")
 	}
 	for name, tc := range map[string]struct{ base, head string }{
-		"an if":                       {rvSrc(rvIf(rvOld)), rvSrc(rvIf(rvNew))},
-		"in a loop, as in acquire.go": {rvSrc(loop(rvOld)), rvSrc(loop(rvNew))},
-		"a case clause":               {rvSrc(sw(rvOld)), rvSrc(sw(rvNew))},
-		"a side statement is kept":    {rvSrc(rvIf(rvSide, rvOld)), rvSrc(rvIf(rvSide, rvNew))},
-		"errors.New made fmt.Errorf":  {rvSrc(rvIf(`return nil, errors.New("held")`)), rvSrc(rvIf(rvNew))},
-		"the packages under an alias": {aliased(`return e.New("held")`), aliased(`return f.Errorf("x %w", e.ErrUnsupported)`)},
-		"a call argument of the base": {rvSrc(rvIf(`return nil, fmt.Errorf("%v", end.Unix())`)), rvSrc(rvIf(`return nil, fmt.Errorf("%v %w", end.Unix(), errHeld)`))},
+		"an if":                                   {rvSrc(rvIf(rvOld)), rvSrc(rvIf(rvNew))},
+		"in a loop, as in acquire.go":             {rvSrc(loop(rvOld)), rvSrc(loop(rvNew))},
+		"a case clause":                           {rvSrc(sw(rvOld)), rvSrc(sw(rvNew))},
+		"a side statement is kept":                {rvSrc(rvIf(rvSide, rvOld)), rvSrc(rvIf(rvSide, rvNew))},
+		"errors.New made fmt.Errorf":              {rvSrc(rvIf(`return nil, errors.New("held")`)), rvSrc(rvIf(rvNew))},
+		"the packages under an alias":             {aliased(`return e.New("held")`), aliased(`return f.Errorf("x %w", e.ErrUnsupported)`)},
+		"a call argument of the base":             {rvSrc(rvIf(`return nil, fmt.Errorf("%v", end.Unix())`)), rvSrc(rvIf(`return nil, fmt.Errorf("%v %w", end.Unix(), errHeld)`))},
+		"a new selector with no defer to recover": {rvSrc(rvIf(rvOld)), rvSrc(rvIf(`return nil, fmt.Errorf("x %w", end.Err)`))},
+		"a new name under a defer":                {rvSrc("\tdefer println()\n" + rvIf(rvOld)), rvSrc("\tdefer println()\n" + rvIf(rvNew))},
+		"a selector of the base under a defer":    {rvSrc("\tdefer println()\n" + rvIf(`return nil, fmt.Errorf("x %w", end.Err)`)), rvSrc("\tdefer println()\n" + rvIf(`return nil, fmt.Errorf("y %w %w", end.Err, errHeld)`))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)
@@ -317,6 +320,37 @@ func rvStaysRefused(t *testing.T, cases map[string]rvCase) {
 			}
 		})
 	}
+}
+
+// A selector evaluated through a nil value panics, and under a defer that
+// recovers, a function with unnamed results then accepts.
+func TestANewSelectorWhereAPanicCanBeRecoveredKeepsItRefused(t *testing.T) {
+	const cfg = "var cfg *struct{ err error }\n\n"
+	const now = `return fmt.Errorf("x %w", cfg.err)`
+	const was = `return fmt.Errorf("held")`
+	fn := func(before, ret string) string {
+		return rvFile(rvImports, cfg+"func F(c bool) error {\n"+before+"\tif c {\n\t\t"+ret+"\n\t}\n\treturn nil\n}\n")
+	}
+	closure := func(ret string) string {
+		return rvFile(rvImports, cfg+"func F(c bool) error {\n\tdefer func() { recover() }()\n\tcheck := func() error {\n\t\tif c {\n\t\t\t"+ret+"\n\t\t}\n\t\treturn nil\n\t}\n\treturn check()\n}\n")
+	}
+	const literal = "\tdefer func() { recover() }()\n"
+	const named = "\tdefer rescue()\n"
+	rvStaysRefused(t, map[string]rvCase{
+		"a recovering function literal": {fn(literal, was), fn(literal, now)},
+		"a deferred named function":     {fn(named, was), fn(named, now)},
+		"the enclosing function defers": {closure(was), closure(now)},
+	})
+}
+
+func TestAChangeInsideALiteralKeepsItRefused(t *testing.T) {
+	outside := func(lit, ret string) string { return rvBody("\tprintln(" + lit + ")\n" + rvIf(ret)) }
+	rvStaysRefused(t, map[string]rvCase{
+		"a string outside the guard":   {outside(`"a  b"`, rvOld), outside(`"a b"`, rvNew)},
+		"a raw string over two lines":  {outside("`a\n\n b`", rvOld), outside("`a\n b`", rvNew)},
+		"a result beside the error":    {rvBody(rvIf(`return at("a  b"), fmt.Errorf("x")`)), rvBody(rvIf(`return at("a b"), fmt.Errorf("y %w", errHeld)`))},
+		"a tab for a space in a value": {outside(`"a b"`, rvOld), outside("\"a\tb\"", rvNew)},
+	})
 }
 
 func TestAStatementAddedBesideTheRefusalKeepsItRefused(t *testing.T) {
