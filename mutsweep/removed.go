@@ -131,12 +131,15 @@ type ref struct {
 	rets []retRes
 	// reassigns: the block assigns a name its returns hand back (shape.reassigns).
 	reassigns bool
+	// clause is "" for an `if`, "case" or "default" for a clause of a switch (#90):
+	// what a removal calls the refusal it names (not part of id).
+	clause string
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
 // enclose it, in one walk (a walk per `if` would square the work on a long function).
-func nestingsOf(fd *ast.FuncDecl) map[*ast.IfStmt]string {
-	out := map[*ast.IfStmt]string{}
+func nestingsOf(fd *ast.FuncDecl) map[ast.Node]string {
+	out := map[ast.Node]string{}
 	kinds := map[reflect.Type]string{}
 	var path []string
 	ast.Inspect(fd, func(n ast.Node) bool {
@@ -144,8 +147,9 @@ func nestingsOf(fd *ast.FuncDecl) map[*ast.IfStmt]string {
 			path = path[:len(path)-1]
 			return true
 		}
-		if ifs, ok := n.(*ast.IfStmt); ok {
-			out[ifs] = strings.Join(path, ">")
+		switch n.(type) {
+		case *ast.IfStmt, *ast.CaseClause: // a refusing clause is nested like an `if` (#90)
+			out[n] = strings.Join(path, ">")
 		}
 		kind := ""
 		if _, ok := n.(ast.Stmt); ok {
@@ -265,7 +269,8 @@ type removal struct {
 	file    string // repo-relative, slash-separated
 	fn      string // Name, or Type.Name for a method, whatever its receiver's pointer-ness
 	cond    string
-	changed bool // the function still has the condition, but returns something else
+	clause  string // "", "case" or "default": what the refusal is (ref.clause)
+	changed bool   // the function still has the condition, but returns something else
 	// unswept is a guard of the condition that ANOTHER function of the head
 	// gained and that no sweep of its file as committed holds: where the refusal
 	// went, and why it does not answer yet (ledger.go, invariant 4). It is said,
@@ -290,6 +295,12 @@ type spot struct {
 
 func (r removal) String() string {
 	s := r.file + ":" + r.fn + "  if " + r.cond
+	switch r.clause {
+	case "case":
+		s = r.file + ":" + r.fn + "  case " + r.cond
+	case "default":
+		s = r.file + ":" + r.fn + "  default (taken when " + r.cond + ")"
+	}
 	switch {
 	case r.unswept != spot{}:
 		s += fmt.Sprintf("  (a guard of this condition is at %s:%s, line %d, which no sweep of %s as committed holds)",
@@ -341,7 +352,7 @@ func calleeName(fun ast.Expr) string {
 }
 
 // norm is an expression as guardsOfIf renders a condition.
-func norm(fset *token.FileSet, e ast.Expr) string {
+func norm(fset *token.FileSet, e ast.Node) string {
 	var b strings.Builder
 	printer.Fprint(&b, fset, e)
 	return strings.Join(strings.Fields(b.String()), " ")
@@ -415,6 +426,11 @@ func tokensOf(text []byte) string {
 			out = append(out, tok.String())
 		}
 	}
+}
+
+// bodyTokens is what a refusal's block does, as tokens (see tokensOf).
+func bodyTokens(fset *token.FileSet, src []byte, b *ast.BlockStmt) string {
+	return tokensOf(src[fset.Position(b.Pos()).Offset:fset.Position(b.End()).Offset])
 }
 
 // retRes is the results of one return of a refusal's block: each one's tokens,
@@ -1054,9 +1070,15 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 	get(packageLevel, packageLevel)
 	var decls []*ast.FuncDecl
 	ifAt := map[string]*ast.IfStmt{}
+	caseAt := map[string]caseGuard{} // the refusing clauses of a switch (#90), keyed as ifAt is
 	ast.Inspect(f, func(n ast.Node) bool {
 		if i, ok := n.(*ast.IfStmt); ok {
 			ifAt[fmt.Sprint(fset.PositionFor(i.Pos(), false).Line, "\x00", norm(fset, i.Cond))] = i
+		}
+		if sw, ok := n.(*ast.SwitchStmt); ok {
+			for _, cg := range caseGuards(fset, sw) {
+				caseAt[cg.key()] = cg
+			}
 		}
 		return true
 	})
@@ -1072,27 +1094,50 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
 		}
 	}
-	nest := map[*ast.FuncDecl]map[*ast.IfStmt]string{}
-	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false) {
+	nest := map[*ast.FuncDecl]map[ast.Node]string{}
+	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
-		// statement is always found.
-		ifs := ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
-		if alwaysFalse(ifs.Cond) {
-			continue // a guard that cannot fire refuses nothing
+		// statement is always found; a guard that is no `if` is a clause (#90).
+		// A clause and an `if` on one line with the same text must not share an entry:
+		// the guard says which it is.
+		var ifs *ast.IfStmt
+		if g.caseKey == "" {
+			ifs = ifAt[fmt.Sprint(g.line, "\x00", g.cond)]
+		}
+		// node is what the guard is: its position says which function holds it, and
+		// it is never a nil *ast.IfStmt, which has no Pos to ask.
+		var node ast.Node
+		clause := ""
+		body, bsrc, ors := (*ast.BlockStmt)(nil), src, []string(nil)
+		if ifs != nil {
+			if alwaysFalse(ifs.Cond) {
+				continue // a guard that cannot fire refuses nothing
+			}
+			node, body, ors = ifs, ifs.Body, orsOf(fset, ifs.Cond)
+		} else {
+			clause = "case"
+			cg := caseAt[g.caseKey]
+			if cg.neverFires() {
+				continue
+			}
+			node, ors = cg.clause, cg.ors
+			if cg.clause.List == nil {
+				clause = "default"
+			}
+			body, bsrc = cg.block(fset, src)
 		}
 		fr, in := out[packageLevel], ""
 		for _, fd := range decls {
-			if g.line >= fset.PositionFor(fd.Pos(), false).Line && g.line <= fset.PositionFor(fd.End(), false).Line {
+			if node.Pos() >= fd.Pos() && node.Pos() < fd.End() {
 				fr = get(funcKey(fd), fd.Name.Name)
 				if nest[fd] == nil {
 					nest[fd] = nestingsOf(fd)
 				}
-				in = nest[fd][ifs]
+				in = nest[fd][node]
 			}
 		}
-		sh := bodyShape(fset, src, ifs.Body)
-		body := tokensOf(src[fset.Position(ifs.Body.Pos()).Offset:fset.Position(ifs.Body.End()).Offset])
-		fr.refs = append(fr.refs, ref{g.cond, body, orsOf(fset, ifs.Cond), g.line, in, sh.skel, sh.rets, sh.reassigns})
+		sh := bodyShape(fset, bsrc, body)
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause})
 	}
 	return out, nil
 }
@@ -1292,7 +1337,7 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			site = editSite{was: u.line, now: r.line}
 			return true
 		}):
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, changed: true, edit: site})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: site})
 		case take(&spare, func(r ref) bool { return sameBody(u, r) && implies(u.cond, r.cond) }):
 			// #119: the condition was edited and the head refuses at least wherever the
 			// base did (old => new, proven by implies, never assumed): the new guard
@@ -1300,7 +1345,7 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			// answers nothing, whatever the body: it falls to the plain removal below
 			// and the spare stays free.
 		default:
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond})
+			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause})
 		}
 	}
 	return gone
@@ -1327,7 +1372,7 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			// key, so an unrelated new one with an extra zero is not the same guard).
 			for _, b := range was.refs {
 				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
-					gone = append(gone, removal{file: file, fn: key, cond: b.cond})
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond, clause: b.clause})
 				}
 			}
 			continue

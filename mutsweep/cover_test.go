@@ -798,11 +798,34 @@ func TestWhenNeitherMutationCompilesTheNoteSaysBothWereTried(t *testing.T) {
 	g := oneGuardOf(t, dir)[0]
 	g.altFrom, g.altTo = "alt-from", "alt-to"
 	got := one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
-	if got.verdict != noBuild || !strings.HasPrefix(got.note, "neither the deletion nor false && (C) compiles: ") {
+	if got.verdict != noVerdict || !strings.HasPrefix(got.note, "neither the deletion nor false && (C) compiles: ") {
 		t.Errorf("verdict %q, note %q", got.verdict, got.note)
 	}
 	if got.guard.altFrom != "alt-from" {
 		t.Errorf("the result names the retry's guard, not the one swept: %+v", got.guard)
+	}
+}
+
+// sweep.go: a guard with one mutation that does not build and a remedy leads with
+// the remedy; the build error follows in parentheses, so it is not read as the
+// thing to act on.
+func TestTheRemedyLeadsTheNoteOfAGuardWhoseOnlyMutationDoesNotBuild(t *testing.T) {
+	bin := stubMutate(t)
+	t.Setenv("STUB_EXIT", "2")
+	t.Setenv("STUB_OUT", "DID NOT COMPILE\nx.go:3:1: broken\n")
+	dir := t.TempDir()
+	write(t, dir, "x.go", oneGuard)
+	g := oneGuardOf(t, dir)[0]
+	g.mustJudge, g.remedy, g.altFrom, g.altTo = true, "assert the answer by name", "", ""
+	got := one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
+	want := "NOT JUDGED: assert the answer by name (its only mutation did not build: x.go:3:1: broken)"
+	if got.verdict != noVerdict || got.note != want {
+		t.Errorf("verdict %q, note %q, want %q", got.verdict, got.note, want)
+	}
+	g.remedy = ""
+	got = one(config{dir: dir, timeout: time.Minute, mutate: bin}, g, []string{"true"})
+	if got.verdict != noVerdict || got.note != "the only mutation of it does not compile: x.go:3:1: broken" {
+		t.Errorf("without a remedy: verdict %q, note %q", got.verdict, got.note)
 	}
 }
 
