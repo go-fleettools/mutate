@@ -288,7 +288,7 @@ type removal struct {
 // editSite is the line of a guard in the base and in the head.
 type editSite struct {
 	was, now int
-	kept     bool // the head's guard of that condition is not a refusal: now is 0
+	kept     bool // the head's guard of that condition is not a refusal: now is 0; since #119 no production path sets it (tests of keptGuardHeld only)
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -1065,7 +1065,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 	out := map[string]*fnRefusals{}
 	get := func(key, bare string) *fnRefusals {
 		if out[key] == nil {
-			out[key] = &fnRefusals{bare: bare, key: key}
+			out[key] = &fnRefusals{bare: bare, key: key, conds: map[string]int{}}
 		}
 		return out[key]
 	}
@@ -1087,6 +1087,11 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		return true
 	})
 	for _, d := range f.Decls {
+		if _, ok := d.(*ast.FuncDecl); !ok {
+			// A refusal in a package-level function literal is the package
+			// level's, and so is every other guard there (`var F = func…`).
+			condsOf(fset, d, out[packageLevel].conds)
+		}
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
@@ -1096,7 +1101,9 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
 			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
-			fr.conds = condsOf(fset, fd.Body)
+			// Added to, never replaced: two declarations can share a key (`func
+			// init`, `func _`), and refs gather from both, so conds must too.
+			condsOf(fset, fd.Body, fr.conds)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
@@ -1148,9 +1155,9 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 }
 
 // condsOf counts the conditions of every `if` and switch clause in body, at any
-// depth, keyed as a refusal of that form is (norm, clauseCond).
-func condsOf(fset *token.FileSet, body *ast.BlockStmt) map[string]int {
-	out := map[string]int{}
+// depth, keyed as a refusal of that form is (norm, clauseCond), into out, which
+// it returns.
+func condsOf(fset *token.FileSet, body ast.Node, out map[string]int) map[string]int {
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.IfStmt:
@@ -1418,7 +1425,10 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			}
 		}
 		// stayed: the guards of the head that are no refusal, by condition.
-		stayed := maps.Clone(now.conds)
+		// A new map, never maps.Clone: the clone of a nil map is nil, and the
+		// decrement below would panic in the hook.
+		stayed := make(map[string]int, len(now.conds))
+		maps.Copy(stayed, now.conds)
 		for _, r := range now.refs {
 			stayed[r.cond]--
 		}

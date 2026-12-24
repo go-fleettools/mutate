@@ -49,9 +49,48 @@ func TestAnImpliedGuardDoesNotAnswerWhileTheOldGuardStays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conds := condsOf(fset, f.Decls[0].(*ast.FuncDecl).Body)
+	conds := condsOf(fset, f.Decls[0].(*ast.FuncDecl).Body, map[string]int{})
 	if conds["a < 0"] != 1 || conds["0 > a"] != 1 || conds["b > 0"] != 2 {
 		t.Errorf("condsOf = %v", conds)
+	}
+}
+
+// The guards that stayed are counted per key, as the refusals are: over every
+// declaration of a key (`func _` twice), and for the package level, whose refusals
+// sit in function literals. Counting only the last declaration, or nothing for the
+// package level (a nil map: the hook panicked), let the implied guard answer while a
+// guard of the old condition stayed. Each pair: the stayed guard, then the control
+// without it, which the implication does answer.
+func TestTheGuardsThatStayedAreCountedPerKey(t *testing.T) {
+	const (
+		twoBase  = "package g\n\nfunc _(a, b int) int {\n\treturn 0\n}\n\nfunc _(a, b int) int {\n\tif a < 0 {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+		twoStays = "package g\n\nfunc _(a, b int) int {\n\tif a < 0 {\n\t\tb++\n\t}\n\treturn b\n}\n\nfunc _(a, b int) int {\n\tif 0 > a {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+		twoNone  = "package g\n\nfunc _(a, b int) int {\n\treturn b\n}\n\nfunc _(a, b int) int {\n\tif 0 > a {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+		pkgBase  = "package g\n\nvar G = func(a, b int) int {\n\treturn b\n}\n\nvar F = func(a, b int) int {\n\tif a < 0 {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+		pkgStays = "package g\n\nvar G = func(a, b int) int {\n\tif a < 0 {\n\t\tb++\n\t}\n\treturn b\n}\n\nvar F = func(a, b int) int {\n\tif 0 > a {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+		pkgNone  = "package g\n\nvar G = func(a, b int) int {\n\treturn b\n}\n\nvar F = func(a, b int) int {\n\tif 0 > a {\n\t\treturn b\n\t}\n\treturn 0\n}\n"
+	)
+	for _, tc := range []struct {
+		name, base, head string
+		kept             bool
+	}{
+		{"two declarations of a key, a guard stayed in the first", twoBase, twoStays, true},
+		{"two declarations of a key, nothing stayed", twoBase, twoNone, false},
+		{"package level, a guard stayed in another literal", pkgBase, pkgStays, true},
+		{"package level, nothing stayed", pkgBase, pkgNone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := beRepo(t, tc.base, tc.head)
+			var lines []int
+			for i, n := 1, strings.Count(tc.head, "\n"); i <= n; i++ {
+				lines = append(lines, i)
+			}
+			beSweep(t, tc.head, lines)
+			v := judged(t, work)
+			if got := len(v.removed) != 0; got != tc.kept {
+				t.Errorf("removal kept = %v, want %v: %+v", got, tc.kept, v)
+			}
+		})
 	}
 }
 

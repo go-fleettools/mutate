@@ -25,9 +25,10 @@ package main
 // elsewhere in the function) falls through: every `if` and every clause inside it is
 // then a gate, the base's own statements too, so the refusal changed what it does.
 // Since #119 (R1, R3) answered() marks no removal kept (no production path sets
-// editSite.kept), so keptGuardHeld refuses at its first guard: such a removal stays
-// refused whatever the sweep says, and is answered only by a true Refusal-Removed
-// trailer. The rule below that guard is unchanged, pinned by direct tests.
+// editSite.kept), so keptGuardHeld refuses at its first guard: such a removal is
+// never answered by the kept-guard rule, whatever the sweep says (judgeRemoved may still
+// answer it by the base refusal held elsewhere, or by a true Refusal-Removed
+// trailer). The rule below that guard is unchanged, pinned by direct tests.
 //
 // The sites are those of `-sites all`: a guard whose body holds statements is a
 // [branch] site, visited by that sweep only.
