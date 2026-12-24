@@ -23,10 +23,11 @@ package main
 //  3. the function has no named result;
 //  4. each result that changed is, on both sides, a call of fmt.Errorf or
 //     errors.New, the package resolved against the file's imports, which is never
-//     nil; and each argument of the head's call is a literal, a name, a selector of
-//     names, or an argument the base's call had, so that evaluating it calls
-//     nothing new. A new selector can panic, so it is refused when the function
-//     has a defer, which could recover and return accepting zero results;
+//     nil; and the arguments of the two calls that are not a literal, a name or a
+//     selector of names are the same, once each and in the same order, so that
+//     nothing is called again, no longer called or called in another order. A
+//     selector can panic, so when the function has a defer, which could recover
+//     and return accepting zero results, selectors are held to the same;
 //  5. a sweep of the head's own bytes holds the guard line by an ASSERTION.
 //
 // What changed is then only which error the refusal returns. That is a declared
@@ -47,6 +48,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -248,24 +250,24 @@ func errorCall(f *ast.File, e ast.Expr) (*ast.CallExpr, bool) {
 	return nil, false
 }
 
-// inertArgs says whether evaluating each argument of now does nothing that
-// evaluating was did not: it is a literal, a name, a selector of names, or the
-// text of one of was's arguments. Where a panic can be recovered, a new selector
-// is not inert: it panics through a nil value.
+// inertArgs says whether the arguments of now evaluate what those of was did, and
+// nothing that does anything besides: see evaluated. Each one of was is there
+// once, in the same order, so none is run twice, dropped or moved.
 func inertArgs(wfset *token.FileSet, was *ast.CallExpr, nfset *token.FileSet, now *ast.CallExpr, recovers bool) bool {
-	had := map[string]bool{}
-	for _, a := range was.Args {
-		had[exactText(wfset, a)] = true
-	}
-	for _, a := range now.Args {
-		if had[exactText(nfset, a)] {
-			continue
-		}
+	return slices.Equal(evaluated(wfset, was, recovers), evaluated(nfset, now, recovers))
+}
+
+// evaluated is the text of each argument of call whose evaluation may do
+// something: all but literals and names, and but selectors of names too, unless a
+// panic can be recovered, since a selector panics through a nil value.
+func evaluated(fset *token.FileSet, call *ast.CallExpr, recovers bool) []string {
+	var out []string
+	for _, a := range call.Args {
 		if _, selects := a.(*ast.SelectorExpr); !isName(a) || selects && recovers {
-			return false
+			out = append(out, exactText(fset, a))
 		}
 	}
-	return true
+	return out
 }
 
 // isName says whether e is a literal, a name or a selector of names.

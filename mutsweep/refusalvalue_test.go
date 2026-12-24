@@ -353,6 +353,37 @@ func TestAChangeInsideALiteralKeepsItRefused(t *testing.T) {
 	})
 }
 
+// rvArgs is a function refusing with ret, before which it holds before.
+func rvArgs(before, ret string) string {
+	decls := "var stack []int\n\nvar cfg *struct{ err error }\n\nfunc pop() int { v := stack[0]; stack = stack[1:]; return v }\n\nfunc note() int { return 0 }\n\n"
+	return rvFile(rvImports, decls+"func F(c bool) error {\n"+before+"\tif c {\n\t\t"+ret+"\n\t}\n\treturn nil\n}\n")
+}
+
+const rvRecover = "\tdefer func() { recover() }()\n"
+
+func TestABaseArgumentEvaluatedMoreOftenKeepsItRefused(t *testing.T) {
+	pair := func(before, was, now string) rvCase {
+		return rvCase{rvArgs(before, "return fmt.Errorf("+was+")"), rvArgs(before, "return fmt.Errorf("+now+")")}
+	}
+	rvStaysRefused(t, map[string]rvCase{
+		"a call twice where it can be recovered": pair(rvRecover, `"n %d", pop()`, `"n %d %d", pop(), pop()`),
+		"a call twice with no defer":             pair("", `"n %d", pop()`, `"n %d %d", pop(), pop()`),
+		"an index twice":                         pair(rvRecover, `"n %d", stack[0]`, `"n %d %d", stack[0], stack[0]`),
+		"a selector again after a call":          pair(rvRecover, `"%v %d", cfg.err, note()`, `"%v %d %v", cfg.err, note(), cfg.err`),
+	})
+}
+
+func TestABaseArgumentDroppedOrMovedKeepsItRefused(t *testing.T) {
+	pair := func(was, now string) rvCase {
+		return rvCase{rvArgs("", "return fmt.Errorf("+was+")"), rvArgs("", "return fmt.Errorf("+now+")")}
+	}
+	rvStaysRefused(t, map[string]rvCase{
+		"a call dropped":           pair(`"n %d", note()`, `"n %w", errHeld`),
+		"one of two calls dropped": pair(`"%d %d", note(), note()`, `"%d", note()`),
+		"two calls swapped":        pair(`"%d %d", pop(), note()`, `"%d %d", note(), pop()`),
+	})
+}
+
 func TestAStatementAddedBesideTheRefusalKeepsItRefused(t *testing.T) {
 	pre := "\tcause := errHeld\n"
 	named := func(body string) string {
