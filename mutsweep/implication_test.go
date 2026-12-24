@@ -72,6 +72,15 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 		{"y && x == T{1}", "y", false},
 		{"x <", "x < 1", false},
 		{"x < 0", "x <", false},
+		// ParseExpr returns the tree it read along with the error: here a whole
+		// `x < 1` with no BadExpr in it, so only the parse error refuses these.
+		{"x < 1 )", "x < 2", false},
+		{"x < 1", "x < 2 )", false},
+		// Neither side a constant: no atom, not `b > 0` read off the left side.
+		{"a < b", "b > -1", false},
+		// A side that is no comparison gives no atom, never a zero one.
+		{"ok", "x < 1", false},
+		{"x > 1", "ok", false},
 		// Decomposition.
 		{"a", "a || b", true},
 		{"b", "a || b", true},

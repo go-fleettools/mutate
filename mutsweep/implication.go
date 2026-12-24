@@ -72,21 +72,11 @@ func abbreviated(e ast.Expr) bool {
 	return found
 }
 
-func unparen(e ast.Expr) ast.Expr {
-	for {
-		p, ok := e.(*ast.ParenExpr)
-		if !ok {
-			return e
-		}
-		e = p.X
-	}
-}
-
 func impliesExpr(o, n ast.Expr, depth int) bool {
 	if depth > 32 {
 		return false
 	}
-	o, n = unparen(o), unparen(n)
+	o, n = ast.Unparen(o), ast.Unparen(n)
 	if types.ExprString(o) == types.ExprString(n) {
 		return true
 	}
@@ -107,12 +97,9 @@ func impliesExpr(o, n ast.Expr, depth int) bool {
 		}
 		return l && r
 	}
-	oa, ok := atomOf(o)
-	if !ok {
-		return false
-	}
-	na, ok := atomOf(n)
-	if !ok || oa.x != na.x {
+	oa, oOK := atomOf(o)
+	na, nOK := atomOf(n)
+	if !oOK || !nOK || oa.x != na.x {
 		return false
 	}
 	return oa.within(na)
@@ -131,10 +118,17 @@ type atom struct {
 // atomOf reads a comparison of an identifier or selector chain with an integer
 // literal, on either side.
 func atomOf(e ast.Expr) (atom, bool) {
-	b, ok := e.(*ast.BinaryExpr)
-	if !ok {
-		return atom{}, false
+	switch b := e.(type) {
+	case *ast.BinaryExpr:
+		return comparisonAtom(b)
 	}
+	return atom{}, false
+}
+
+// comparisonAtom is atomOf for a binary expression. A type switch, not a type
+// assertion under a guard: the guard's absence would be a nil dereference, which
+// no test can tell from any other crash.
+func comparisonAtom(b *ast.BinaryExpr) (atom, bool) {
 	x, c, op := b.X, b.Y, b.Op
 	k, isConst := intConst(c)
 	if !isConst {
@@ -199,23 +193,22 @@ func operand(e ast.Expr) bool {
 }
 
 func intConst(e ast.Expr) (int64, bool) {
-	e = unparen(e)
+	e = ast.Unparen(e)
 	neg := false
 	if u, ok := e.(*ast.UnaryExpr); ok && (u.Op == token.SUB || u.Op == token.ADD) {
-		neg, e = u.Op == token.SUB, unparen(u.X)
+		neg, e = u.Op == token.SUB, ast.Unparen(u.X)
 	}
-	l, ok := e.(*ast.BasicLit)
-	if !ok || l.Kind != token.INT {
-		return 0, false
+	// Accept, rather than refuse, so that a missing check yields a wrong answer
+	// (no constant is ever read) and not a nil dereference.
+	if l, ok := e.(*ast.BasicLit); ok && l.Kind == token.INT {
+		if v, err := strconv.ParseInt(l.Value, 0, 64); err == nil {
+			if neg {
+				v = -v
+			}
+			return v, true
+		}
 	}
-	v, err := strconv.ParseInt(l.Value, 0, 64)
-	if err != nil {
-		return 0, false
-	}
-	if neg {
-		v = -v
-	}
-	return v, true
+	return 0, false
 }
 
 // within says whether every real of a is in b. An interval atom is never empty
