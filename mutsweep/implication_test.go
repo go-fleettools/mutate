@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -78,9 +79,12 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 		{"x < 1", "x < 2 )", false},
 		// Neither side a constant: no atom, not `b > 0` read off the left side.
 		{"a < b", "b > -1", false},
-		// A side that is no comparison gives no atom, never a zero one.
+		// A side that is no comparison gives no atom, never a zero one: a zero
+		// atom is [0, 0], within x < 1, and two zero atoms have equal operands.
 		{"ok", "x < 1", false},
-		{"x > 1", "ok", false},
+		{"a + 1", "b + 1", false},
+		// An operator that is no comparison gives no atom, not the point [3, 3].
+		{"x + 3", "x >= 0", false},
 		// Decomposition.
 		{"a", "a || b", true},
 		{"b", "a || b", true},
@@ -101,9 +105,32 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 			t.Errorf("implies(%q, %q) = %v, want %v", tc.old, tc.new, got, tc.want)
 		}
 	}
-	// A chain longer than the bound is not walked: unproven, though true (fail closed).
+	// A side of more than maxTerms logical nodes is not walked: unproven, though
+	// true (fail closed), on either side.
 	if implies(strings.Repeat("b || ", 40)+"b", "b") {
-		t.Error("a condition nested past the bound was proven")
+		t.Error("an old condition past the bound was proven")
+	}
+	if implies("b", strings.Repeat("b || ", 40)+"b") {
+		t.Error("a new condition past the bound was proven")
+	}
+}
+
+// Review of b76ae8b: the recursion split both sides at every level, 4× per
+// level, so a || chain against a && chain of 12 terms took 3.4 s and 40 never
+// ended. Each pair of terms is now decided once: 32 terms a side (63 nodes,
+// exactly maxTerms, so the cap's boundary is held too) is 63² cells.
+func TestImpliesIsPolynomialInTheTerms(t *testing.T) {
+	var and, or []string
+	for i := range 32 {
+		and = append(and, fmt.Sprintf("a%d", i))
+		or = append(or, fmt.Sprintf("z%d", i))
+	}
+	or[31] = "a31"
+	if !implies(strings.Join(and, " && "), strings.Join(or, " || ")) {
+		t.Error("a conjunct of old named in new's disjunction was not proven")
+	}
+	if implies(strings.Join(or, " || "), strings.Join(and, " && ")) {
+		t.Error("a disjunction proved a conjunction")
 	}
 }
 

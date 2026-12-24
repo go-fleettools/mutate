@@ -53,7 +53,7 @@ func implies(old, new string) bool {
 	if abbreviated(o) || abbreviated(n) {
 		return false
 	}
-	return impliesExpr(o, n, 0)
+	return impliesTerms(logicalTerms(o), logicalTerms(n))
 }
 
 // abbreviated says whether e holds a node types.ExprString does not print in
@@ -72,37 +72,101 @@ func abbreviated(e ast.Expr) bool {
 	return found
 }
 
-func impliesExpr(o, n ast.Expr, depth int) bool {
-	if depth > 32 {
-		return false
+// maxTerms bounds the work: a side of more logical nodes (the operands of && and
+// || and the connectives themselves) than this proves nothing. The table of
+// impliesTerms is len(o) × len(n) cells, each filled once, so the walk costs at
+// most maxTerms² cells whatever the shape (review of b76ae8b: the recursion it
+// replaces split both sides at every level, 4× per level). A side of k leaves
+// has 2k-1 nodes, always odd: 63 is 32 leaves, and an odd cap is one a test can
+// sit on (an even one would make `>` and `>=` the same refusal).
+const maxTerms = 63
+
+// term is one logical node of a condition, its parentheses removed: a connective
+// (op is && or ||, l and r index its operands) or a leaf (op is token.ILLEGAL).
+type term struct {
+	e      ast.Expr
+	op     token.Token
+	l, r   int
+	text   string
+	a      atom
+	isAtom bool
+}
+
+// logicalTerms lists the logical nodes of e in post-order: every operand before
+// its connective, the whole condition last; nil past maxTerms, before any text is
+// printed, so a long condition costs one walk and no more. A connective is never
+// an atom (atomOf's operator switch refuses && and ||).
+func logicalTerms(e ast.Expr) []term {
+	var ts []term
+	var walk func(e ast.Expr) int
+	walk = func(e ast.Expr) int {
+		e = ast.Unparen(e)
+		t := term{e: e}
+		switch b := e.(type) {
+		case *ast.BinaryExpr:
+			switch b.Op {
+			case token.LAND, token.LOR:
+				t.op, t.l, t.r = b.Op, walk(b.X), walk(b.Y)
+			}
+		}
+		ts = append(ts, t)
+		return len(ts) - 1
 	}
-	o, n = ast.Unparen(o), ast.Unparen(n)
-	if types.ExprString(o) == types.ExprString(n) {
+	walk(e)
+	if len(ts) > maxTerms {
+		return nil
+	}
+	for i := range ts {
+		ts[i].text = types.ExprString(ts[i].e)
+		ts[i].a, ts[i].isAtom = atomOf(ts[i].e)
+	}
+	return ts
+}
+
+// impliesTerms says whether the last term of o implies the last term of n:
+// proven[i][j] is o[i] => n[j], filled in post-order so that every cell it reads
+// is already filled. It is the recursion of the rules above, each pair once. An
+// empty side (past maxTerms) fills no cell and proves nothing.
+func impliesTerms(o, n []term) bool {
+	root := false
+	proven := make([][]bool, len(o))
+	for i := range o {
+		proven[i] = make([]bool, len(n))
+		for j := range n {
+			proven[i][j] = impliesCell(o, n, proven, i, j)
+			root = proven[i][j] // the last cell filled is the whole of o => the whole of n
+		}
+	}
+	return root
+}
+
+func impliesCell(o, n []term, proven [][]bool, i, j int) bool {
+	a, b := o[i], n[j]
+	if a.text == b.text {
 		return true
 	}
-	if b, ok := n.(*ast.BinaryExpr); ok && (b.Op == token.LOR || b.Op == token.LAND) {
-		l, r := impliesExpr(o, b.X, depth+1), impliesExpr(o, b.Y, depth+1)
-		if b.Op == token.LOR {
-			if l || r {
-				return true
-			}
-		} else if l && r {
+	switch b.op {
+	case token.LOR:
+		if proven[i][b.l] || proven[i][b.r] {
+			return true
+		}
+	case token.LAND:
+		if proven[i][b.l] && proven[i][b.r] {
 			return true
 		}
 	}
-	if b, ok := o.(*ast.BinaryExpr); ok && (b.Op == token.LOR || b.Op == token.LAND) {
-		l, r := impliesExpr(b.X, n, depth+1), impliesExpr(b.Y, n, depth+1)
-		if b.Op == token.LAND {
-			return l || r
-		}
-		return l && r
+	switch a.op {
+	case token.LAND:
+		return proven[a.l][j] || proven[a.r][j]
+	case token.LOR:
+		return proven[a.l][j] && proven[a.r][j]
 	}
-	oa, oOK := atomOf(o)
-	na, nOK := atomOf(n)
-	if !oOK || !nOK || oa.x != na.x {
+	// An atom's operand is never empty, so an operand equal to a.a's makes b an
+	// atom too: one check refuses a non-atom on either side.
+	if !a.isAtom || a.a.x != b.a.x {
 		return false
 	}
-	return oa.within(na)
+	return a.a.within(b.a)
 }
 
 // atom is `x op c` read as a set of reals: the interval from lo to hi, each end
@@ -198,9 +262,12 @@ func intConst(e ast.Expr) (int64, bool) {
 	if u, ok := e.(*ast.UnaryExpr); ok && (u.Op == token.SUB || u.Op == token.ADD) {
 		neg, e = u.Op == token.SUB, ast.Unparen(u.X)
 	}
-	// Accept, rather than refuse, so that a missing check yields a wrong answer
-	// (no constant is ever read) and not a nil dereference.
-	if l, ok := e.(*ast.BasicLit); ok && l.Kind == token.INT {
+	// A type switch, not an assertion under a guard: a missing check then yields a
+	// wrong answer, not a nil dereference. ParseInt (base 0) accepts exactly Go's
+	// integer literals: a float, imaginary, rune or string literal fails it, and so
+	// does an integer past int64, which exactBound would refuse anyway.
+	switch l := e.(type) {
+	case *ast.BasicLit:
 		if v, err := strconv.ParseInt(l.Value, 0, 64); err == nil {
 			if neg {
 				v = -v
