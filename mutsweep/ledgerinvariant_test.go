@@ -160,7 +160,7 @@ func TestAGuardWhoseBodyALaterCommitExtendsIsNotRemoved(t *testing.T) {
 	ciCommit(t, work, "n.go", ciPin)
 	ciCommit(t, work, "n.go", ciPinMore)
 	// Until the extended guard is swept, nothing vouches for it: closed.
-	ciWant(t, judged(t, work), "n.go:versionsFor  if ok  (its returned value or error changed)")
+	ciWant(t, judged(t, work), "n.go:versionsFor  if ok  (its guard body changed)")
 	ciSweep(t, work, "n.go", ciPinMore)
 	ciClean(t, "n.go", ciPinMore)
 	ciWant(t, judged(t, work))

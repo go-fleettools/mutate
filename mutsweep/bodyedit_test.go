@@ -16,7 +16,7 @@ import (
 // go-widgets/toolkit, virtual/virtual.go, VirtualList.ensure, 2026-12-22: v0.25.0
 // refused a push with
 //
-//	refusal removed  virtual/virtual.go:VirtualList.ensure  if v.closed  (its returned value or error changed)
+//	refusal removed  virtual/virtual.go:VirtualList.ensure  if v.closed  (its guard body changed)
 //
 // for a closed branch that rebuilt its index unconditionally and, in the head,
 // rebuilt it only `if v.idx == nil || ...`. Nothing was lost: a sweep of the head
@@ -35,7 +35,7 @@ const (
 	beBaseInner = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 2\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
 	beHeadTwice = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 2\n\t\t}\n\t\tif b > 0 {\n\t\t\treturn 3\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
 
-	beGone = "f.go:F  if a < 0  (its returned value or error changed)"
+	beGone = "f.go:F  if a < 0  (its guard body changed)"
 )
 
 // beRepo is a clone whose branch edits f.go from base to head.
@@ -135,7 +135,7 @@ func TestABodyEditedInPlaceStaysRefusedUnlessEveryLineIsCaughtByAssertion(t *tes
 			work := beRepo(t, tc.base, tc.head)
 			tc.rec(t)
 			v := judged(t, work)
-			if got := removedOf(v); len(got) != 1 || !strings.HasPrefix(got[0], "f.go:") || !strings.Contains(got[0], "(its returned value or error changed)") {
+			if got := removedOf(v); len(got) != 1 || !strings.HasPrefix(got[0], "f.go:") || !strings.Contains(got[0], "(its guard body changed)") {
 				t.Errorf("removed %q (unread %q failed %q)", got, v.unread, v.failed)
 			}
 		})

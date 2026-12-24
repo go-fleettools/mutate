@@ -703,7 +703,7 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 		for _, f := range files {
 			for _, d := range f.Decls {
 				if fd, ok := d.(*ast.FuncDecl); ok {
-					key := fset.Position(f.Pos()).Filename + "\x00" + funcKey(fd)
+					key := fset.PositionFor(f.Pos(), false).Filename + "\x00" + funcKey(fd)
 					declared[fd.Name.Pos()] = funcKey(fd)
 					twins[funcKey(fd)] = append(twins[funcKey(fd)], key)
 				}
@@ -733,7 +733,7 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 					}
 				})
 				if len(seen) > 0 {
-					out[fset.Position(f.Pos()).Filename+"\x00"+funcKey(fd)] = slices.Sorted(maps.Keys(seen))
+					out[fset.PositionFor(f.Pos(), false).Filename+"\x00"+funcKey(fd)] = slices.Sorted(maps.Keys(seen))
 				}
 			}
 		}

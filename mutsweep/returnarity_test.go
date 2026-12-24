@@ -52,36 +52,36 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 		// A leading value that changed is a changed return, whatever the arity.
 		{"false made true",
 			arityFn(sig2, "return false, nil", "return false, nil"), arityFn(sig2, "return true, nil", "return false, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		{"one identifier swapped for another",
 			arityFn(sig2, "return x, err", "return x, err"), arityFn(sig2, "return y, err", "return x, err"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		{"a local added beside a kept value is a changed return",
 			arityFn(sig2, "return ts, nil", "return ts, nil"), arityFn(sig3, "return ts, sk, nil", "return ts, sk, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)", "g.go:F  if b < 0  (its guard body changed)"}},
 		{"err alone becomes nil, err",
 			arityFn("error", "return err", "return err"), arityFn(sig2, "return nil, err", "return nil, err"), nil},
 		// A function that LOSES a result changes what its guards say: `false, nil`
 		// denied, `nil` allows; the code `0` of `0, ErrA` is gone.
 		{"a bool deny loses its result and becomes a nil allow",
 			arityFn("(bool, error)", "return false, nil", "return false, nil"), arityFn("error", "return nil", "return nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)", "g.go:F  if b < 0  (its guard body changed)"}},
 		{"a zero code is lost",
 			arityFn(sig2, "return 0, ErrA", "return 0, ErrA"), arityFn("error", "return ErrA", "return ErrA"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)", "g.go:F  if b < 0  (its guard body changed)"}},
 		// The shape of the block decides, not only its results: the same results behind
 		// other code are a changed refusal, at a gained arity or an unchanged one.
 		{"the same results behind other code, one result gained",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "x := 1; _ = x; return nil, nil, err", "return nil, nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		{"the same results behind other code, arity unchanged",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig2, "x := 1; _ = x; return nil, err", "return nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		// The value added in front of every kept result must be a zero: a non-zero
 		// one changes what the function returns on the refusal.
 		{"a non-zero value added in front of every kept result",
 			arityFn(sig2, "return ts, err", "return ts, err"), arityFn(sig3, "return sk, ts, err", "return sk, ts, err"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)", "g.go:F  if b < 0  (its guard body changed)"}},
 		// The two ways a guard is matched inside a function that still exists, with
 		// a result gained: its condition edited in place (answered, not removed),
 		// and two guards merged into one `||`.
@@ -101,7 +101,7 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 		{"a function literal in a return is compared exactly",
 			arityFn(sig2, "return nil, func() error { return ErrA }()", "return nil, nil"),
 			arityFn(sig3, "return nil, nil, func() error { return ErrA }()", "return nil, nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		// An unchanged guard is the same refusal even when its return holds a
 		// function literal (which has no shape): equal bodies are decided first.
 		{"an unchanged guard with a function literal stays",
@@ -113,13 +113,13 @@ func TestWhatAReturnCarriesBesideItsLastResultIsNotARefusal(t *testing.T) {
 			[]string{"g.go:F  if a < 0"}},
 		{"nil, err made a nil error",
 			arityFn(sig2, "return nil, err", "return nil, nil"), arityFn(sig3, "return nil, nil, nil", "return nil, nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		{"a different returned error",
 			arityFn(sig2, "return nil, ErrA", "return nil, nil"), arityFn(sig3, "return nil, nil, ErrB", "return nil, nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 		{"a call before the last result is a changed return",
 			arityFn(sig2, "return f(), err", "return nil, nil"), arityFn(sig3, "return g(), nil, err", "return nil, nil, nil"),
-			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
+			[]string{"g.go:F  if a < 0  (its guard body changed)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := judged(t, removalRepo(t, map[string]string{"g.go": tc.base}, map[string]string{"g.go": tc.head}))

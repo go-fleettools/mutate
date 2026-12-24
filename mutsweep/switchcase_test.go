@@ -88,7 +88,7 @@ func TestAnIfMovedIntoACaseWhoseRefusalChangedIsStillReported(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": switchBase},
 		map[string]string{"g.go": switchHead("\tcase c < 'a':\n\t\treturn errOther\n")})
 	got := removedOf(judged(t, work))
-	if len(got) != 1 || !strings.Contains(got[0], "if c < 'a'") || !strings.Contains(got[0], "returned value or error changed") {
+	if len(got) != 1 || !strings.Contains(got[0], "if c < 'a'") || !strings.Contains(got[0], "guard body changed") {
 		t.Fatalf("a case that returns another value was not reported as changed: %v", got)
 	}
 }

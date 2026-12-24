@@ -3,7 +3,7 @@ package main
 // # A BODY EDITED IN PLACE, AND CAUGHT
 //
 // The removal check (removed.go) reads a guard whose condition the head still has
-// but whose body is not the base's as "its returned value or error changed", and
+// but whose body is not the base's as "its guard body changed", and
 // refuses it: the body may have lost the refusal. One edit is no loss and is
 // answered here: a condition INSERTED into the body (the closed branch that
 // rebuilt an index unconditionally now rebuilds it only `if v.idx == nil || ...`),
