@@ -50,9 +50,10 @@ func TestAClauseKeptWithAnInsertedConditionIsRefusedUnlessHeldByAssertion(t *tes
 				t.Error("an inserted condition caught by PANIC, yet dropped")
 			}
 			// #119 flip (R3, as bodyedit_test.go): held by assertion is no answer. The
-			// base refuses (returns 1) for every a < 0; the head only for a < 0 && b > 0,
-			// and returns b for a < 0 && b <= 0: the refusal narrowed, and a sweep that
-			// tests the inserted condition does not show it refuses where the base did.
+			// head's inserted b > 0 narrows the refusal: "case" at a=-1, b=0 and
+			// "default" at a=0, b=0, the base returns 1 and the head returns b = 0. A
+			// sweep that tests the inserted condition does not show it refuses where
+			// the base did.
 			beSweep(t, tc.head, tc.lines)
 			if keptGuardHeld(v, base, false, kept) {
 				t.Error("an inserted condition held by an assertion, yet dropped: the refusal narrowed")
@@ -156,8 +157,9 @@ func TestAGuardRespelledInAnotherFormIsRefusedUnlessItsInsertedConditionIsHeld(t
 			if keptGuardHeld(v, base, false, r) {
 				t.Error("an inserted condition caught by PANIC, yet dropped")
 			}
-			// #119 flip (R3): the inserted b > 0 narrows the refusal (a < 0 && b <= 0
-			// no longer returns 1); held by assertion is no answer.
+			// #119 flip (R3): the inserted b > 0 narrows the refusal (at a=-1, b=0 for
+			// the a < 0 rows and a=0, b=0 for the default row, the base returns 1 and
+			// the head 0); held by assertion is no answer.
 			beSweep(t, tc.head, []int{tc.line})
 			if keptGuardHeld(v, base, false, r) {
 				t.Error("an inserted condition held by an assertion, yet dropped: the refusal narrowed")
@@ -192,6 +194,10 @@ func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) 
 			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
 			if keptGuardHeld(&verdictOf{root: work}, base, false, r) {
 				t.Error("the kept-guard rule dropped a removal: it answers nothing since #119")
+			}
+			// Unswept, the gate does not pass it: the drop below is the sweep's doing.
+			if v := judged(t, work); len(v.removed) == 0 && len(v.refused) == 0 {
+				t.Errorf("a changed guard never swept, yet neither removed nor refused: %+v", v)
 			}
 			beSweep(t, tc.head, []int{tc.line})
 			if v := judged(t, work); len(v.removed) != 0 {
@@ -230,8 +236,10 @@ func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
 // A condition inserted into a kept guard as a nested switch clause is an inserted
 // condition like an `if`: judged through judge(), a PANIC-only sweep of it leaves the
 // removal reported (or the clause refused). #119 flip (R3): a full by-value sweep no
-// longer drops it either. `if a < 0 { switch { case b > 0: return 1 } }` returns b
-// for a < 0 && b <= 0 where the base returned 1: the refusal narrowed, reported.
+// longer drops it either. The nested-case heads return b = 0 at a=-1, b=0, and
+// ifDefault returns 2 at a=-1, b=1 (b++ then return b), where the base returned 1:
+// the refusal narrowed, reported. In ifDefault the sibling `case b > 0: b++` is also
+// a clause no assertion holds.
 func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T) {
 	const (
 		ifBase    = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
@@ -243,11 +251,10 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	for name, tc := range map[string]struct {
 		base, head string
 		line       int
-		overRefuse bool // a clause beside it is no site: refused on a full sweep too
 	}{
-		"if to a nested case":    {ifBase, ifCase, 6, false},
-		"case to a nested case":  {caseBase, caseCase, 7, false},
-		"if to a nested default": {ifBase, ifDefault, 8, true},
+		"if to a nested case":    {ifBase, ifCase, 6},
+		"case to a nested case":  {caseBase, caseCase, 7},
+		"if to a nested default": {ifBase, ifDefault, 8},
 	} {
 		t.Run(name+", PANIC only", func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)
@@ -261,10 +268,6 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 			work := beRepo(t, tc.base, tc.head)
 			beSweep(t, tc.head, nil)
 			v := judged(t, work)
-			// overRefuse: the sibling `case b > 0: b++` is a clause no assertion
-			// holds, and every clause counts as an `if` does. The others: the
-			// refusal narrowed (#119 flip above). Every case is reported.
-			_ = tc.overRefuse
 			if len(v.removed) == 0 {
 				t.Errorf("the refusal narrowed, yet nothing removed: %+v", v)
 			}
@@ -319,7 +322,7 @@ func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T
 // which copy is the new one cannot be told, so every line with that text must be held
 // by an assertion (bodyedit.go, insertedIn). #119 flip (R3): even every line held is
 // no answer now. In each head the guard's `return b` moved under `b > 0` (or
-// `b > 1`), so for a < 0 && b <= 0 the head returns 0 where the base returned b:
+// `b > 1`), so at a=-1, b=-5 the head returns 0 where the base returned b = -5:
 // the refusal narrowed, and every case is reported.
 const (
 	dupIfBase     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tb++\n\t\t}\n\t\treturn b\n\t}\n\treturn 0\n}\n"
