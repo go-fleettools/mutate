@@ -169,10 +169,14 @@ func (r ref) id() string { return r.cond + "\x00" + r.body }
 
 // fnRefusals is one function's refusals and what it calls.
 type fnRefusals struct {
-	bare  string // the name a call spells
-	key   string // funcKey: what a trailer names, and what tells a method from a function of its name
-	file  string // the file it is declared in, as the package's map names it
-	refs  []ref
+	bare string // the name a call spells
+	key  string // funcKey: what a trailer names, and what tells a method from a function of its name
+	file string // the file it is declared in, as the package's map names it
+	refs []ref
+	// conds counts the condition of every `if` and switch clause of the function,
+	// refusal or not: what tells answered() that a guard of a base refusal's
+	// condition is still there, its return gone, ahead of the guard that answers it.
+	conds map[string]int
 	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
@@ -1092,6 +1096,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
 			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
+			fr.conds = condsOf(fset, fd.Body)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
@@ -1140,6 +1145,24 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause})
 	}
 	return out, nil
+}
+
+// condsOf counts the conditions of every `if` and switch clause in body, at any
+// depth, keyed as a refusal of that form is (norm, clauseCond).
+func condsOf(fset *token.FileSet, body *ast.BlockStmt) map[string]int {
+	out := map[string]int{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.IfStmt:
+			out[norm(fset, s.Cond)]++
+		case *ast.SwitchStmt:
+			for _, st := range s.Body.List {
+				out[clauseCond(fset, s, st.(*ast.CaseClause))]++
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // pkgFuncs is the refusals of a package: file (repo-relative) -> function key.
@@ -1295,8 +1318,9 @@ func commonFresh(copies []*fnRefusals, left map[string]int) map[string]int {
 
 // answered settles the base refusals of a function that still exists and that
 // neither it nor its callees kept as they were. spare is what the function has
-// that the base did not.
-func answered(file, key string, unmatched, spare []ref) []removal {
+// that the base did not; stayed counts, by condition, the guards of the head
+// function that are no refusal.
+func answered(file, key string, unmatched, spare []ref, stayed map[string]int) []removal {
 	done := make([]bool, len(unmatched))
 	// Merged: `if a {X}; if b {X}` made `if a || b {X}`.
 	for si := 0; si < len(spare); si++ {
@@ -1338,12 +1362,16 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			return true
 		}):
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: site})
-		case take(&spare, func(r ref) bool { return sameBody(u, r) && implies(u.cond, r.cond) }):
+		case stayed[u.cond] <= 0 && take(&spare, func(r ref) bool { return sameBody(u, r) && implies(u.cond, r.cond) }):
 			// #119: the condition was edited and the head refuses at least wherever the
 			// base did (old => new, proven by implies, never assumed): the new guard
 			// is a site of the diff and the sweep judges it. Any other condition
 			// answers nothing, whatever the body: it falls to the plain removal below
-			// and the spare stays free.
+			// and the spare stays free. Nor does an implied guard answer while the
+			// head still holds a guard of the old condition that no longer refuses:
+			// that guard runs first and may change what the new one asks
+			// (`if a < 0 { if b > 0 { a = 1 } }` ahead of `if 0 > a { return b }`
+			// returns 0 at a=-1, b=1, where the base returned 2).
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause})
 		}
@@ -1389,7 +1417,12 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 				unmatched = append(unmatched, b)
 			}
 		}
-		gone = append(gone, answered(file, key, unmatched, spare)...)
+		// stayed: the guards of the head that are no refusal, by condition.
+		stayed := maps.Clone(now.conds)
+		for _, r := range now.refs {
+			stayed[r.cond]--
+		}
+		gone = append(gone, answered(file, key, unmatched, spare, stayed)...)
 	}
 	return gone
 }

@@ -49,22 +49,16 @@ func TestAClauseKeptWithAnInsertedConditionIsRefusedUnlessHeldByAssertion(t *tes
 			if keptGuardHeld(v, base, false, kept) {
 				t.Error("an inserted condition caught by PANIC, yet dropped")
 			}
-			// #119 flip (R3, as bodyedit_test.go): held by assertion is no answer. The
-			// head's inserted b > 0 narrows the refusal: "case" at a=-1, b=0 and
-			// "default" at a=0, b=0, the base returns 1 and the head returns b = 0. A
-			// sweep that tests the inserted condition does not show it refuses where
-			// the base did.
+			// The rule below keptGuardHeld's first guard, unchanged and pinned. Since
+			// #119 answered() marks no removal kept, so no production call gets here.
 			beSweep(t, tc.head, tc.lines)
-			if keptGuardHeld(v, base, false, kept) {
-				t.Error("an inserted condition held by an assertion, yet dropped: the refusal narrowed")
+			if !keptGuardHeld(v, base, false, kept) {
+				t.Error("an inserted condition held by an assertion is refused")
 			}
 		})
 	}
 }
 
-// #119 flip (R1, as bodyedit_test.go): a clause gone from the head answers nothing.
-// Here `case a < 1: if b > 0 { return 1 }` returns b for a < 0 && b <= 0, where the
-// base returned 1: refused.
 func TestAClauseWhoseConditionWasEditedInPlaceIsStillJudgedBySweep(t *testing.T) {
 	work := beRepo(t, bcCaseBase, bcCaseEdited)
 	v := &verdictOf{root: work}
@@ -73,8 +67,8 @@ func TestAClauseWhoseConditionWasEditedInPlaceIsStillJudgedBySweep(t *testing.T)
 		t.Fatal(err)
 	}
 	kept := removal{file: "f.go", fn: "F", cond: "a < 0", clause: "case", changed: true, edit: editSite{was: 5, kept: true}}
-	if keptGuardHeld(v, base, false, kept) {
-		t.Error("the clause is gone from the head and the refusal narrowed, yet dropped")
+	if !keptGuardHeld(v, base, false, kept) {
+		t.Error("the clause is gone from the head, yet refused here")
 	}
 }
 
@@ -157,23 +151,20 @@ func TestAGuardRespelledInAnotherFormIsRefusedUnlessItsInsertedConditionIsHeld(t
 			if keptGuardHeld(v, base, false, r) {
 				t.Error("an inserted condition caught by PANIC, yet dropped")
 			}
-			// #119 flip (R3): the inserted b > 0 narrows the refusal (at a=-1, b=0 for
-			// the a < 0 rows and a=0, b=0 for the default row, the base returns 1 and
-			// the head 0); held by assertion is no answer.
 			beSweep(t, tc.head, []int{tc.line})
-			if keptGuardHeld(v, base, false, r) {
-				t.Error("an inserted condition held by an assertion, yet dropped: the refusal narrowed")
+			if !keptGuardHeld(v, base, false, r) {
+				t.Error("an inserted condition held by an assertion is refused")
 			}
 		})
 	}
 }
 
-// Nothing inserted, in another form: the guard is the base's refusal re-spelled. #119:
-// the kept-guard rule answers nothing any more (keptGuardHeld is false, as
-// bodyedit_test.go pins for the `if` form); the re-spelled guard is answered by the
+// Nothing inserted, in another form: the guard is the base's refusal re-spelled. Called
+// directly with a kept removal, keptGuardHeld drops it as it always did; since #119
+// answered() marks no removal kept, and the re-spelled guard is answered by the
 // same-condition rule of answered(), its line a site the sweep judges. Both are pinned:
-// the direct call refuses, the gate through judge() drops the removal once the head's
-// guard is held.
+// the direct call, and the gate through judge() dropping the removal only once the
+// head's guard is held.
 func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) {
 	for name, tc := range map[string]struct {
 		base, head string
@@ -192,8 +183,8 @@ func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) 
 			}
 			r := tc.r
 			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
-			if keptGuardHeld(&verdictOf{root: work}, base, false, r) {
-				t.Error("the kept-guard rule dropped a removal: it answers nothing since #119")
+			if !keptGuardHeld(&verdictOf{root: work}, base, false, r) {
+				t.Error("nothing inserted, yet refused")
 			}
 			// Unswept, the gate does not pass it: the drop below is the sweep's doing.
 			if v := judged(t, work); len(v.removed) == 0 && len(v.refused) == 0 {
@@ -228,6 +219,35 @@ func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
 			beSweep(t, tc.head, tc.lines)
 			if keptGuardHeld(&verdictOf{root: work}, base, false, r) {
 				t.Error("an ambiguous guard, yet dropped")
+			}
+		})
+	}
+}
+
+// A guard the head cannot tell apart from another of the same condition ACROSS
+// declarations (one line holds F's guard and G's) is not found in F alone, but the
+// whole file is ambiguous at that line: the removal stays refused. The control puts
+// the two on separate lines, where the guard is found and its inner gate, held by a
+// PANIC only, is refused too.
+func TestAKeptGuardAmbiguousAcrossDeclarationsInTheHeadStaysRefused(t *testing.T) {
+	const base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+	for name, tc := range map[string]struct {
+		head  string
+		lines []int
+	}{
+		"one line for both guards": {"package g\n\nfunc F(a, b int) int { if a < 0 { if b > 0 { return 1 } }; return b }; func G(a int) int { if a < 0 { a++ }; return a }\n", []int{3}},
+		"separate lines":           {"package g\n\nfunc G(a int) int { if a < 0 { a++ }; return a }\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n", []int{6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, base, tc.head)
+			_, b, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := removal{file: "f.go", fn: "F", cond: "a < 0", changed: true, edit: editSite{was: 4, kept: true}}
+			beSweep(t, tc.head, nil, entry{Line: tc.lines[0], Verdict: caughtByPanic})
+			if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+				t.Error("an ambiguous or unheld kept guard, yet dropped")
 			}
 		})
 	}
@@ -275,10 +295,12 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	}
 }
 
-// Nothing inserted: a clause the base had too is no inserted condition. #119 flip
-// (R1/R3): the head simply dropped `return 1`; for a < 0 it now returns b where the
-// base returned 1. A removed return with nothing in its place is a removal: refused.
-func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
+// A clause the base had too is a condition of the kept guard like any other: the guard
+// falls through in the head, so the removal stays refused (it used to be dropped on
+// the ground that the base had it). #119 (R1/R3): the head simply dropped `return 1`;
+// for a < 0 it now returns b where the base returned 1. A removed return with nothing
+// in its place is a removal: refused with no sweep, a PANIC sweep or a full one.
+func TestAClauseTheBaseHadIsRefusedLikeAnyOtherInAKeptGuard(t *testing.T) {
 	const (
 		base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
 		head = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t}\n\treturn b\n}\n"
@@ -291,6 +313,16 @@ func TestAClauseTheBaseHadIsNoInsertedCondition(t *testing.T) {
 	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
 	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
 		t.Error("the return removed, yet dropped")
+	}
+	beSweep(t, head, nil, entry{Line: 6, Verdict: caughtByPanic})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause caught by PANIC only, yet dropped")
+	}
+	// A clause with no return is no site, so no sweep holds it: the intended
+	// over-refusal of "every clause counts as an `if` does" (see the nested default).
+	beSweep(t, head, []int{6})
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("a clause no assertion can hold, yet dropped on a full sweep")
 	}
 }
 
@@ -320,8 +352,8 @@ func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T
 
 // A condition inserted into a kept guard whose text the base body already spelled:
 // which copy is the new one cannot be told, so every line with that text must be held
-// by an assertion (bodyedit.go, insertedIn). #119 flip (R3): even every line held is
-// no answer now. In each head the guard's `return b` moved under `b > 0` (or
+// by an assertion (bodyedit.go, insertedConds). #119 flip (R3): even every line held
+// is no answer now. In each head the guard's `return b` moved under `b > 0` (or
 // `b > 1`), so at a=-1, b=-5 the head returns 0 where the base returned b = -5:
 // the refusal narrowed, and every case is reported.
 const (

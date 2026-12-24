@@ -21,6 +21,14 @@ package main
 //   - a record of other bytes, one that cannot be read, or one whose statuses a runner
 //     uses for something else (judgeFile's reading, unchanged).
 //
+// A guard KEPT in the head (its unconditional return went, the refusal now sits
+// elsewhere in the function) falls through: every `if` and every clause inside it is
+// then a gate, the base's own statements too, so the refusal changed what it does.
+// Since #119 (R1, R3) answered() marks no removal kept (no production path sets
+// editSite.kept), so keptGuardHeld refuses at its first guard: such a removal stays
+// refused whatever the sweep says, and is answered only by a true Refusal-Removed
+// trailer. The rule below that guard is unchanged, pinned by direct tests.
+//
 // The sites are those of `-sites all`: a guard whose body holds statements is a
 // [branch] site, visited by that sweep only.
 
@@ -73,20 +81,65 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 // keptGuardHeld says whether r, a base refusal that the head answers only by a
 // refusal of the same body elsewhere in its function, is to be dropped from the
 // removals: it is, unless the head KEPT the guard (same condition, no longer a
-// refusal because its unconditional return went) and inserted conditions into it
-// that a sweep of the head's bytes does not hold by an assertion. The kept guard
-// is not a site itself (it no longer ends in a return): its inserted conditions
-// are, and each must be caught by an assertion, not by PANIC, or the guard falls
-// through on inputs nothing shows to be refused.
+// refusal because its unconditional return went) and the guard holds an `if` or a
+// clause that a sweep of the head's bytes does not hold by an assertion. The kept
+// guard is not a site itself (it no longer ends in a return): the conditions inside
+// it are, all of them, and each must be caught by an assertion, not by PANIC, or the
+// guard falls through on inputs nothing shows to be refused. Since #119 no removal
+// arrives here kept (see the top of this file): the first guard refuses it.
 func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
-	// #119 (R1, R3): answered() no longer produces a kept removal. A base refusal
-	// is answered by another guard of the head only when the new condition is
-	// PROVEN implied by the old one (implies); a guard that merely stayed, its
-	// return gone, whose inserted conditions an assertion holds, did not hand the
-	// refusal to the other guard (`if a < 0 { if verbose { return nil } }` beside
-	// `if c < 0 { return err }`). So nothing is dropped here: whatever arrives is
-	// refused, fail closed.
-	return false
+	if !r.edit.kept {
+		return false
+	}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	// A source that cannot be read judges nothing: the removal stays refused, the
+	// base's as well, though only the head's bytes are judged below.
+	was, err := editRead(source{root: v.root, ref: base}, r.file)
+	if err != nil {
+		return false
+	}
+	now, err := editRead(source{root: v.root, ref: headRef}, r.file)
+	if err != nil {
+		return false
+	}
+	if isGenerated(now) {
+		return true
+	}
+	// The guard is looked for in the head in ANY form, whatever the base had: a
+	// refusal re-spelled as an `if`, a case or a default keeps its condition all the
+	// same. Two guards of the function with that condition cannot be told apart, and
+	// the removal stays refused.
+	line, n := keptForm(r.file, now, r.fn, r.cond)
+	if n > 1 {
+		return false
+	}
+	r.edit.now = line
+	if r.edit.now == 0 {
+		return true // the guard is gone: the sweep of the edited line judges it
+	}
+	// A guard that cannot be told on the base's side (two clauses on its line) stays
+	// refused, as it always was.
+	if _, _, ok := innerIfsOf(r.file, was, r.edit.was, r.cond, "*"); !ok {
+		return false
+	}
+	// EVERY `if` and clause inside the kept guard must be held by an assertion, the
+	// base's own statements too: each ran before the base's unconditional return, and
+	// in the head the guard falls through, so a statement that matches the base's text
+	// has not the base's role. What the base had is no measure of what is new.
+	// keptForm counts the guards of the function alone, but innerIfsOf looks at the
+	// whole file: a guard of the same condition on the same line in another
+	// declaration makes it ambiguous, and the removal stays refused.
+	_, inner, ok := innerIfsOf(r.file, now, r.edit.now, r.cond, "*")
+	if !ok {
+		return false
+	}
+	if len(inner) == 0 {
+		return true // no `if` and no clause in the kept guard: not the shape this answers
+	}
+	return heldByAssertion(v, r.file, now, inner)
 }
 
 // heldByAssertion says whether a sweep recorded for the bytes now of file holds
@@ -111,6 +164,13 @@ func heldByAssertion(v *verdictOf, file string, now []byte, lines []int) bool {
 	return caughtByAssertion(rec, sites, len(plain), lines)
 }
 
+// keptLine is the line of the guard of cond in the function key of file's source
+// src (see keptForm), or 0.
+func keptLine(file string, src []byte, key, cond string) int {
+	line, _ := keptForm(file, src, key, cond)
+	return line
+}
+
 // clausesOf is the case and default clauses of the expression switches under n whose
 // condition, as guards.go forms it, is cond.
 func clausesOf(fset *token.FileSet, n ast.Node, cond string) []*ast.CaseClause {
@@ -126,6 +186,33 @@ func clausesOf(fset *token.FileSet, n ast.Node, cond string) []*ast.CaseClause {
 		return true
 	})
 	return out
+}
+
+// keptForm is the line of the guard of cond in the function key of file's source src,
+// in ANY form (an `if`, a case or a default whose clauseCond is cond), and how many
+// there are: line is 0 when none is, and the caller refuses when more than one is.
+func keptForm(file string, src []byte, key, cond string) (line, n int) {
+	fset := token.NewFileSet()
+	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
+	if err != nil {
+		return 0, 0
+	}
+	for _, d := range f.Decls {
+		if fd, is := d.(*ast.FuncDecl); is && fd.Body != nil && funcKey(fd) == key {
+			ast.Inspect(fd.Body, func(x ast.Node) bool {
+				if ifs, is := x.(*ast.IfStmt); is && norm(fset, ifs.Cond) == cond {
+					line = fset.PositionFor(ifs.Pos(), false).Line
+					n++
+				}
+				return true
+			})
+			for _, cc := range clausesOf(fset, fd.Body, cond) {
+				line = fset.PositionFor(cc.Pos(), false).Line
+				n++
+			}
+		}
+	}
+	return line, n
 }
 
 // caughtByAssertion says whether every one of lines is a site of the swept bytes
@@ -171,16 +258,10 @@ func countOf(conds []string, c string) int {
 // that text is inserted, since which copy is the new one cannot be told and each
 // must be held by an assertion; when it holds it no more often, none is. That
 // over-refusal on a duplicated text is intended. ok is false when either guard is
-// not found, or when nothing was inserted.
+// not found, or when nothing was inserted. The caller checks by bodyKept that no
+// statement of the base's body went missing, which the text of a condition alone
+// does not show.
 func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
-	lines, found := insertedIn(r, was, now)
-	return lines, found && len(lines) > 0
-}
-
-// insertedIn is insertedConds with "no guard found" told apart from "nothing
-// inserted": found is false when either side has no single guard of r.cond at its
-// line, in the form r.clause names (see guardStmts).
-func insertedIn(r removal, was, now []byte) (lines []int, found bool) {
 	oldConds, _, ok1 := innerIfsOf(r.file, was, r.edit.was, r.cond, r.clause)
 	newConds, newLines, ok2 := innerIfsOf(r.file, now, r.edit.now, r.cond, r.clause)
 	if !ok1 || !ok2 {
@@ -191,7 +272,7 @@ func insertedIn(r removal, was, now []byte) (lines []int, found bool) {
 			lines = append(lines, newLines[i])
 		}
 	}
-	return lines, true
+	return lines, len(lines) > 0
 }
 
 // guardAt is the first `if` of f that starts on line with the condition cond, or nil.
@@ -207,9 +288,28 @@ func guardAt(fset *token.FileSet, f *ast.File, line int, cond string) *ast.IfStm
 }
 
 // guardStmts is the statements of the body of the guard of cond that starts on line
-// in f: of the `if`, or, when clause is "case" or "default", of the clause. ok is
-// false when there is none, or, for a clause, more than one.
+// in f: of the `if`, or, when clause is "case" or "default", of the clause; "*" is
+// any of the three, whatever form the guard has. ok is false when there is none, or,
+// for a clause or "*", more than one.
 func guardStmts(fset *token.FileSet, f *ast.File, line int, cond, clause string) (list []ast.Stmt, ok bool) {
+	if clause == "*" {
+		var lists [][]ast.Stmt
+		ast.Inspect(f, func(n ast.Node) bool {
+			if ifs, is := n.(*ast.IfStmt); is && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {
+				lists = append(lists, ifs.Body.List)
+			}
+			return true
+		})
+		for _, cc := range clausesOf(fset, f, cond) {
+			if fset.PositionFor(cc.Pos(), false).Line == line {
+				lists = append(lists, cc.Body)
+			}
+		}
+		if len(lists) != 1 {
+			return nil, false
+		}
+		return lists[0], true
+	}
 	if clause == "" {
 		if guard := guardAt(fset, f, line, cond); guard != nil {
 			return guard.Body.List, true
@@ -312,7 +412,7 @@ func innerIfs(file string, src []byte, line int, cond string) (conds []string, l
 }
 
 // innerIfsOf is innerIfs for the guard that is the clause "case" or "default" of a
-// switch when clause says so.
+// switch when clause says so ("*": whichever form the guard has).
 func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds []string, lines []int, ok bool) {
 	fset := token.NewFileSet()
 	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
