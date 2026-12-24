@@ -309,7 +309,7 @@ func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T
 
 // A condition inserted into a kept guard whose text the base body already spelled:
 // which copy is the new one cannot be told, so every line with that text must be held
-// by an assertion (bodyedit.go, insertedIn).
+// by an assertion (bodyedit.go, keptGuardHeld).
 const (
 	dupIfBase     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tb++\n\t\t}\n\t\treturn b\n\t}\n\treturn 0\n}\n"
 	dupIfHead     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tif b > 0 {\n\t\t\t\tb++\n\t\t\t}\n\t\t\treturn b\n\t\t}\n\t}\n\treturn 0\n}\n"

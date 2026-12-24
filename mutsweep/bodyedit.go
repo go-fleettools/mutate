@@ -266,7 +266,7 @@ func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 			lines = append(lines, newLines[i])
 		}
 	}
-	return lines, len(lines) > 0
+	return lines, true
 }
 
 // guardAt is the first `if` of f that starts on line with the condition cond, or nil.
@@ -428,15 +428,10 @@ func innerIfsOf(file string, src []byte, line int, cond, clause string) (conds [
 				// by a return. A clause that is no site is then not held by an
 				// assertion, and the removal stays refused (an intended over-refusal).
 				for _, st := range n.Body.List {
-					cc, isClause := st.(*ast.CaseClause)
-					key := ""
-					if isClause {
-						key = clauseCond(fset, n, cc)
-					}
-					if key == "" {
-						found = false // a clause that cannot be keyed judges nothing
-						continue
-					}
+					// The parser puts only clauses in a switch body (parseSwitchStmt)
+					// and clauseCond is never empty (TestClauseCondIsNeverEmpty).
+					cc := st.(*ast.CaseClause)
+					key := clauseCond(fset, n, cc)
 					line := fset.PositionFor(cc.Pos(), false).Line
 					conds = append(conds, "case\x00"+key)
 					lines = append(lines, line)
