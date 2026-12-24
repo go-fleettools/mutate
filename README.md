@@ -969,6 +969,26 @@ are no part of it.
   except when `verbose` holds, and passes once a test asserts what `verbose`
   changes. What the gate proves is that the new path is tested, not that it is
   wanted; that is the reviewer's question.
+* A guard **kept** whose refusal returns **another error** (a `%w` added for a
+  sentinel) is not a removal either, when the head still has exactly one guard of
+  that condition, a refusal ending in a `return`, and a sweep of the head's own
+  bytes holds the guard line by an assertion. Only what is listed here may
+  change: a result of that `return` which is, before and after, a call of
+  `fmt.Errorf` or `errors.New` (as the file imports them), the new call taking
+  literals, names or selectors, and keeping every other argument of the old one
+  once, in order (in a function with a `defer`, which could recover its panic, a
+  selector counts as such an argument). Everything else in the function is token
+  for token the same, and it names no result. Any other changed
+  result, statement or surrounding condition stays refused, as do a catch by panic
+  only, a hang, and a stale or missing record. It is a declared change of
+  behaviour, visible in the diff. The rule judges the guard, not what is done with
+  the error it returns: a caller that filters it, including the function around a
+  guard written in a closure, is outside its scope, and so are the `Error`,
+  `String` or `Format` methods `fmt` runs on a newly passed name. `fmt` recovers
+  a panic of such a method but not one raised again while printing that panic,
+  which a `defer` of the function could then recover. Only the function's own
+  `defer` statements are looked for: a helper that recovers around a closure
+  holding the guard is not seen, even in the same file.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 

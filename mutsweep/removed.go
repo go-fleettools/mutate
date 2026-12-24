@@ -1863,7 +1863,7 @@ func mergeSwept(gone, swept []removal) []removal {
 // dropped here, is a refusal of its own that this answer does not excuse.
 func answerThenMerge(v *verdictOf, base string, worktree bool, gone, swept []removal) []removal {
 	gone = slices.DeleteFunc(gone, func(r removal) bool {
-		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r)
+		return bodyEditCaught(v, base, worktree, r) || keptGuardHeld(v, base, worktree, r) || refusalValueChanged(v, base, worktree, r)
 	})
 	return mergeSwept(gone, swept)
 }
