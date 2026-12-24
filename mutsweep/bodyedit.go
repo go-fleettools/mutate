@@ -266,7 +266,7 @@ func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
 			lines = append(lines, newLines[i])
 		}
 	}
-	return lines, true
+	return lines, len(lines) > 0
 }
 
 // guardAt is the first `if` of f that starts on line with the condition cond, or nil.
