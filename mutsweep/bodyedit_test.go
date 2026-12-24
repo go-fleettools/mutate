@@ -447,9 +447,6 @@ func TestBodyEditHoldsOnlyWhatABuildAndASiteCanAnswer(t *testing.T) {
 
 func TestBodyEditHelpersAnswerWhatTheyCannotParseOrFind(t *testing.T) {
 	bad := []byte("package g\n\nfunc F( {\n")
-	if got := keptLine("f.go", bad, "F", "a < 0"); got != 0 {
-		t.Errorf("keptLine of an unparsable file = %d", got)
-	}
 	if _, _, ok := innerIfs("f.go", bad, 4, "a < 0"); ok {
 		t.Error("innerIfs of an unparsable file found a guard")
 	}
@@ -580,9 +577,6 @@ func TestAParseErrorOfTheGuardSourcesIsNoGuard(t *testing.T) {
 	parseSource = func(fset *token.FileSet, name string, src any, mode parser.Mode) (*ast.File, error) {
 		f, _ := old(fset, name, src, mode)
 		return f, errors.New("forced parse error")
-	}
-	if got := keptLine("f.go", []byte(beTriHead), "T", "hasTestMain(dir)"); got != 0 {
-		t.Errorf("keptLine on a parse error = %d", got)
 	}
 	if _, _, ok := innerIfs("f.go", []byte(beHead), 4, "a < 0"); ok {
 		t.Error("innerIfs found a guard on a parse error")

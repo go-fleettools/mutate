@@ -70,3 +70,19 @@ func TestClauseCondIsNeverEmpty(t *testing.T) {
 		})
 	}
 }
+
+// A switch inside a guard lists every one of its clauses as a condition, keyed as
+// caseGuards keys them, with the line each clause starts on.
+func TestInnerIfsListsEveryClauseOfASwitchInTheGuard(t *testing.T) {
+	const src = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch b {\n\t\tcase 1:\n\t\t\treturn 1\n\t\tdefault:\n\t\t}\n\t\treturn 2\n\t}\n\treturn 0\n}\n"
+	conds, lines, ok := innerIfs("f.go", []byte(src), 4, "a < 0")
+	want := []string{"case\x00b == 1", "case\x00!(b == 1)"}
+	if !ok || len(conds) != len(want) || len(lines) != 2 || lines[0] != 6 || lines[1] != 8 {
+		t.Fatalf("innerIfs = %q %v %v, want %q [6 8] true", conds, lines, ok, want)
+	}
+	for i := range want {
+		if conds[i] != want[i] {
+			t.Errorf("clause %d = %q, want %q", i, conds[i], want[i])
+		}
+	}
+}

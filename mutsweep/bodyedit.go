@@ -111,13 +111,6 @@ func heldByAssertion(v *verdictOf, file string, now []byte, lines []int) bool {
 	return caughtByAssertion(rec, sites, len(plain), lines)
 }
 
-// keptLine is the line of the guard of cond in the function key of file's source
-// src (see keptForm), or 0.
-func keptLine(file string, src []byte, key, cond string) int {
-	line, _ := keptForm(file, src, key, cond)
-	return line
-}
-
 // clausesOf is the case and default clauses of the expression switches under n whose
 // condition, as guards.go forms it, is cond.
 func clausesOf(fset *token.FileSet, n ast.Node, cond string) []*ast.CaseClause {
@@ -133,33 +126,6 @@ func clausesOf(fset *token.FileSet, n ast.Node, cond string) []*ast.CaseClause {
 		return true
 	})
 	return out
-}
-
-// keptForm is the line of the guard of cond in the function key of file's source src,
-// in ANY form (an `if`, a case or a default whose clauseCond is cond), and how many
-// there are: line is 0 when none is, and the caller refuses when more than one is.
-func keptForm(file string, src []byte, key, cond string) (line, n int) {
-	fset := token.NewFileSet()
-	f, err := parseSource(fset, path.Clean(file), src, parser.ParseComments)
-	if err != nil {
-		return 0, 0
-	}
-	for _, d := range f.Decls {
-		if fd, is := d.(*ast.FuncDecl); is && fd.Body != nil && funcKey(fd) == key {
-			ast.Inspect(fd.Body, func(x ast.Node) bool {
-				if ifs, is := x.(*ast.IfStmt); is && norm(fset, ifs.Cond) == cond {
-					line = fset.PositionFor(ifs.Pos(), false).Line
-					n++
-				}
-				return true
-			})
-			for _, cc := range clausesOf(fset, fd.Body, cond) {
-				line = fset.PositionFor(cc.Pos(), false).Line
-				n++
-			}
-		}
-	}
-	return line, n
 }
 
 // caughtByAssertion says whether every one of lines is a site of the swept bytes
@@ -207,18 +173,16 @@ func countOf(conds []string, c string) int {
 // over-refusal on a duplicated text is intended. ok is false when either guard is
 // not found, or when nothing was inserted.
 func insertedConds(r removal, was, now []byte) (lines []int, ok bool) {
-	lines, found := insertedIn(r, was, now, r.clause)
+	lines, found := insertedIn(r, was, now)
 	return lines, found && len(lines) > 0
 }
 
 // insertedIn is insertedConds with "no guard found" told apart from "nothing
 // inserted": found is false when either side has no single guard of r.cond at its
-// line. form is how the guard is looked for (see guardStmts): "*" takes an `if`, a
-// case or a default, whichever the side holds, so that a guard re-spelled in another
-// form is compared by the conditions of its body all the same.
-func insertedIn(r removal, was, now []byte, form string) (lines []int, found bool) {
-	oldConds, _, ok1 := innerIfsOf(r.file, was, r.edit.was, r.cond, form)
-	newConds, newLines, ok2 := innerIfsOf(r.file, now, r.edit.now, r.cond, form)
+// line, in the form r.clause names (see guardStmts).
+func insertedIn(r removal, was, now []byte) (lines []int, found bool) {
+	oldConds, _, ok1 := innerIfsOf(r.file, was, r.edit.was, r.cond, r.clause)
+	newConds, newLines, ok2 := innerIfsOf(r.file, now, r.edit.now, r.cond, r.clause)
 	if !ok1 || !ok2 {
 		return nil, false
 	}
@@ -243,28 +207,9 @@ func guardAt(fset *token.FileSet, f *ast.File, line int, cond string) *ast.IfStm
 }
 
 // guardStmts is the statements of the body of the guard of cond that starts on line
-// in f: of the `if`, or, when clause is "case" or "default", of the clause; "*" is
-// any of the three, whatever form the guard has. ok is false when there is none, or,
-// for a clause or "*", more than one.
+// in f: of the `if`, or, when clause is "case" or "default", of the clause. ok is
+// false when there is none, or, for a clause, more than one.
 func guardStmts(fset *token.FileSet, f *ast.File, line int, cond, clause string) (list []ast.Stmt, ok bool) {
-	if clause == "*" {
-		var lists [][]ast.Stmt
-		ast.Inspect(f, func(n ast.Node) bool {
-			if ifs, is := n.(*ast.IfStmt); is && fset.PositionFor(ifs.Pos(), false).Line == line && norm(fset, ifs.Cond) == cond {
-				lists = append(lists, ifs.Body.List)
-			}
-			return true
-		})
-		for _, cc := range clausesOf(fset, f, cond) {
-			if fset.PositionFor(cc.Pos(), false).Line == line {
-				lists = append(lists, cc.Body)
-			}
-		}
-		if len(lists) != 1 {
-			return nil, false
-		}
-		return lists[0], true
-	}
 	if clause == "" {
 		if guard := guardAt(fset, f, line, cond); guard != nil {
 			return guard.Body.List, true

@@ -19,6 +19,7 @@ const (
 	cbZC1     = "package g\n\nfunc Z(g func() error) error {\n\terr := g()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	cbZC2     = "package g\n\nimport \"errors\"\n\nfunc Z(g func() error) error {\n\terr := g()\n\tif err != nil {\n\t\treturn errors.New(\"z\")\n\t}\n\treturn nil\n}\n"
 	cbRetErr  = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n"
+	cbLogged  = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\tprintln(\"f failed\")\n\t\treturn err\n\t}\n\treturn nil\n}\n"
 	cbSwallow = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\tprintln(\"f failed\")\n\t\treturn nil\n\t}\n\treturn nil\n}\n"
 	cbNoRet   = "package g\n\nfunc Run(f func() error, x int) error {\n\terr := f()\n\tif err != nil {\n\t\tprintln(\"f failed\")\n\t}\n\treturn nil\n}\n"
 	cbOtherFn = "package g\n\nfunc Run(f func() error, x int) error {\n\t_ = f()\n\treturn other(x)\n}\n\nfunc other(x int) error {\n\terr := probe(x)\n\tif err != nil {\n\t\treturn nil\n\t}\n\treturn nil\n}\n\nfunc probe(int) error { return nil }\n"
@@ -27,6 +28,12 @@ const (
 // cbPush commits each step on a fresh repo, sweeping every file that holds a refusal
 // and recording a clean sweep of it, then judges the push and runs the hook.
 func cbPush(t *testing.T, steps ...map[string]string) (removed []string, code int) {
+	t.Helper()
+	return cbSay(t, cbRepo(t, steps...))
+}
+
+// cbRepo is the repo cbPush judges.
+func cbRepo(t *testing.T, steps ...map[string]string) string {
 	t.Helper()
 	work := ciRepo(t)
 	for _, files := range steps {
@@ -43,7 +50,7 @@ func cbPush(t *testing.T, steps ...map[string]string) (removed []string, code in
 			}
 		}
 	}
-	return cbSay(t, work)
+	return work
 }
 
 func cbSay(t *testing.T, work string) ([]string, int) {
@@ -97,6 +104,28 @@ func TestAChainAcrossFilesByConditionIsRefused(t *testing.T) {
 	removed, code := cbPush(t, map[string]string{"n.go": sbOne},
 		map[string]string{"n.go": cbNoGuard, "z.go": cbZC1},
 		map[string]string{"z.go": cbZC2})
+	cbRefused(t, removed, code, "n.go:Run")
+}
+
+// A -> A' -> nothing in one function: the second commit keeps the condition and the
+// returns of the first (sameReturns) around a new statement, the third drops it. The
+// copy of the first commit is taken over by the second: the ledger finds ONE
+// refusal gone, not two copies of it (the verdict prints a removal once per text,
+// which would hide the second; the ledger is asked directly).
+func TestAChainOfTheSameReturnsIsOneRemoval(t *testing.T) {
+	work := cbRepo(t, map[string]string{"n.go": cbRetErr}, map[string]string{"n.go": cbLogged}, map[string]string{"n.go": cbNoGuard})
+	root, base, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := sweptRemovals(root, base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].String() != "n.go:Run  if err != nil" {
+		t.Fatalf("ledger removals = %v, want the one refusal the chain ends in", got)
+	}
+	removed, code := cbSay(t, work)
 	cbRefused(t, removed, code, "n.go:Run")
 }
 

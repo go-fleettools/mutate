@@ -33,6 +33,11 @@ func TestImpliesProvesOnlyWhatItCanProve(t *testing.T) {
 		{"x > 5", "x != 7", false},
 		{"x != 3", "x >= 0", false},
 		{"0 > x", "x < 1", true},
+		// The constant on the left flips every operator, not only >.
+		{"0 < x", "x > -1", true},
+		{"0 <= x", "x > -1", true},
+		{"0 >= x", "x < 1", true},
+		{"0 < x", "x < 1", false},
 		{"x < -1", "x < 0", true},
 		{"s.n < 0", "s.n <= 0", true},
 		{"(x < 0)", "x <= 0", true},

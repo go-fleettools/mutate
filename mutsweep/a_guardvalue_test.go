@@ -97,6 +97,9 @@ func TestSameReturnsAnswersTheValueOnBothSidesOfItsGuard(t *testing.T) {
 		{"an extra return is a path that no longer refuses", `return 0, err`, `if err != nil { return 0, err }; return 0, err`, false},
 		{"a reassigned name makes the tokens of the return say nothing", `return 0, err`, `err = nil; return 0, err`, false},
 		{"a name incremented or addressed is reassigned too", `return x, err`, `x++; return x, err`, false},
+		{"a range value assigned to the name reassigns it", `return 0, err`, `for _, err = range []error{nil} {}; return 0, err`, false},
+		{"a name whose address is taken may be written through it", `return 0, err`, `println(&err); return 0, err`, false},
+		{"a range with no key nor value reassigns nothing", `return 0, err`, `for range 3 {}; return 0, err`, true},
 		// Past the guard.
 		{"the same return answers", `return 0, err`, `return 0, err`, true},
 		{"a return that gained a zero result at the left answers", `return err`, `return nil, err`, true},
