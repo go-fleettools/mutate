@@ -210,6 +210,35 @@ func TestAKeptGuardTheBaseOrTheHeadCannotTellApartStaysRefused(t *testing.T) {
 	}
 }
 
+// A guard the head cannot tell apart from another of the same condition ACROSS
+// declarations (one line holds F's guard and G's) is not found in F alone, but the
+// whole file is ambiguous at that line: the removal stays refused. The control puts
+// the two on separate lines, where the guard is found and its inner gate, held by a
+// PANIC only, is refused too.
+func TestAKeptGuardAmbiguousAcrossDeclarationsInTheHeadStaysRefused(t *testing.T) {
+	const base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
+	for name, tc := range map[string]struct {
+		head  string
+		lines []int
+	}{
+		"one line for both guards": {"package g\n\nfunc F(a, b int) int { if a < 0 { if b > 0 { return 1 } }; return b }; func G(a int) int { if a < 0 { a++ }; return a }\n", []int{3}},
+		"separate lines":           {"package g\n\nfunc G(a int) int { if a < 0 { a++ }; return a }\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn b\n}\n", []int{6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := beRepo(t, base, tc.head)
+			_, b, err := hookBaseOf(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := removal{file: "f.go", fn: "F", cond: "a < 0", changed: true, edit: editSite{was: 4, kept: true}}
+			beSweep(t, tc.head, nil, entry{Line: tc.lines[0], Verdict: caughtByPanic})
+			if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+				t.Error("an ambiguous or unheld kept guard, yet dropped")
+			}
+		})
+	}
+}
+
 // A condition inserted into a kept guard as a nested switch clause is an inserted
 // condition like an `if`: judged through judge(), a PANIC-only sweep of it leaves the
 // removal reported (or the clause refused), a full by-value sweep drops it.

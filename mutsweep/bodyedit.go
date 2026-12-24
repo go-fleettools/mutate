@@ -127,9 +127,13 @@ func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	// base's own statements too: each ran before the base's unconditional return, and
 	// in the head the guard falls through, so a statement that matches the base's text
 	// has not the base's role. What the base had is no measure of what is new.
-	// The guard is found: keptForm just told it, the one of its condition in the
-	// function, on the line it gave, in bytes that parsed.
-	_, inner, _ := innerIfsOf(r.file, now, r.edit.now, r.cond, "*")
+	// keptForm counts the guards of the function alone, but innerIfsOf looks at the
+	// whole file: a guard of the same condition on the same line in another
+	// declaration makes it ambiguous, and the removal stays refused.
+	_, inner, ok := innerIfsOf(r.file, now, r.edit.now, r.cond, "*")
+	if !ok {
+		return false
+	}
 	if len(inner) == 0 {
 		return true // no `if` and no clause in the kept guard: not the shape this answers
 	}
