@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
@@ -49,7 +50,22 @@ func TestTheReflogOfATipGitCannotReadIsUnread(t *testing.T) {
 
 // The commits a tip holds beyond the default branch.
 func TestTheCommitsATipHoldsGitCannotListIsUnread(t *testing.T) {
-	ltRefuse(t, func(a []string) bool { return a[0] == "rev-list" && slices.Contains(a, "-n") })
+	// has asks it on the standard input (gitFed), after the same reads.
+	old := gitFed
+	t.Cleanup(func() { gitFed = old })
+	// ltRefuse calls its pick only once its own control read is over.
+	armed, asked := false, 0
+	gitFed = func(dir, in string, args ...string) ([]byte, error) {
+		if armed && args[0] == "rev-list" {
+			asked++
+			return nil, errors.New("git said no")
+		}
+		return old(dir, in, args...)
+	}
+	ltRefuse(t, func([]string) bool { armed = true; return false })
+	if asked != 1 {
+		t.Errorf("the tips were asked %d times, want 1", asked)
+	}
 }
 
 // The files those commits touched.

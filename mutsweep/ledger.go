@@ -62,7 +62,8 @@ package main
 // whatever their number, because every rebase of a branch drops all its commits
 // once more (the third review of #57: 24 commits rebased ten times were UNREAD):
 // a `rev-list` and a `log` per hundred of them, and ONE `cat-file --batch-check`
-// for all their files (drops). Only a dropped commit that holds a swept guard the
+// for all their files (drops). Which of them a remote-tracking tip holds is one
+// `rev-list --stdin` per tip (has). Only a dropped commit that holds a swept guard the
 // head and the base both lack costs more: a `merge-base` per commit its line of
 // dropped commits started from, and the upstream commits that touched that file
 // since (upstream). It is bounded by maxWork processes and maxLook lookups, far
@@ -595,6 +596,7 @@ type trees struct {
 	work    int                 // the git processes started
 	tip     string              // the commit of the remote's default branch
 	parents map[string][]string // of each commit the head, the base and tip do not reach
+	loose   []string            // the dropped commits (droppedCommits)
 	from    map[string]string   // commit -> its merge base with the base
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
 	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
@@ -931,17 +933,31 @@ func (t *trees) tipsOf(ref string) ([]*remoteTip, error) {
 	return tips, nil
 }
 
-// has says whether the tip holds the commit rev. Only that is asked of git, never
-// the list of every commit the tip holds.
+// has says whether the tip holds the commit rev, a full object id. Every dropped
+// commit is asked about by ONE git process per tip, whose answer is kept (one per
+// commit and tip was 1008 of the 1419 reads of a 21-commit push, and UNREAD): git
+// lists what the commits asked reach and the tip does not, so a commit it does
+// not list is held. It never lists every commit the tip holds, and a commit or a
+// tip git cannot read is an error.
 func (tip *remoteTip) has(t *trees, rev string) (bool, error) {
 	if held, known := tip.holds[rev]; known {
 		return held, nil
 	}
-	out, err := t.git("rev-list", "-n", "1", "--end-of-options", tip.sha+".."+rev, "--")
+	ask := append([]string{rev}, t.loose...)
+	if t.work++; t.work > maxWork {
+		return false, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	out, err := gitFed(t.root, strings.Join(ask, "\n")+"\n^"+tip.sha+"\n", "rev-list", "--stdin")
 	if err != nil {
 		return false, err
 	}
-	tip.holds[rev] = strings.TrimSpace(string(out)) == ""
+	without := map[string]bool{}
+	for _, c := range strings.Fields(string(out)) {
+		without[c] = true
+	}
+	for _, c := range ask {
+		tip.holds[c] = !without[c]
+	}
 	return tip.holds[rev], nil
 }
 
@@ -1624,6 +1640,7 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 			}
 		}
 	}
+	t.loose = out
 	return out, nil
 }
 
