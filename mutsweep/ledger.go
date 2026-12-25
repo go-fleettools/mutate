@@ -15,10 +15,12 @@ package main
 //  3. An entry COUNTS only while a tree the push held has, in one function, more
 //     copies of its content than base has there. The trees are those of the commits
 //     of base..HEAD, and of the commits THIS BRANCH was at, by its reflog, that an
-//     amend, a reset or a rebase took out of the push (droppedCommits), each read
-//     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
-//     reach a commit, are never asked. Anything else (a draft never committed,
-//     another branch's guard) removes nothing.
+//     amend, a reset or a rebase took out of the push (droppedCommits), each, of
+//     either kind, read over what it started from: a copy the default branch held
+//     in that function at that start, or since, is not the branch's (upstream). A
+//     commit upstream reaches is never one of them. Which commit an entry was
+//     swept at, and which refs reach a commit, are never asked. Anything else (a
+//     draft never committed, another branch's guard) removes nothing.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -63,9 +65,10 @@ package main
 // once more (the third review of #57: 24 commits rebased ten times were UNREAD):
 // a `rev-list` and a `log` per hundred of them, and ONE `cat-file --batch-check`
 // for all their files (drops). Which of them a remote-tracking tip holds is one
-// `rev-list --stdin` per tip (has). Only a dropped commit that holds a swept guard the
-// head and the base both lack costs more: a `merge-base` per commit its line of
-// dropped commits started from, and the upstream commits that touched that file
+// `rev-list --stdin` per tip (has). Only a commit that holds a swept guard the
+// head and the base both lack costs more: a `merge-base` per set of commits its
+// line started from (none for a commit of the push that reaches the base), and
+// the upstream commits that touched that file
 // since (upstream). It is bounded by maxWork processes and maxLook lookups, far
 // under the hook's timeout; a push over a bound is UNREAD. The ledger is never
 // pruned: an old entry costs a map key and no git process.
@@ -118,10 +121,11 @@ package main
 //     looked up in a dropped commit: UNREAD as well.
 //   - a dropped commit is read over the files the dropped commits CHANGED: a file
 //     none of them touched is as the upstream commit they started from left it.
-//   - a copy a dropped commit holds, and that UPSTREAM held in the same function at
-//     the commit it started from or since, is upstream's: a branch squash-merged,
-//     then reset to a main that deleted the guard, removed nothing. A branch that
-//     re-adds such a guard in a commit of its push holds it again.
+//   - a copy a commit holds, dropped or of the push, and that UPSTREAM held in the
+//     same function at the commit it started from or since, is upstream's: a branch
+//     squash-merged, then reset to a main that deleted the guard, removed nothing,
+//     nor did one whose commit predates main moving it. A branch that re-adds such
+//     a guard in a commit started from the base of today holds it again.
 //   - a build constraint is evaluated for every GOOS/GOARCH pair, with and without
 //     cgo, under the gc toolchain, every go1.N set and NO custom tag: a file behind
 //     a custom tag holds no copy, a guard moved there is a removal, and a guard
@@ -596,8 +600,9 @@ type trees struct {
 	work    int                 // the git processes started
 	tip     string              // the commit of the remote's default branch
 	parents map[string][]string // of each commit the head, the base and tip do not reach
+	kept    map[string][]string // of each commit of base..HEAD
 	loose   []string            // the dropped commits (droppedCommits)
-	from    map[string]string   // commit -> its merge base with the base
+	from    map[string]string   // commit, or the edges of a kept one -> its start
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
 	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
 	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
@@ -703,18 +708,26 @@ func (t *trees) drops(revs []string) ([]state, error) {
 	return sts, nil
 }
 
-// start is the commit of the base's history that the dropped commit rev started
-// from: its merge base with upstream's tip, or "" when they share no commit (or
-// git cannot say: everything the commit holds then counts). It is asked
-// once per line of dropped commits: every commit a rebase picked leaves upstream
-// at the same commit, which is all it has in common with the base.
+// start is the commit of the base's history that the commit rev, dropped or of
+// base..HEAD, started from: its merge base with upstream's tip, or "" when they
+// share no commit (or git cannot say: everything the commit holds then counts).
+// It is asked once per set of commits a line leaves what is walked at (the
+// dropped commits, or base..HEAD): every commit a rebase picked leaves upstream
+// at the same commit, which is all it has in common with the base. A commit of
+// base..HEAD that reaches the base itself started from it, and costs no git
+// process.
 func (t *trees) start(rev, base string) (string, error) {
+	parents := t.parents
+	_, kept := t.kept[rev]
+	if kept {
+		parents = t.kept
+	}
 	edge, seen := map[string]bool{}, map[string]bool{rev: true}
 	for todo := []string{rev}; len(todo) > 0; {
 		c := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
-		for _, p := range t.parents[c] {
-			if _, loose := t.parents[p]; !loose {
+		for _, p := range parents[c] {
+			if _, inside := parents[p]; !inside {
 				edge[p] = true
 			} else if !seen[p] {
 				seen[p] = true
@@ -722,11 +735,18 @@ func (t *trees) start(rev, base string) (string, error) {
 			}
 		}
 	}
-	of := rev
-	if len(edge) == 1 {
-		of = slices.Collect(maps.Keys(edge))[0]
+	if kept && edge[base] {
+		return base, nil
 	}
-	if from, known := t.from[of]; known {
+	// The edges say all there is to say of the start: they are the key.
+	of, key := rev, strings.Join(slices.Sorted(maps.Keys(edge)), " ")
+	switch len(edge) {
+	case 0:
+		key = rev
+	case 1:
+		of = key
+	}
+	if from, known := t.from[key]; known {
 		return from, nil
 	}
 	out, err := t.git("merge-base", of, t.tip)
@@ -734,20 +754,21 @@ func (t *trees) start(rev, base string) (string, error) {
 		return "", err
 	}
 	// No common commit is no start: all the commit holds counts.
-	t.from[of] = ""
+	t.from[key] = ""
 	if err == nil {
-		t.from[of] = strings.TrimSpace(string(out))
+		t.from[key] = strings.TrimSpace(string(out))
 	}
-	return t.from[of], nil
+	return t.from[key], nil
 }
 
 // upstream is the most copies of the content id that the function fn held in the
-// base's OWN history since the dropped commit rev started from it: at that start,
-// and at each upstream commit that touched the file since. Such a copy is not the
-// branch's: the dropped commit took it from upstream, or upstream took it in (a
+// base's OWN history since the commit rev started from it: at that start, and at
+// each upstream commit that touched the file since. Such a copy is not the
+// branch's: the commit took it from upstream, or upstream took it in (a
 // squash-merge) and deleted it by a change of its own. The base's history is not
-// the pusher's to write, and a dropped commit that started from the base of today
-// has none: an amend, or a reset to the base, is answered by nothing here.
+// the pusher's to write, and a commit that started from the base of today has
+// none: an amend, a reset to the base, or a later commit of the branch is
+// answered by nothing here.
 func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 	from, err := t.start(rev, base)
 	if err != nil {
@@ -1715,15 +1736,22 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
-	revs, err := gitOut(root, "rev-list", "--end-of-options", base+"..HEAD")
+	revs, err := gitOut(root, "rev-list", "--parents", "--end-of-options", base+"..HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
-	commits := strings.Fields(string(revs)) // newest first
+	var commits []string // newest first
+	kept := map[string][]string{}
+	for _, line := range strings.Split(string(revs), "\n") {
+		if c := strings.Fields(line); len(c) > 0 {
+			commits = append(commits, c[0])
+			kept[c[0]] = c[1:]
+		}
+	}
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}, owns: map[string]state{}}
+	t := &trees{root: root, files: files, kept: kept, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}, owns: map[string]state{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
@@ -1824,21 +1852,30 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					}
 				}
 				n := len(top) - max(here, len(was[fn][id]))
-				if n > lacks && i >= len(commits) {
-					// A dropped commit made before a rebase started from the base of ITS
-					// day: what upstream held there, or took in and deleted since, is no
-					// removal of this push. Asked only of a commit that lacks something.
-					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
+				if n > lacks {
+					// A commit made before a rebase, or before the branch merged the
+					// default branch, started from the base of ITS day: what upstream held
+					// there, or took in and deleted since, is no removal of this push.
+					// Asked only of a commit that lacks something.
+					var rev string
+					if i < len(commits) {
+						rev = commits[i]
+					} else {
+						rev = loose[i-len(commits)]
+					}
+					up, err := t.upstream(rev, base, fn, id)
 					if err != nil {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
-					// What a pushed commit removed was judged by that push.
-					gone, err := t.pushed(loose[i-len(commits)], moves, base, fn, id)
-					if err != nil {
-						return unread(err)
+					if i >= len(commits) {
+						// What a pushed commit removed was judged by that push.
+						gone, err := t.pushed(rev, moves, base, fn, id)
+						if err != nil {
+							return unread(err)
+						}
+						n -= gone
 					}
-					n -= gone
 				}
 				if n > lacks {
 					most, lacks, when = st, n, i

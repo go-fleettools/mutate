@@ -931,6 +931,12 @@ are no part of it.
   a commit is never asked: a backup branch, a tag or a stash hides nothing. A
   draft no commit held and a guard of another unmerged branch of the same clone
   remove nothing.
+* Each of those commits, still in the push or taken out of it, is read **over
+  what it started from**: a copy the default branch held in that function at
+  that commit, or in a later commit up to the base, is not the branch's. So a
+  guard the default branch moved or edited after a branch commit was made, and
+  which the branch then merged, is no removal of the branch. A copy the branch
+  added beyond the default branch's is still its own.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
