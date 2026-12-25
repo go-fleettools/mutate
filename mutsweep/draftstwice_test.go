@@ -103,7 +103,16 @@ var (
 )
 
 // End to end: the three committed forms, each swept, around the base's own guard.
-func TestARefusalWrittenThreeWaysAroundABaseGuardRemovesNothing(t *testing.T) {
+//
+// #119: this test used to assert that the push removes nothing. The head's
+// `if tok.Has("exp") { if _, ok := tok.Expiry(); !ok {...} }` answered the lost
+// `if !ok && tok.Has("exp")` by body alone, but its `ok` is a DIFFERENT binding,
+// from a second call to Expiry(): they are equivalent only if Expiry is pure, which
+// the gate cannot prove from syntax. The loss is reported (nothing else is lost:
+// `if !ok` is the base's own guard, kept, and the nested form is answered by the
+// head's `if tok.Has("exp")` of the same condition), and a true per-condition
+// Refusal-Removed trailer is the way through.
+func TestARefusalWrittenThreeWaysAroundABaseGuardIsOneRemovalAnsweredByItsTrailer(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := removalRepo(t, map[string]string{"verifier.go": oidcCheckBase}, map[string]string{"h.go": "package g\n"})
 	for _, form := range []string{oidcCheckOne, oidcCheckTwo, oidcCheckThree} {
@@ -114,10 +123,27 @@ func TestARefusalWrittenThreeWaysAroundABaseGuardRemovesNothing(t *testing.T) {
 		}
 		ciCommit(t, work, "verifier.go", form)
 	}
-	ciWant(t, judged(t, work))
+	// #119 (second round): the nested form of the first commit, `if !ok { if
+	// tok.Has("exp") {...} ... }`, no longer rides the chain to `if !ok &&
+	// tok.Has("exp")`: a chain links ONE condition, and the two spell different ones.
+	// They agree only if Has is pure, which the gate cannot prove from syntax, so
+	// each is reported, and each is answered by its own line.
+	ciWant(t, judged(t, work), oidcBeside, oidcNested)
 	code, msg, why := hookOn(t, work, "gitpush -u origin feature")
-	if code != 0 || strings.Contains(why, "refusal removed") {
-		t.Errorf("exit %d\nstdout %s\nstderr %s", code, msg, why)
+	if code != 2 || !strings.Contains(why, "Refusal-Removed: verifier.go:Verifier.check: !ok && tok.Has(\"exp\"): <reason>") {
+		t.Errorf("exit %d, want 2 and the per-condition remedy line\nstdout %s\nstderr %s", code, msg, why)
+	}
+
+	// The remedy: the exact lines the hook printed, with a reason, in a commit of the push.
+	gitIn(t, work, "commit", "-q", "--allow-empty", "-m", "reviewed", "-m",
+		"Refusal-Removed: verifier.go:Verifier.check: !ok && tok.Has(\"exp\"): Expiry is pure, reviewed\n"+
+			"Refusal-Removed: verifier.go:Verifier.check: tok.Has(\"exp\"): Has is pure, reviewed")
+	v := judged(t, work)
+	if len(v.removed) != 0 || len(v.allowed) != 2 {
+		t.Errorf("with the trailer: removed %q allowed %q", removedOf(v), v.allowed)
+	}
+	if code, msg, why := hookOn(t, work, "gitpush -u origin feature"); code != 0 {
+		t.Errorf("the trailer does not clear the push: exit %d\nstdout %s\nstderr %s", code, msg, why)
 	}
 }
 
@@ -144,7 +170,9 @@ const (
 func TestARefusalWrittenTwoWaysThenDroppedIsRefusedOnce(t *testing.T) {
 	work := oidcHeld(t, oidcCheckOne, oidcCheckTwo)
 	ciCommit(t, work, "verifier.go", oidcCheckBase)
-	ciWant(t, judged(t, work), oidcBeside)
+	// #119 (second round): the nested first form and the conjunction are two
+	// conditions, equal only if Has is pure: no chain links them (see the test above).
+	ciWant(t, judged(t, work), oidcBeside, oidcNested)
 }
 
 // A later commit that still holds the first spelling beside the second took
@@ -189,9 +217,13 @@ func TestTheSamePushThatDropsAGuardElsewhereIsRefusedForThatOne(t *testing.T) {
 	}
 	ciClean(t, "verifier.go", oidcCheckThree)
 	ciCommit(t, work, "jose.go", oidcHeaderOnce)
-	ciWant(t, judged(t, work), "jose.go:checkHeaderNames  if err != nil")
+	// #119: the oidc loss is reported too, as in the test above: the head's inner
+	// `ok` is another binding, from a second call to Expiry(), so nothing proves it
+	// answers `if !ok && tok.Has("exp")`.
+	// The nested first form is its own loss for the same reason (see above).
+	ciWant(t, judged(t, work), "jose.go:checkHeaderNames  if err != nil", oidcBeside, oidcNested)
 	code, msg, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush -u origin feature")
-	if code != 2 || !strings.Contains(why, "jose.go:checkHeaderNames") || strings.Contains(why, "verifier.go") {
+	if code != 2 || !strings.Contains(why, "jose.go:checkHeaderNames") || !strings.Contains(why, "verifier.go:Verifier.check") {
 		t.Errorf("exit %d\nstdout %s\nstderr %s", code, msg, why)
 	}
 }

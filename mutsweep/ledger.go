@@ -15,10 +15,12 @@ package main
 //  3. An entry COUNTS only while a tree the push held has, in one function, more
 //     copies of its content than base has there. The trees are those of the commits
 //     of base..HEAD, and of the commits THIS BRANCH was at, by its reflog, that an
-//     amend, a reset or a rebase took out of the push (droppedCommits), each read
-//     over what it started from; a commit upstream reaches is never one of them. Which commit an entry was swept at, and which refs
-//     reach a commit, are never asked. Anything else (a draft never committed,
-//     another branch's guard) removes nothing.
+//     amend, a reset or a rebase took out of the push (droppedCommits), each, of
+//     either kind, read over what it started from: a copy the default branch held
+//     in that function at that start, or since, is not the branch's (upstream). A
+//     commit upstream reaches is never one of them. Which commit an entry was
+//     swept at, and which refs reach a commit, are never asked. Anything else (a
+//     draft never committed, another branch's guard) removes nothing.
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
@@ -70,9 +72,11 @@ package main
 // whatever their number, because every rebase of a branch drops all its commits
 // once more (the third review of #57: 24 commits rebased ten times were UNREAD):
 // a `rev-list` and a `log` per hundred of them, and ONE `cat-file --batch-check`
-// for all their files (drops). Only a dropped commit that holds a swept guard the
-// head and the base both lack costs more: a `merge-base` per commit its line of
-// dropped commits started from, and the upstream commits that touched that file
+// for all their files (drops). Which of them a remote-tracking tip holds is one
+// `rev-list --stdin` per tip (has). Only a commit that holds a swept guard the
+// head and the base both lack costs more: a `merge-base` per set of commits its
+// line started from (none for a commit of the push that reaches the base), and
+// the upstream commits that touched that file
 // since (upstream). It is bounded by maxWork processes and maxLook lookups, far
 // under the hook's timeout; a push over a bound is UNREAD. The ledger is never
 // pruned: an old entry costs a map key and no git process.
@@ -125,10 +129,11 @@ package main
 //     looked up in a dropped commit: UNREAD as well.
 //   - a dropped commit is read over the files the dropped commits CHANGED: a file
 //     none of them touched is as the upstream commit they started from left it.
-//   - a copy a dropped commit holds, and that UPSTREAM held in the same function at
-//     the commit it started from or since, is upstream's: a branch squash-merged,
-//     then reset to a main that deleted the guard, removed nothing. A branch that
-//     re-adds such a guard in a commit of its push holds it again.
+//   - a copy a commit holds, dropped or of the push, and that UPSTREAM held in the
+//     same function at the commit it started from or since, is upstream's: a branch
+//     squash-merged, then reset to a main that deleted the guard, removed nothing,
+//     nor did one whose commit predates main moving it. A branch that re-adds such
+//     a guard in a commit started from the base of today holds it again.
 //   - a build constraint is evaluated for every GOOS/GOARCH pair, with and without
 //     cgo, under the gc toolchain, every go1.N set and NO custom tag: a file behind
 //     a custom tag holds no copy, a guard moved there is a removal, and a guard
@@ -436,6 +441,10 @@ type place struct {
 	total    int
 	on       []bool // the platforms that build its file (builtOn)
 	in       string // the statements it sits in (ref.in): tells copies of one guard apart
+	clause   string // "", "case" or "default": what the refusal is (ref.clause)
+	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
+	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
+	ref      ref    // the guard itself: its body's shape is what sameBody compares (#119)
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -577,12 +586,12 @@ func guardsOf(f string, src []byte) state {
 		return out
 	}
 	fns, _ := funcsOf(path.Dir(f), path.Base(f), src)         // no function when the bytes do not parse
-	all, _ := guardsIn(path.Dir(f), path.Base(f), src, false) // the bytes funcsOf just parsed
+	all, _ := guardsInUntyped(path.Dir(f), path.Base(f), src) // the bytes funcsOf just parsed
 	key := contentKey(src)
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -607,7 +616,9 @@ type trees struct {
 	work    int                 // the git processes started
 	tip     string              // the commit of the remote's default branch
 	parents map[string][]string // of each commit the head, the base and tip do not reach
-	from    map[string]string   // commit -> its merge base with the base
+	kept    map[string][]string // of each commit of base..HEAD
+	loose   []string            // the dropped commits (droppedCommits)
+	from    map[string]string   // commit, or the edges of a kept one -> its start
 	ups     map[string][]state  // start, NUL, file -> what upstream held there since
 	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
 	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
@@ -713,18 +724,26 @@ func (t *trees) drops(revs []string) ([]state, error) {
 	return sts, nil
 }
 
-// start is the commit of the base's history that the dropped commit rev started
-// from: its merge base with upstream's tip, or "" when they share no commit (or
-// git cannot say: everything the commit holds then counts). It is asked
-// once per line of dropped commits: every commit a rebase picked leaves upstream
-// at the same commit, which is all it has in common with the base.
+// start is the commit of the base's history that the commit rev, dropped or of
+// base..HEAD, started from: its merge base with upstream's tip, or "" when they
+// share no commit (or git cannot say: everything the commit holds then counts).
+// It is asked once per set of commits a line leaves what is walked at (the
+// dropped commits, or base..HEAD): every commit a rebase picked leaves upstream
+// at the same commit, which is all it has in common with the base. A commit of
+// base..HEAD that reaches the base itself started from it, and costs no git
+// process.
 func (t *trees) start(rev, base string) (string, error) {
+	parents := t.parents
+	_, kept := t.kept[rev]
+	if kept {
+		parents = t.kept
+	}
 	edge, seen := map[string]bool{}, map[string]bool{rev: true}
 	for todo := []string{rev}; len(todo) > 0; {
 		c := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
-		for _, p := range t.parents[c] {
-			if _, loose := t.parents[p]; !loose {
+		for _, p := range parents[c] {
+			if _, inside := parents[p]; !inside {
 				edge[p] = true
 			} else if !seen[p] {
 				seen[p] = true
@@ -732,11 +751,18 @@ func (t *trees) start(rev, base string) (string, error) {
 			}
 		}
 	}
-	of := rev
-	if len(edge) == 1 {
-		of = slices.Collect(maps.Keys(edge))[0]
+	if kept && edge[base] {
+		return base, nil
 	}
-	if from, known := t.from[of]; known {
+	// The edges say all there is to say of the start: they are the key.
+	of, key := rev, strings.Join(slices.Sorted(maps.Keys(edge)), " ")
+	switch len(edge) {
+	case 0:
+		key = rev
+	case 1:
+		of = key
+	}
+	if from, known := t.from[key]; known {
 		return from, nil
 	}
 	out, err := t.git("merge-base", of, t.tip)
@@ -744,20 +770,21 @@ func (t *trees) start(rev, base string) (string, error) {
 		return "", err
 	}
 	// No common commit is no start: all the commit holds counts.
-	t.from[of] = ""
+	t.from[key] = ""
 	if err == nil {
-		t.from[of] = strings.TrimSpace(string(out))
+		t.from[key] = strings.TrimSpace(string(out))
 	}
-	return t.from[of], nil
+	return t.from[key], nil
 }
 
 // upstream is the most copies of the content id that the function fn held in the
-// base's OWN history since the dropped commit rev started from it: at that start,
-// and at each upstream commit that touched the file since. Such a copy is not the
-// branch's: the dropped commit took it from upstream, or upstream took it in (a
+// base's OWN history since the commit rev started from it: at that start, and at
+// each upstream commit that touched the file since. Such a copy is not the
+// branch's: the commit took it from upstream, or upstream took it in (a
 // squash-merge) and deleted it by a change of its own. The base's history is not
-// the pusher's to write, and a dropped commit that started from the base of today
-// has none: an amend, or a reset to the base, is answered by nothing here.
+// the pusher's to write, and a commit that started from the base of today has
+// none: an amend, a reset to the base, or a later commit of the branch is
+// answered by nothing here.
 func (t *trees) upstream(rev string, base, fn, id string) (int, error) {
 	from, err := t.start(rev, base)
 	if err != nil {
@@ -943,17 +970,31 @@ func (t *trees) tipsOf(ref string) ([]*remoteTip, error) {
 	return tips, nil
 }
 
-// has says whether the tip holds the commit rev. Only that is asked of git, never
-// the list of every commit the tip holds.
+// has says whether the tip holds the commit rev, a full object id. Every dropped
+// commit is asked about by ONE git process per tip, whose answer is kept (one per
+// commit and tip was 1008 of the 1419 reads of a 21-commit push, and UNREAD): git
+// lists what the commits asked reach and the tip does not, so a commit it does
+// not list is held. It never lists every commit the tip holds, and a commit or a
+// tip git cannot read is an error.
 func (tip *remoteTip) has(t *trees, rev string) (bool, error) {
 	if held, known := tip.holds[rev]; known {
 		return held, nil
 	}
-	out, err := t.git("rev-list", "-n", "1", "--end-of-options", tip.sha+".."+rev, "--")
+	ask := append([]string{rev}, t.loose...)
+	if t.work++; t.work > maxWork {
+		return false, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	out, err := gitFed(t.root, strings.Join(ask, "\n")+"\n^"+tip.sha+"\n", "rev-list", "--stdin")
 	if err != nil {
 		return false, err
 	}
-	tip.holds[rev] = strings.TrimSpace(string(out)) == ""
+	without := map[string]bool{}
+	for _, c := range strings.Fields(string(out)) {
+		without[c] = true
+	}
+	for _, c := range ask {
+		tip.holds[c] = !without[c]
+	}
 	return tip.holds[rev], nil
 }
 
@@ -1186,12 +1227,37 @@ func (t *trees) at(rev string) (state, error) {
 	return out, nil
 }
 
+// missingAt says whether the file f is not there: not in the tree of ref ("" is the
+// working tree). Any other failure is NOT an absence.
+func (t *trees) missingAt(ref, f string) bool {
+	if ref == "" {
+		// Windows answers "does not exist" for a path under a regular file, where
+		// POSIX answers ENOTDIR: so the nearest ancestor that exists must be a
+		// directory, or the path cannot be read and is not an absence.
+		p := filepath.Join(t.root, filepath.FromSlash(f))
+		self := p
+		for range strings.Count(f, "/") + 2 { // the file, each directory above it, the root
+			info, err := os.Lstat(p)
+			if err == nil {
+				return p != self && info.IsDir()
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			p = filepath.Dir(p)
+		}
+		return false
+	}
+	list, err := gitOut(t.root, "ls-tree", "-z", "--name-only", ref, "--", literal(f))
+	return err == nil && len(list) == 0
+}
+
 // worktree is the state of the working tree: the head of a push whose last commit
 // does not exist yet.
 func (t *trees) worktree() (state, error) {
 	out := state{}
 	for _, f := range t.files {
-		src, err := source{t.root, ""}.read(f)
+		src, err := source{root: t.root}.read(f)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // a file the push deletes
 		}
@@ -1225,7 +1291,7 @@ func holder() func(place) bool {
 			cache[p.key] = f
 		}
 		return f.err == nil && f.ok && f.rec.covers(p.line, p.total) && !slices.ContainsFunc(f.rec.Needed, func(e entry) bool {
-			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung)
+			return e.Line == p.line && (e.Verdict == survived || e.Verdict == hung || e.Verdict == noVerdict)
 		})
 	}
 }
@@ -1265,8 +1331,20 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 		if t.work++; t.work > maxWork {
 			return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
 		}
-		src, err := source{t.root, ref}.read(f)
+		src, err := source{root: t.root, ref: ref}.read(f)
 		if err != nil {
+			// A key may name a file the head no longer has: follow rekeys the head under
+			// a function's first name, in the file the push deletes. It has no function
+			// to call anything; its guards are what the removal judgment answers for.
+			// Absence is told by asking git (or the file system) once the read has
+			// failed, never by the text of the error; that question counts as a read.
+			// Anything else that went wrong is not an absence: it stays the error.
+			if t.work++; t.work > maxWork {
+				return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+			}
+			if t.missingAt(ref, f) {
+				continue
+			}
 			return nil, err
 		}
 		fns, _ := funcsOf(path.Dir(f), path.Base(f), src)
@@ -1333,13 +1411,38 @@ func (g *callGraph) calledSet() map[string]bool {
 // but nothing calls it and old's file holds an heir (see heirs) that is the likelier
 // place old went. The guards are then left to the answer loop, which asks whether
 // the function that lost them calls the one that holds them.
-func (g *callGraph) suspectTie(name, old string) bool {
-	fr := g.fns[name]
-	return fr != nil && !g.calledSet()[name] && len(g.heirs(fileOf(old))) > 0
+//
+// sameSig says name has the parameters and results old had (see follow): a function
+// renamed and moved with its file, even edited, is judged by the file it left alone,
+// as on main, so an API function of its new file (Version, mutate#97) is no heir. A
+// name that holds the guards under another signature is a helper that took them:
+// the heirs of the file they are in now count too (heirsOf).
+func (g *callGraph) suspectTie(name, old string, sameSig bool) bool {
+	if g.fns[name] == nil || g.calledSet()[name] {
+		return false
+	}
+	if sameSig {
+		return len(g.heirs(fileOf(old))) > 0
+	}
+	return len(g.heirsOf(old, name)) > 0
+}
+
+// heirsOf are the heirs of the file old was in, for a function the head no longer has
+// that follow could not tie. A file the push deleted holds none, and the function
+// may have moved several times: the heirs are then those of the file where the
+// guards are now. The call check asks for it, and follow's tie (suspectTie) for a
+// function whose signature changed; one that kept its signature reads the old file
+// alone, as on main (mutate#97).
+func (g *callGraph) heirsOf(old, now string) []string {
+	if h := g.heirs(fileOf(old)); len(h) > 0 || g.on[fileOf(old)] != nil {
+		return h
+	}
+	return g.heirs(fileOf(now))
 }
 
 // heirs are the functions of a file that nothing calls and that hold no refusal: where a function renamed and edited went, when follow could
-// not tie it.
+// not tie it. It assumes the helper that took the guard sits in the same file as that
+// heir; one in another file leaves the call check unasked (mutate#97).
 func (g *callGraph) heirs(file string) (out []string) {
 	called := g.calledSet()
 	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
@@ -1353,13 +1456,27 @@ func (g *callGraph) heirs(file string) (out []string) {
 // headNames is the names the head holds a function under, for the name the ledger
 // keys it by (its first name): the name itself and each name follow gave it up for,
 // kept where the head's files hold that function. None when the head lost it.
+//
+// follow records the LATEST move first, so a function moved twice is the moves
+// (third, second) then (second, first): the names are chained transitively, to a
+// fixed point, until no move names a new one. A name met twice is not followed
+// twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
-	if g.fns[first] != nil {
-		out = append(out, first)
+	names := []string{first}
+	seen := map[string]bool{first: true}
+	for grew := true; grew; {
+		grew = false
+		for _, m := range moves {
+			if seen[m[1]] && !seen[m[0]] {
+				seen[m[0]] = true
+				names = append(names, m[0])
+				grew = true
+			}
+		}
 	}
-	for _, m := range moves {
-		if m[1] == first && g.fns[m[0]] != nil {
-			out = append(out, m[0])
+	for _, n := range names {
+		if g.fns[n] != nil {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -1385,7 +1502,18 @@ func builds(fn map[string][]place) (on []bool) {
 // holds the function under either, and is given the same names by rekey. The
 // fourth review of #57: a function renamed in a push was "removed" by the next
 // amend or rebase, whose dropped commits still held it under its new name.
-func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]string) {
+//
+// suspect is told whether the function that took the guards is the one that held
+// them, only its file changed: the same name, the same directory (the package: a
+// call reaches only its own) and, from its parameters to its last brace, the same
+// text. Callers still reach it, so it is where its guards went, whatever its
+// neighbours. A rename is never intact: a renamed function beside a
+// new uncalled one cannot be told from a guard left in a dead copy.
+//
+// suspect is also told whether the parameters and results are the same (sameSig),
+// the body apart: a function renamed and edited is that function, not a helper that
+// took its guards.
+func follow(chrono []state, suspect func(name, old string, sameSig, intact bool) bool) (moves [][2]string) {
 	head := chrono[len(chrono)-1]
 	for moved := true; moved; {
 		moved = false
@@ -1401,8 +1529,13 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 					if _, had := was[name]; had || !same(next[name], was[old]) || !covers(builds(next[name]), builds(was[old])) {
 						continue
 					}
-					if suspect != nil && suspect(name, old) {
-						continue
+					if suspect != nil {
+						sameText := shapeOf(next[name]) != "" && shapeOf(next[name]) == shapeOf(was[old])
+						sameSig := sigOf(next[name]) != "" && sigOf(next[name]) == sigOf(was[old])
+						intact := sameText && nameOf(name) == nameOf(old) && path.Dir(fileOf(name)) == path.Dir(fileOf(old))
+						if suspect(name, old, sameSig, intact) {
+							continue
+						}
 					}
 					for _, st := range chrono {
 						st.rekey(name, old)
@@ -1418,6 +1551,24 @@ func follow(chrono []state, suspect func(name, old string) bool) (moves [][2]str
 		}
 	}
 	return moves
+}
+
+// shapeOf is the text of the function that holds the places, name apart ("" when
+// it is not known).
+func shapeOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].shape
+	}
+	return ""
+}
+
+// sigOf is the parameters and results of the function that holds the places ("" when
+// it is not known).
+func sigOf(fn map[string][]place) string {
+	for _, at := range fn {
+		return at[0].sig
+	}
+	return ""
 }
 
 // rekey files what the function name holds under the name old.
@@ -1526,11 +1677,19 @@ func (t *trees) droppedCommits(base string) ([]string, error) {
 			}
 		}
 	}
+	t.loose = out
 	return out, nil
 }
 
 // defaultTip is the commit the remote's default branch is at, by the refs baseOf
 // reads: what it reaches is upstream's, whatever this branch did on top of it.
+//
+// ⚠ It is the LOCAL memory, not a fresh read, on purpose: the commits it excludes
+// from the dropped commits are "upstream's, not this branch's", and a memory older
+// than the remote's tip excludes FEWER of them, so more dropped commits are traced
+// and more removals charged: the refusing direction. The base in the same
+// `--not` list is the fresh one hookBaseOf read. A local ref AHEAD of the remote
+// (the remote rewound) would exclude more; that is the one direction left open.
 func defaultTip(root string) (string, error) {
 	for _, ref := range []string{"origin/HEAD", "origin/main", "origin/master"} {
 		if out, err := gitOut(root, "rev-parse", "-q", "--verify", "--end-of-options", ref+"^{commit}"); err == nil {
@@ -1593,15 +1752,22 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
-	revs, err := gitOut(root, "rev-list", "--end-of-options", base+"..HEAD")
+	revs, err := gitOut(root, "rev-list", "--parents", "--end-of-options", base+"..HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
-	commits := strings.Fields(string(revs)) // newest first
+	var commits []string // newest first
+	kept := map[string][]string{}
+	for _, line := range strings.Split(string(revs), "\n") {
+		if c := strings.Fields(line); len(c) > 0 {
+			commits = append(commits, c[0])
+			kept[c[0]] = c[1:]
+		}
+	}
 	if len(commits) > maxRange {
 		return nil, fmt.Errorf("branch ledger not read against the push: it holds %d commits, over the %d read", len(commits), maxRange)
 	}
-	t := &trees{root: root, files: files, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}, owns: map[string]state{}}
+	t := &trees{root: root, files: files, kept: kept, parsed: map[string]state{}, from: map[string]string{}, ups: map[string][]state{}, ahead: map[string]bool{}, owns: map[string]state{}}
 	unread := func(err error) ([]removal, error) {
 		return nil, fmt.Errorf("branch ledger not read against the push: %w", err)
 	}
@@ -1646,11 +1812,14 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// held it is renamed and edited, is no rename of that function.
 	var tieGraph *callGraph
 	var tieErr error
-	moves := follow(chrono, func(name, old string) bool {
+	moves := follow(chrono, func(name, old string, sameSig, intact bool) bool {
+		if intact {
+			return false // only its file changed: callers still reach it, no heir is likelier
+		}
 		if tieErr == nil && tieGraph == nil {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}
-		return tieErr == nil && tieGraph.suspectTie(name, old)
+		return tieErr == nil && tieGraph.suspectTie(name, old, sameSig)
 	})
 	if tieErr != nil {
 		return unread(tieErr)
@@ -1699,21 +1868,30 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					}
 				}
 				n := len(top) - max(here, len(was[fn][id]))
-				if n > lacks && i >= len(commits) {
-					// A dropped commit made before a rebase started from the base of ITS
-					// day: what upstream held there, or took in and deleted since, is no
-					// removal of this push. Asked only of a commit that lacks something.
-					up, err := t.upstream(loose[i-len(commits)], base, fn, id)
+				if n > lacks {
+					// A commit made before a rebase, or before the branch merged the
+					// default branch, started from the base of ITS day: what upstream held
+					// there, or took in and deleted since, is no removal of this push.
+					// Asked only of a commit that lacks something.
+					var rev string
+					if i < len(commits) {
+						rev = commits[i]
+					} else {
+						rev = loose[i-len(commits)]
+					}
+					up, err := t.upstream(rev, base, fn, id)
 					if err != nil {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
-					// What a pushed commit removed was judged by that push.
-					gone, err := t.pushed(loose[i-len(commits)], moves, base, fn, id)
-					if err != nil {
-						return unread(err)
+					if i >= len(commits) {
+						// What a pushed commit removed was judged by that push.
+						gone, err := t.pushed(rev, moves, base, fn, id)
+						if err != nil {
+							return unread(err)
+						}
+						n -= gone
 					}
-					n -= gone
 				}
 				if n > lacks {
 					most, lacks, when = st, n, i
@@ -1736,7 +1914,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	over := make([][]int, len(gone))
 	for i, g := range gone {
 		for j, h := range gone {
-			if g.when >= h.when || h.when >= len(commits) || (g.cond != h.cond && g.body != h.body) {
+			if g.when >= h.when || h.when >= len(commits) ||
+				g.fn != h.fn || g.cond != h.cond || (g.body != h.body && !sameReturns(g.at.ref, h.at.ref)) {
+				// #119: a chain links the copies of ONE function under ONE condition, and
+				// each link does what the one before did (sameBody, as the answers below):
+				// a body, a condition or a function that changed on the way is a removal
+				// of its own, never taken over by what the chain ends in.
 				continue
 			}
 			// The later commit holds more of its own than any before it, or it would
@@ -1825,9 +2008,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			for _, h := range headIDs[fn] {
 				id, cond, body := h.id, h.cond, h.body
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				// Another function answers only for the condition that is gone: the
-				// same body under another condition is another question.
-				if gained <= 0 || (cond != g.cond && (body != g.body || fn != g.fn)) {
+				// #119: a gained guard answers only for the condition that is gone,
+				// in this function or another, whatever its body and however the
+				// losses sort: the same body under another condition is another
+				// question, and the removal is printed.
+				if gained <= 0 || cond != g.cond {
 					continue
 				}
 				// A guard in a function the one that lost its own never calls refuses
@@ -1845,7 +2030,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// that holds no refusal (the likely heir), the helper answers only if
 						// that function calls it; a file with none is a split, which waits
 						// for the sweep of its parts.
-						from = graph.heirs(fileOf(g.fn))
+						from = graph.heirsOf(g.fn, fn)
 					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
@@ -1865,6 +2050,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						p := fresh[at]
 						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
 					}
+				}
+				// #119: the same condition is not the same refusal: the copy must do what
+				// the lost one did, by the rule of the base path (sameBody, one
+				// implementation). A body that swallows the error, drops its return or
+				// returns another value answers nothing, and the removal is said as a change.
+				// A copy the BASE holds of this very body is the base's own refusal: an edit
+				// of it taken back answers by the rule of s.back below, as before: but only
+				// while the head holds no MORE copies than the base did. A copy beyond
+				// them is the branch's own, judged here whatever the base holds (a weak
+				// base copy of the condition must not exempt a swept guard rewritten to it).
+				if body != g.body && len(head[fn][id]) > len(was[fn][id]) && !slices.ContainsFunc(fresh, func(p place) bool {
+					// In another function (a move or a helper, #70) the results are the
+					// helper's own: it must still hand one back that is not a zero value.
+					if fn != g.fn {
+						return refuses(p.ref) || !refuses(g.at.ref)
+					}
+					return sameReturns(g.at.ref, p.ref)
+				}) {
+					continue
 				}
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {
@@ -1898,7 +2102,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	for _, i := range alone(edges, rights) {
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, edited[i], went[i]})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}})
 	}
 	return out, nil
 }

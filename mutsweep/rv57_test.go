@@ -96,7 +96,7 @@ func TestRv57BaseCopyCancelsASweptRemoval(t *testing.T) {
 	rv57Put(t, work, "n.go", rv57Guarded)
 	rv57Sweep(t, work, "n.go", rv57Guarded)
 	gitIn(t, work, "add", "-A")
-	gitIn(t, work, "commit", "-qm", "move the guard of X into One\n\nRefusal-Removed: o.go:X: moved into n.go One")
+	gitIn(t, work, "commit", "-qm", "move the guard of X into One\n\nRefusal-Removed: o.go:X: with == nil: moved into n.go One")
 	rv57Commit(t, work, "n.go", rv57None)
 	v := judged(t, work)
 	if got := strings.Join(removedOf(v), "|"); !strings.Contains(got, "n.go:One") {

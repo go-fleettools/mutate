@@ -169,6 +169,12 @@ func bombed(files []*ast.File) string {
 	return ""
 }
 
+// runChecker is the type checker itself. It is a variable so that a test can hold the
+// checker, which makes the budget spent by construction instead of by a clock tick.
+var runChecker = func(conf *types.Config, pkgName string, fset *token.FileSet, files []*ast.File, info *types.Info) {
+	conf.Check(pkgName, fset, files, info)
+}
+
 // checked runs the type checker on a package under checkBudget. A checker that is
 // not done by then is left to finish unobserved (go/types cannot be cancelled),
 // and what it filled in is not read: the caller refuses.
@@ -177,12 +183,15 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 		return fmt.Errorf("package %s is not type-checked: %s", pkgName, why)
 	}
 	conf := types.Config{Importer: noImports{}, Error: func(error) {}, FakeImportC: true, DisableUnusedImportCheck: true}
+	// Both package variables are read here, once, before the goroutine starts: the
+	// checker that outlives its budget must not read them again.
+	run, budget := runChecker, checkBudget
 	done := make(chan any, 1)
 	go func() {
 		defer func() { done <- recover() }()
-		conf.Check(pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
+		run(&conf, pkgName, fset, files, info) // what does not check leaves its identifiers unresolved
 	}()
-	timer := time.NewTimer(checkBudget)
+	timer := time.NewTimer(budget)
 	defer timer.Stop()
 	select {
 	case r := <-done:
@@ -191,7 +200,7 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 		}
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("package %s: the type checker took over %v and was stopped", pkgName, checkBudget)
+		return fmt.Errorf("package %s: the type checker took over %v and was stopped", pkgName, budget)
 	}
 }
 
@@ -734,3 +743,6 @@ func callEdges(srcs map[string][]byte) (map[string][]string, error) {
 
 // fileOf is the file of a function key (file NUL function).
 func fileOf(fn string) string { f, _, _ := strings.Cut(fn, "\x00"); return f }
+
+// nameOf is the function of a function key, its file apart.
+func nameOf(fn string) string { _, n, _ := strings.Cut(fn, "\x00"); return n }

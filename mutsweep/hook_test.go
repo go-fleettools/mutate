@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+var gitInSpawns int64
 
 // TestMain keeps every sweep in this package away from the real record store.
 //
@@ -19,6 +23,9 @@ import (
 // bytes are nobody's, but a test that writes into the machine it runs on is a
 // test that depends on it.
 func TestMain(m *testing.M) {
+	if out, ok := os.LookupEnv(fakeGitEnv); ok {
+		runFakeGit(out) // this binary, copied to PATH as `git` by fakeGit
+	}
 	dir, err := os.MkdirTemp("", "mutsweep-records-")
 	if err != nil {
 		panic(err)
@@ -27,6 +34,19 @@ func TestMain(m *testing.M) {
 	before := packageDirEntries()
 	code := m.Run()
 	os.RemoveAll(dir)
+	// Exact under any load, unlike a wall time: how many git processes the tests
+	// themselves started to build their fixtures.
+	// ⛔ Not when the binary only LISTS tests (-test.list): `go test -list` merges
+	// stderr into the listing, and winshard refuses a line that is no test name.
+	if f := flag.Lookup("test.list"); f == nil || f.Value.String() == "" {
+		fmt.Fprintf(os.Stderr, "fixture git processes started by gitIn: %d\n", atomic.LoadInt64(&gitInSpawns))
+	}
+	if removalTemplatesRoot != "" {
+		os.RemoveAll(removalTemplatesRoot)
+	}
+	if repoTemplatesRoot != "" {
+		os.RemoveAll(repoTemplatesRoot)
+	}
 	// ⛔ No test may leave a file in the package directory: a ledger or a marker
 	// written relative to the working directory landed there twice.
 	for name := range packageDirEntries() {
@@ -58,18 +78,19 @@ func TestPushesInFindsEveryGitpushAndWhereItRuns(t *testing.T) {
 		cmd, cwd string
 		want     []push
 	}{
-		{"gitpush -u origin x", "/a", []push{{dir: "/a"}}},
-		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b")}}},
+		{"gitpush -u origin x", "/a", []push{{dir: "/a", remote: "origin"}}},
+		{"cd /b && gitpush origin x", "/a", []push{{dir: p("/b"), remote: "origin"}}},
+		{"gitpush fork x", "/a", []push{{dir: "/a", remote: "fork"}}},
 		{"cd sub && gitpush", "/a", []push{{dir: p("/a/sub")}}},
 		{"ls; cd /c; gitpush", "/a", []push{{dir: p("/c")}}},
-		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone")}}},
+		{"cd ~/clone && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: filepath.Join(home, "clone"), remote: "origin"}}},
 		{"cd /b && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true}}},
 		// Only =1 is the waiver: a variable that is merely PRESENT is not a decision.
 		{"MUTSWEEP_SKIP=0 gitpush", "/a", []push{{dir: "/a"}}},
 		{"GITSAFE_ALLOW_STALE_BASE=1 gitpush", "/a", []push{{dir: "/a"}}},
 		// #26: HEAD moved earlier in the same line. The first is the line that
 		// went through unjudged on go-tex/engine par-token-runaway.
-		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit"}}},
+		{"git add e.go && git commit -q -F m.txt && ~/.local/bin/gitpush -u origin x", "/a", []push{{dir: "/a", moved: "git commit", remote: "origin"}}},
 		{"git -C /r -c core.x=y cherry-pick abc; gitpush", "/a", []push{{dir: "/a", moved: "git cherry-pick"}}},
 		{"cd /b && git switch -c y && MUTSWEEP_SKIP=1 gitpush", "/a", []push{{dir: p("/b"), skip: true, moved: "git switch"}}},
 		// After the push, or not moving HEAD, it is not counted.
@@ -168,6 +189,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	full := append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false",
 		"-c", "gc.auto=0", "-c", "maintenance.auto=false",
 		"-c", "user.email=test@example.invalid", "-c", "user.name=test", "-C", dir}, args...)
+	atomic.AddInt64(&gitInSpawns, 1)
 	out, err := exec.Command("git", full...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -225,9 +247,13 @@ func TestCheck(t *testing.T) {
 // feature branch adding a second one, committed: the state just before a push.
 func newPushRepo(t *testing.T) (work string) {
 	t.Helper()
-	root := t.TempDir()
+	return filepath.Join(copiedRepo(t, "pushrepo", buildPushRepo), "work")
+}
+
+func buildPushRepo(t *testing.T, root string) {
+	t.Helper()
 	origin := filepath.Join(root, "origin.git")
-	work = filepath.Join(root, "work")
+	work := filepath.Join(root, "work")
 	gitIn(t, root, "init", "--bare", "-b", "main", origin)
 	gitIn(t, root, "init", "-b", "main", work)
 	write := func(name, body string) {
@@ -246,7 +272,6 @@ func newPushRepo(t *testing.T) (work string) {
 	write("g.go", guardedTwo)
 	write("g_test.go", heldTest)
 	gitIn(t, work, "commit", "-am", "a second guard, held too")
-	return work
 }
 
 func hookOn(t *testing.T, work, command string) (int, string, string) {

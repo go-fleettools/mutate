@@ -49,7 +49,7 @@ func TestAPushTheLedgerCannotBeReadAgainstIsUnread(t *testing.T) {
 		"a tree of the push":      {false, func(a []string) bool { return a[0] == "ls-tree" }},
 		"a blob of the push":      {false, func(a []string) bool { return a[0] == "cat-file" }},
 		"what the working tree changes": {true, func(a []string) bool {
-			return a[0] == "diff" && slices.Contains(a, "-z") && !slices.Contains(a, "--diff-filter=MD")
+			return a[0] == "diff" && slices.Contains(a, "-z") && !slices.Contains(a, "--diff-filter=MDT")
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,7 +78,7 @@ func TestTheWorkingTreeSideOfAPush(t *testing.T) {
 	if err := os.Remove(p); err != nil {
 		t.Fatal(err)
 	}
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestTheWorkingTreeSideOfAPush(t *testing.T) {
 	if err := os.Mkdir(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	v, err = judgeRemovals(work)
+	v, err = judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestAPushWithNoCommitHoldsNothing(t *testing.T) {
 	ciPut(t, work, "o.go", ciBaseDraft)
 	ciSweep(t, work, "o.go", ciBaseDraft)
 	ciPut(t, work, "o.go", ciBase)
-	v, err := judgeRemovals(work)
+	v, err := judgeRemovals(work, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestTheLedgerAndGitAnswersAreBounded(t *testing.T) {
 // push is refused and the message says so.
 func TestAStrayTrailerAboveTheTrailerBlockIsSaid(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
-		"-m", "Refusal-Removed: g.go:Total: the caller validates",
+		"-m", "Refusal-Removed: g.go:Total: len(xs) == 0: the caller validates",
 		"-m", "Co-Authored-By: X <x@y.z>")
 	code, _, why := hookOn(t, work, "gitpush -u origin feature")
 	if code != 2 || !strings.Contains(why, "a trailer outside the last paragraph is not read by git; move it into the trailer block") {
@@ -316,15 +316,15 @@ func TestAStrayTrailerAboveTheTrailerBlockIsSaid(t *testing.T) {
 // The same line in the trailer block answers, and nothing is said of strays.
 func TestATrailerInTheLastParagraphAnswers(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
-		"-m", "Refusal-Removed: g.go:Total: the caller validates\nCo-Authored-By: X <x@y.z>")
+		"-m", "Refusal-Removed: g.go:Total: len(xs) == 0: the caller validates\nCo-Authored-By: X <x@y.z>")
 	if code, _, why := hookOn(t, work, "gitpush -u origin feature"); code != 0 || why != "" {
 		t.Fatalf("exit %d:\n%s", code, why)
 	}
 }
 
-// Of two commits answering for one key the newest is read, so that a later commit
-// can correct a reason; a newer line without a reason corrects nothing.
-func TestTheNewestTrailerOfAKeyIsTheOneRead(t *testing.T) {
+// The lines are read newest commit first, and a line with nothing after the key
+// is not a line.
+func TestTrailerLinesAreReadNewestFirst(t *testing.T) {
 	work := removalRepo(t, map[string]string{"g.go": totalGuarded}, map[string]string{"g.go": totalUnguarded},
 		"-m", "Refusal-Removed: g.go:Total: stale\nRefusal-Removed: g.go:Other: kept")
 	gitIn(t, work, "commit", "--allow-empty", "-m", "correct", "-m", "Refusal-Removed: g.go:Total: corrected\nRefusal-Removed: g.go:Other:")
@@ -333,8 +333,9 @@ func TestTheNewestTrailerOfAKeyIsTheOneRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	why, err := removalTrailers(root, base)
-	if err != nil || len(why) != 2 || why["g.go:Total"] != "corrected" || why["g.go:Other"] != "kept" {
-		t.Errorf("trailers %q, %v", why, err)
+	want := []trailerLine{{"g.go:Total", "corrected"}, {"g.go:Total", "stale"}, {"g.go:Other", "kept"}}
+	if err != nil || !slices.Equal(why, want) {
+		t.Errorf("trailers %q, want %q, %v", why, want, err)
 	}
 }
 

@@ -600,7 +600,38 @@ verdicts, the same baseline before anything is mutated.
 
 ### Sites a refusal walk never reaches: `-sites all`
 
-A refusal is an `if` whose body ends in a `return`. Three shapes of guard are
+A refusal is an `if` whose body ends in a `return`, or a `case` / `default`
+clause of an expression switch that does (a short body with no control flow of its
+own; a `default` is keyed by the negation of the other clauses, and a clause a
+`fallthrough` reaches is a guard like any other; a type switch or a select has no
+refusals). A clause is deleted, or, when that does not compile, disabled: its
+values become `false && (C)` in a tagless switch, and its body is made unreachable
+and followed by a return of the zero value of every result in a tagged one or a
+`default`. A `default` that already returns the zero value of every result, and
+ends the function, cannot be deleted (no return) and zeros would be the code
+itself: it returns a non-zero value of each result instead (`1 == 1`, a non-empty
+string, `1`, a non-nil `error`, `make(T, 1)` for a slice, a one-entry map, the
+first basic field of a struct, the first element of an array, a new pointer), which
+a test that reaches the default and asserts its result turns red. What counts as a
+zero is read through the type checker over the whole package (the non-test files of
+its directory, as they are in the working tree), not from its spelling: a named
+constant, a `0` or `""` of a named type, an empty composite literal, all are zeros,
+and a local that shadows a type or `true` changes nothing. A `nil` result of an
+interface that is neither empty nor `error` takes the value another clause of the
+same switch returns, when that value uses nothing declared inside that clause. When
+the package does not type-check, the spelling decides, and a zero the spelling
+hides can then survive as an equivalent mutant (it is never reported as caught);
+imported packages are not resolved. A change on any line of a switch, from its tag
+to its closing brace, is a change to its `default`: the push gate asks that default
+to be swept too.
+
+A guard that no mutation can be compiled for is **NOT JUDGED**: the sweep exits 1
+and the push gate refuses it, as it does a survivor, because nothing says whether a
+test holds it. It is the case of a terminating `default` returning zeros of a type
+with no spellable non-zero value (`nil` of a function, a channel, a pointer to an
+imported type, a struct with no basic field, an interface with methods when no other
+clause gives a value): move that return after the switch, so that deleting
+the clause compiles. Three shapes of guard are
 outside that, and a lane that says "every guard" over a refusal walk gates only
 some of them (go-numerics/special#75):
 
@@ -760,13 +791,108 @@ correct code. A gate that must always be waived teaches waiving.
   a guard does not invalidate the record — keying on every `_test.go` would
   invalidate every record on every test edit, and a gate re-sweeping for a typo
   in an unrelated test gets waived by habit;
-* it reads the command's text, not a shell: a push inside a quoted string or an
-  `eval` is not seen.
+* it reads the command's text, not a shell. A line that names `gitpush` through a
+  form the reader does not parse (`brief -n 60 -- gitpush …`, `env X=1 gitpush`,
+  `bash -c 'gitpush …'`, `GITPUSH`, `git""push`, `git$''push`) is caught by a
+  **floor**: the segment is judged as a push, in the directory and after the
+  `git commit` the reader had reached at that segment, and `MUTSWEEP_SKIP` does
+  not waive it. The floor refuses on every judge error a plain push is refused on
+  (a shallow clone, an unreachable or stale origin, a remote not named `origin`,
+  unrelated histories, several push URLs). **The directory is a whitelist:** the
+  reader follows a line only through `cd <literal path>` to a directory that
+  exists now, and simple commands whose first word is one it knows (`git`, `go`,
+  `gotest`, `ls`, `grep`, `echo`, …) with no assignment, no unbalanced quote, no
+  `$` `` ` `` `(` `)` `{` `}` and no `-C`, `--git-dir`, `--work-tree`, `--chdir`,
+  `--cwd`, `--directory` word. **A floor push is passable only when the
+  segment's program IS `gitpush`:** the segment's first word, once runner
+  wrappers are stripped, must be `gitpush` itself. Any other segment that
+  mentions the word (`git -c alias.p='!cd r && gitpush o x' p`,
+  `git submodule foreach`, `rebase --exec`, `bisect run`, `difftool -x`,
+  `make --dir=r push-gitpush`, `xargs gitpush`) may run it in a directory the
+  hook cannot know, so its directory is **unknown** and it is **refused**. A
+  list of directory options cannot hold (GNU `make` accepts abbreviated
+  options), hence a whitelist. **Accepted cost:** `echo gitpush` and
+  `grep gitpush f` are refused too, in a repository where a push would be
+  refused. **The place is followed only on a line the reader fully lexes.** A
+  `cd` is followed, and a directory other than the hook's own trusted, only
+  when EVERY token of the WHOLE line is in the subset it lexes: plain words,
+  terminated quotes, the modelled operators (`;` `&&` `||` `|` `&`, newline)
+  and the modelled first words. Anything else anywhere in the line (a comment
+  `#`, a here-document or here-string `<<` `<<<`, `$(`, a backtick, `<(` `>(`,
+  `(` `)`, a `{` or `}` group, `;;`, a non-empty `$'…'`, an unterminated quote,
+  a control byte other than tab and newline, a non-ASCII byte outside quotes)
+  makes the directory unknown, and the push is refused. The reader splits
+  words on space and tab only (like a shell), never on `\r`, `\v`, `\f`,
+  U+0085 or U+00A0, which a shell takes as letters of a word. A `time` is
+  followed only when NO option or `--` comes after it (`time -p cd W` is not
+  followed: zsh runs `-p` as a command). A backslash-newline is a continuation
+  only when the backslash is not itself escaped and not inside single quotes
+  (`echo x\\` then a newline is a real line break). **Accepted cost:** a
+  plain push on such a line is refused too (`gitpush o x # note`), where it
+  would be refused. **Runner wrappers are transparent** (`brief`,
+  `time`, `nice`, `nohup`, `timeout`, with their options and `--`): the wrapper
+  is stripped and the program behind it must itself be `gitpush`, so
+  `brief -- find r -execdir gitpush …` and `timeout 60 make --directory=r …` are
+  floor pushes in an unknown directory. `time` is a shell keyword, so
+  `time cd W` **is** a `cd`; behind any other wrapper a `cd` moves nothing and is
+  not followed. Anything else (a subshell or group, `pushd`, `env`, `GIT_DIR=…`,
+  `bash -c`, a `cd` to what an earlier segment creates) makes the directory
+  **unknown**. The same holds for a **plain** `gitpush` that follows such a line
+  (`(cd W && gitpush o x)`, `pushd W && gitpush o x`) or carries a `GIT_*`
+  assignment: it is **refused** as unknown, never judged from the starting
+  directory. Lines are cut at `;`, newline, `&&`, `||`, `|`, `|&` and a single
+  `&` **outside quotes** (not the `&` of `2>&1`, `>&2`, `&>f`), so
+  `sh -c 'cd W && gitpush o x'` is one segment, not two. **A `cd` is followed
+  only when it runs unconditionally in the current shell:** not the right side
+  of `&&` or `||` (it may not run), not in a pipeline, not next to a `&`
+  (`true || cd W; gitpush o x`, `cd W | true; gitpush o x`,
+  `true & cd W && gitpush o x`); otherwise the directory is unknown and the
+  line is refused. A floor push in an
+  unknown directory is **refused**, and its message names the directory it
+  judged, not the hook's cwd. The floor passes unjudged
+  only on **proof** that the directory is no repository: `git rev-parse` exits
+  128 with "not a git repository", and the hook's own environment sets no
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES` or
+  `GIT_DISCOVERY_ACROSS_FILESYSTEM`; dubious ownership, an unreadable directory
+  or a missing git are not proof. **Accepted false reds:** any floor segment
+  that is not `gitpush` itself (`env X=1 gitpush`, a subshell), and a segment
+  that merely names the word (`grep gitpush f`, `echo gitpush`, a branch called
+  `gitpush-x`) in a repository with a removed guard or no `origin`.
+  **Not closed by text matching, and allowed:** `${E}` and `$(…)` expansions,
+  variables, globs, aliases, symlinks, scripts that call `gitpush`, and a plain
+  `git push`.
 
-**When it cannot read** — a payload it cannot parse, a repository with no
-`origin/HEAD`, `origin/main` or `origin/master` — it **allows, and says so** to
-the user through the hook's `systemMessage`. An allowance that is not announced
-would be the gate-that-does-nothing again.
+**When it cannot read a payload** — one it cannot parse, so there is no push to
+name — it **allows, and says so** to the user through the hook's `systemMessage`.
+An allowance that is not announced would be the gate-that-does-nothing again.
+**When it sees a push but cannot find a base for it** — no remote to read, a
+remote that is not configured, a line whose destination it does not model (see
+below) — it **refuses, as unread**.
+
+**The base is read from the remote, fresh.** What a push adds is judged against
+the merge base of `HEAD` with the commit the default branch (`HEAD`) of the remote
+the push GOES TO is at *now* (the remote word of the `gitpush` line; with none,
+git's own choice: `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`,
+then `origin`), read with `git ls-remote` at the URL **git itself** gives for a
+push (`git remote get-url --push`: `pushurl`, then `url`, with `insteadOf` /
+`pushInsteadOf`), not with the local `origin/HEAD`, and never from `origin` when
+the push goes to a fork. The line is read only where it can be read the way git
+reads it: a plain option (`-u`, `-f`, `--force-with-lease`, `--no-verify`,
+`--tags`, bundles of those) is passed; an option that takes a value as a word
+(`-o`, `--push-option`, `--receive-pack`, `--exec`, `--recurse-submodules <x>`),
+`--` and any option the gate does not model are **refused**. `--repo <r>` /
+`--repo=<r>` name the remote and are read; a line naming both `--repo` and a
+positional remote is **refused**, as is a
+URL where a configured remote is expected and a remote with several push URLs.
+The local ref is only the memory of the last fetch: a branch rebuilt on a newer main has a
+merge base with that memory that is older than its true one, and the commits main
+already holds would be charged to the push. When the base cannot be established
+the push is **refused as unread** (never guessed, never allowed): the remote cannot
+be read (unreachable, empty, no `origin`); its tip is not in this clone (the
+refusal says `git fetch <remote>`); the clone is shallow (`git fetch --unshallow`);
+`HEAD` shares no history with the tip; or `HEAD` and the tip have several merge
+bases (a criss-cross history, where git would silently pick one and a guard main
+added and the branch deleted could go unseen): merge or rebase onto the tip.
 
 **The waiver** is `MUTSWEEP_SKIP=1 gitpush …`, and it is printed to the user with
 the files that went out unswept. A waiver is made in public or not at all.
@@ -805,6 +931,12 @@ are no part of it.
   a commit is never asked: a backup branch, a tag or a stash hides nothing. A
   draft no commit held and a guard of another unmerged branch of the same clone
   remove nothing.
+* Each of those commits, still in the push or taken out of it, is read **over
+  what it started from**: a copy the default branch held in that function at
+  that commit, or in a later commit up to the base, is not the branch's. So a
+  guard the default branch moved or edited after a branch commit was made, and
+  which the branch then merged, is no removal of the branch. A copy the branch
+  added beyond the default branch's is still its own.
 * A content that counts is **gone** from its function when the head holds fewer
   copies of it there than the push held at its most. A copy elsewhere does not
   stand for it: not in another function, not in a file the build leaves out
@@ -826,6 +958,43 @@ are no part of it.
   Naming it credits nothing: a sweep of other bytes, of another line, or one the
   guard survived leaves the push refused. A reworded message (a `panic` text, an
   error string) is not a changed outcome; a different returned value is.
+* A guard whose **body was edited in place**, same condition, new body, is not a
+  removal when the head body still does everything the base body did and only
+  adds conditions around it: its last statement (the `return`, `panic` or call
+  that ends it) is the same text, and every other statement of the base body is
+  still there, as many times, in place or inside an `if` the push inserted (not
+  in an `else`, a loop or an `if` the base already had). A guard **kept** with
+  its unconditional `return` turned into conditional ones is not a removal
+  either, but by its own check, without this body comparison. Either way, a
+  sweep of the
+  head's own bytes must hold **every inserted condition by an assertion** (and,
+  for a body edited in place, the guard line too): a condition caught only by a panic, a survivor, a
+  hang, a stale record or a file never swept leaves the push refused, and so
+  does a source that cannot be read. This accepts a conditional weakening by
+  design: `if !ok { if verbose { err = nil }; return err }` keeps the refusal
+  except when `verbose` holds, and passes once a test asserts what `verbose`
+  changes. What the gate proves is that the new path is tested, not that it is
+  wanted; that is the reviewer's question.
+* A guard **kept** whose refusal returns **another error** (a `%w` added for a
+  sentinel) is not a removal either, when the head still has exactly one guard of
+  that condition, a refusal ending in a `return`, and a sweep of the head's own
+  bytes holds the guard line by an assertion. Only what is listed here may
+  change: a result of that `return` which is, before and after, a call of
+  `fmt.Errorf` or `errors.New` (as the file imports them), the new call taking
+  literals, names or selectors, and keeping every other argument of the old one
+  once, in order (in a function with a `defer`, which could recover its panic, a
+  selector counts as such an argument). Everything else in the function is token
+  for token the same, and it names no result. Any other changed
+  result, statement or surrounding condition stays refused, as do a catch by panic
+  only, a hang, and a stale or missing record. It is a declared change of
+  behaviour, visible in the diff. The rule judges the guard, not what is done with
+  the error it returns: a caller that filters it, including the function around a
+  guard written in a closure, is outside its scope, and so are the `Error`,
+  `String` or `Format` methods `fmt` runs on a newly passed name. `fmt` recovers
+  a panic of such a method but not one raised again while printing that panic,
+  which a `defer` of the function could then recover. Only the function's own
+  `defer` statements are looked for: a helper that recovers around a closure
+  holding the guard is not seen, even in the same file.
 * A ledger, a commit or a file that cannot be read is **unread**, and unread is
   refused, never judged as "nothing removed".
 
@@ -884,22 +1053,50 @@ restructure so the check has one home; a survivor you believe unkillable goes to
 an independent reviewer. The one way through is public and carries a reason, a
 trailer in a commit of the pushed range:
 
-    Refusal-Removed: mutsweep/hook.go:judge: callers already validate, see #123
+    Refusal-Removed: mutsweep/hook.go:judge: len(xs) == 0: callers already validate, see #123
 
-`<file>:<func>: <reason>`, with `Type.Method` for a method. The reason is printed
-to the user on the allowed push and stays in git history. A trailer without a
-reason answers nothing, and there is no variable. When two commits of the range
-answer for the same key, the newest is the one read: a later commit corrects a
-reason without rewriting history.
+`<file>:<func>: <condition>: <reason>`, with `Type.Method` for a method, and
+`<condition>` the removed guard's condition exactly as the refusal prints it
+(`refusal removed  <file>:<func>  if <condition>`; it may hold colons and
+backticks, the line is matched by prefix, never split). One line answers ONE
+removal: a trailer is matched per removed condition, not per function, so a
+function that loses two guards needs two lines, and two removals of an identical
+condition need two identical lines. The refusal prints the exact line to write.
+A line whose condition names no removed condition answers nothing and is said, on
+every push that removes a guard, allowed ones included (a push that removes
+nothing reads no trailer, to keep its git cost, so says nothing; the old form
+`<file>:<func>: <reason>` is such a line); a line for a condition that a newer
+line already answers is said as that, and one that keeps the placeholder
+`<reason>` answers nothing. The reason is printed to the user on the allowed push
+and stays in git history. A trailer without a reason answers nothing, and there
+is no variable.
 
 ⚠ **Limits**, said rather than implied:
 
+* a line binds to (file, function, condition text), not to one particular guard:
+  with several refusals of identical text in one function, a line answers
+  whichever of them is removed;
 * the condition is compared as text: a check moved into a helper under other
   variable names is read as deleted (a trailer says so, in public);
 * deleting a guard while *adding* an unrelated one to the same function reads as
   an edit (the new one is swept and must be held, the deletion is not seen);
-* a callee is found by name among the package's functions, so two methods of one
-  name are one candidate (this errs toward allowing);
+* a call is followed to the one declaration the type checker resolves it to, in
+  the package's built files: a bare call to a plain function, a selector call
+  (`e.helper()`) to a method, by receiver and name. What it cannot show is
+  followed to nothing, so a guard moved there is a removal (a trailer answers
+  it): a method of an imported type or variable, an interface method, a func
+  field, a method promoted through an embedded field, a local closure or an
+  element of a local, and every selector call of a package whose checker fails
+  or is over its time budget (a type error elsewhere in the package does not
+  matter). A function with one copy per platform is answered for only by what
+  EVERY copy holds: each copy, whether the native build includes it or a file
+  the build leaves out, must keep the guard, or the guard is read as removed.
+  A name that another platform declares as something other than a function (a
+  variable, a constant, a type) is not followed either. A copy in a file of
+  another package name is another declaration and answers for nothing. The
+  counters are per declaration. What a function that vanished held
+  is netted against what a new function holds before it is called new, so a
+  rename, or a function made a method, moves no guard;
 * a function, or a whole file, that no longer exists leaves its refusals with it:
   that is **said** to the user, not refused, unless the same condition survives
   anywhere in the package (a rename, a feature removed);

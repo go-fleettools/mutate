@@ -111,6 +111,24 @@ func TestBoundariesWalkPastNodesThatAreNotComparisons(t *testing.T) {
 	})
 }
 
+// hook.go runsGitpush: `len(eff) == 0`, and modelled: `len(eff) == 0`. A line of
+// only wrappers leaves no program: both answer false by value, never by an index
+// panic.
+func TestALineOfOnlyWrappersHasNoProgram(t *testing.T) {
+	for _, line := range []string{"time", "brief --", "nice -n 5", "timeout 60", "time nice"} {
+		noPanic(t, "runsGitpush on "+line, func() {
+			if runsGitpush(strings.Fields(line)) {
+				t.Errorf("runsGitpush(%q) = true, want false", line)
+			}
+		})
+		noPanic(t, "modelled on "+line, func() {
+			if modelled(line, strings.Fields(line)) {
+				t.Errorf("modelled(%q) = true, want false", line)
+			}
+		})
+	}
+}
+
 // guards.go unique: `... || at == 0`. A span that is not unique even from the
 // start of the file ends there; without the guard it indexes before the start.
 func TestUniqueStopsAtTheStartOfTheFile(t *testing.T) {
