@@ -49,6 +49,8 @@ func TestAClauseKeptWithAnInsertedConditionIsRefusedUnlessHeldByAssertion(t *tes
 			if keptGuardHeld(v, base, false, kept) {
 				t.Error("an inserted condition caught by PANIC, yet dropped")
 			}
+			// The rule below keptGuardHeld's first guard, unchanged and pinned. Since
+			// #119 answered() marks no removal kept, so no production call gets here.
 			beSweep(t, tc.head, tc.lines)
 			if !keptGuardHeld(v, base, false, kept) {
 				t.Error("an inserted condition held by an assertion is refused")
@@ -157,17 +159,21 @@ func TestAGuardRespelledInAnotherFormIsRefusedUnlessItsInsertedConditionIsHeld(t
 	}
 }
 
-// Nothing inserted, in another form: the body of the guard is the base's, the head
-// refuses elsewhere in its function as the base did, and the removal is dropped, as
-// it is for the same form. Pinned.
+// Nothing inserted, in another form: the guard is the base's refusal re-spelled. Called
+// directly with a kept removal, keptGuardHeld drops it as it always did; since #119
+// answered() marks no removal kept, and the re-spelled guard is answered by the
+// same-condition rule of answered(), its line a site the sweep judges. Both are pinned:
+// the direct call, and the gate through judge() dropping the removal only once the
+// head's guard is held.
 func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) {
 	for name, tc := range map[string]struct {
 		base, head string
 		r          removal
+		line       int // the head's guard
 	}{
-		"clause to if":    {bcCaseBase, bcIfBase, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}},
-		"if to clause":    {bcIfBase, bcCaseBase, removal{cond: "a < 0", edit: editSite{was: 4}}},
-		"default to case": {bcDefaultBase, bcDefaultAsCase, removal{cond: "!(a > 5)", clause: "default", edit: editSite{was: 7}}},
+		"clause to if":    {bcCaseBase, bcIfBase, removal{cond: "a < 0", clause: "case", edit: editSite{was: 5}}, 4},
+		"if to clause":    {bcIfBase, bcCaseBase, removal{cond: "a < 0", edit: editSite{was: 4}}, 5},
+		"default to case": {bcDefaultBase, bcDefaultAsCase, removal{cond: "!(a > 5)", clause: "default", edit: editSite{was: 7}}, 7},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)
@@ -179,6 +185,14 @@ func TestAGuardRespelledInAnotherFormWithNothingInsertedIsDropped(t *testing.T) 
 			r.file, r.fn, r.changed, r.edit.kept = "f.go", "F", true, true
 			if !keptGuardHeld(&verdictOf{root: work}, base, false, r) {
 				t.Error("nothing inserted, yet refused")
+			}
+			// Unswept, the gate does not pass it: the drop below is the sweep's doing.
+			if v := judged(t, work); len(v.removed) == 0 && len(v.refused) == 0 {
+				t.Errorf("a changed guard never swept, yet neither removed nor refused: %+v", v)
+			}
+			beSweep(t, tc.head, []int{tc.line})
+			if v := judged(t, work); len(v.removed) != 0 {
+				t.Errorf("the same refusal re-spelled and held, yet removed: %v", removedOf(v))
 			}
 		})
 	}
@@ -241,7 +255,11 @@ func TestAKeptGuardAmbiguousAcrossDeclarationsInTheHeadStaysRefused(t *testing.T
 
 // A condition inserted into a kept guard as a nested switch clause is an inserted
 // condition like an `if`: judged through judge(), a PANIC-only sweep of it leaves the
-// removal reported (or the clause refused), a full by-value sweep drops it.
+// removal reported (or the clause refused). #119 flip (R3): a full by-value sweep no
+// longer drops it either. The nested-case heads return b = 0 at a=-1, b=0, and
+// ifDefault returns 2 at a=-1, b=1 (b++ then return b), where the base returned 1:
+// the refusal narrowed, reported. In ifDefault the sibling `case b > 0: b++` is also
+// a clause no assertion holds.
 func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T) {
 	const (
 		ifBase    = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\treturn 1\n\t}\n\treturn b\n}\n"
@@ -253,11 +271,10 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 	for name, tc := range map[string]struct {
 		base, head string
 		line       int
-		overRefuse bool // a clause beside it is no site: refused on a full sweep too
 	}{
-		"if to a nested case":    {ifBase, ifCase, 6, false},
-		"case to a nested case":  {caseBase, caseCase, 7, false},
-		"if to a nested default": {ifBase, ifDefault, 8, true},
+		"if to a nested case":    {ifBase, ifCase, 6},
+		"case to a nested case":  {caseBase, caseCase, 7},
+		"if to a nested default": {ifBase, ifDefault, 8},
 	} {
 		t.Run(name+", PANIC only", func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)
@@ -271,24 +288,18 @@ func TestAConditionInsertedAsASwitchClauseIsHeldByAssertionLikeAnIf(t *testing.T
 			work := beRepo(t, tc.base, tc.head)
 			beSweep(t, tc.head, nil)
 			v := judged(t, work)
-			if tc.overRefuse {
-				// Intended over-refusal: the sibling `case b > 0: b++` is a clause no
-				// assertion holds, and every clause counts as an `if` does.
-				if len(v.removed) == 0 {
-					t.Errorf("a clause no assertion holds sits beside it, yet nothing removed: %+v", v)
-				}
-				return
-			}
-			if len(v.removed) != 0 || len(v.refused) != 0 {
-				t.Errorf("a clause caught by value, yet removed %v refused %v", removedOf(v), v.refused)
+			if len(v.removed) == 0 {
+				t.Errorf("the refusal narrowed, yet nothing removed: %+v", v)
 			}
 		})
 	}
 }
 
 // A clause the base had too is a condition of the kept guard like any other: the guard
-// falls through in the head, so the removal stays refused unless an assertion holds
-// the clause (it used to be dropped on the ground that the base had it).
+// falls through in the head, so the removal stays refused (it used to be dropped on
+// the ground that the base had it). #119 (R1/R3): the head simply dropped `return 1`;
+// for a < 0 it now returns b where the base returned 1. A removed return with nothing
+// in its place is a removal: refused with no sweep, a PANIC sweep or a full one.
 func TestAClauseTheBaseHadIsRefusedLikeAnyOtherInAKeptGuard(t *testing.T) {
 	const (
 		base = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tswitch {\n\t\tcase b > 0:\n\t\t\tb++\n\t\t}\n\t\treturn 1\n\t}\n\treturn b\n}\n"
@@ -300,6 +311,9 @@ func TestAClauseTheBaseHadIsRefusedLikeAnyOtherInAKeptGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := removal{cond: "a < 0", file: "f.go", fn: "F", changed: true, edit: editSite{was: 4, kept: true}}
+	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
+		t.Error("the return removed, yet dropped")
+	}
 	beSweep(t, head, nil, entry{Line: 6, Verdict: caughtByPanic})
 	if keptGuardHeld(&verdictOf{root: work}, b, false, r) {
 		t.Error("a clause caught by PANIC only, yet dropped")
@@ -338,7 +352,10 @@ func TestAClauseWithoutAReturnInsertedIntoAKeptGuardKeepsTheRemoval(t *testing.T
 
 // A condition inserted into a kept guard whose text the base body already spelled:
 // which copy is the new one cannot be told, so every line with that text must be held
-// by an assertion (bodyedit.go, keptGuardHeld).
+// by an assertion (bodyedit.go, insertedConds). #119 flip (R3): even every line held
+// is no answer now. In each head the guard's `return b` moved under `b > 0` (or
+// `b > 1`), so at a=-1, b=-5 the head returns 0 where the base returned b = -5:
+// the refusal narrowed, and every case is reported.
 const (
 	dupIfBase     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tb++\n\t\t}\n\t\treturn b\n\t}\n\treturn 0\n}\n"
 	dupIfHead     = "package g\n\nfunc F(a, b int) int {\n\tif a < 0 {\n\t\tif b > 0 {\n\t\t\tif b > 0 {\n\t\t\t\tb++\n\t\t\t}\n\t\t\treturn b\n\t\t}\n\t}\n\treturn 0\n}\n"
@@ -357,10 +374,10 @@ func TestADuplicatedConditionTextInsertedIntoAKeptGuardIsHeldOnEveryCopy(t *test
 		{"if form, inner copy unheld", dupIfBase, dupIfHead, 6, false},
 		{"clause form, outer copy unheld", dupClauseBase, dupClauseHead, 6, false},
 		{"clause form, inner copy unheld", dupClauseBase, dupClauseHead, 8, false},
-		{"if form, every copy held", dupIfBase, dupIfHead, 0, true},
-		{"clause form, every copy held", dupClauseBase, dupClauseHead, 0, true},
+		{"if form, every copy held", dupIfBase, dupIfHead, 0, false},
+		{"clause form, every copy held", dupClauseBase, dupClauseHead, 0, false},
 		{"clause form, new text, gate unheld", dupClauseBase, newClauseHead, 6, false},
-		{"clause form, new text, every line held", dupClauseBase, newClauseHead, 0, true},
+		{"clause form, new text, every line held", dupClauseBase, newClauseHead, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := beRepo(t, tc.base, tc.head)

@@ -23,10 +23,12 @@ package main
 //
 // A guard KEPT in the head (its unconditional return went, the refusal now sits
 // elsewhere in the function) falls through: every `if` and every clause inside it is
-// then a gate, the base's own statements too, and the removal is dropped only when a
-// sweep of the head's bytes holds each of them by an assertion (keptGuardHeld). Not
-// answered, and a known follow-up: a gate that is no `if` and no expression-switch
-// clause (a loop with a condition, a select, a type switch) is not looked at.
+// then a gate, the base's own statements too, so the refusal changed what it does.
+// Since #119 (R1, R3) answered() marks no removal kept (no production path sets
+// editSite.kept), so keptGuardHeld refuses at its first guard: such a removal is
+// never answered by the kept-guard rule, whatever the sweep says (judgeRemoved may still
+// answer it by the base refusal held elsewhere, or by a true Refusal-Removed
+// trailer). The rule below that guard is unchanged, pinned by direct tests.
 //
 // The sites are those of `-sites all`: a guard whose body holds statements is a
 // [branch] site, visited by that sweep only.
@@ -84,7 +86,8 @@ func bodyEditCaught(v *verdictOf, base string, worktree bool, r removal) bool {
 // clause that a sweep of the head's bytes does not hold by an assertion. The kept
 // guard is not a site itself (it no longer ends in a return): the conditions inside
 // it are, all of them, and each must be caught by an assertion, not by PANIC, or the
-// guard falls through on inputs nothing shows to be refused.
+// guard falls through on inputs nothing shows to be refused. Since #119 no removal
+// arrives here kept (see the top of this file): the first guard refuses it.
 func keptGuardHeld(v *verdictOf, base string, worktree bool, r removal) bool {
 	if !r.edit.kept {
 		return false

@@ -59,8 +59,15 @@ func TestWhatARefusalReturnsIsPartOfIt(t *testing.T) {
 		base, head string
 		removed    []string
 	}{
-		{"a reworded message is the same refusal",
-			two(`return 0, errors.New("a")`, `return 0, errors.New("b")`), two(`return 0, errors.New("A!")`, `return 0, errors.New("B!")`), nil},
+		// #119 (F3-e), flipped: this case used to read "a reworded message is the same
+		// refusal" and want none removed, because the literals were blanked before the
+		// comparison. That is not provable: `"deny"` made `"allow"` blanks to the same
+		// tokens, and a caller may compare, log or branch on the message, so a body whose
+		// literal changed is not the byte-identical return of the old one. The sweep of
+		// the new bytes answers a reworded message; the removal check no longer does.
+		{"a reworded message is a changed refusal, not the same one",
+			two(`return 0, errors.New("a")`, `return 0, errors.New("b")`), two(`return 0, errors.New("A!")`, `return 0, errors.New("B!")`),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)", "g.go:F  if b < 0  (its returned value or error changed)"}},
 		{"a refusal made a success is gone, and says what changed",
 			two(`return 0, errors.New("a")`, `return 0, errors.New("b")`), two(`return 0, nil`, `return 0, errors.New("b")`),
 			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
@@ -69,8 +76,11 @@ func TestWhatARefusalReturnsIsPartOfIt(t *testing.T) {
 			[]string{"g.go:F  if b < 0  (its returned value or error changed)"}},
 		{"a comment is not a body",
 			two(`return 0, nil`, `return 1, nil`), two("// why\n\t\treturn 0, nil", `return 1, nil`), nil},
-		{"a character literal is blanked like a string",
-			two(`return 'a', nil`, `return 1, nil`), two(`return 'b', nil`, `return 1, nil`), nil},
+		// #119 (F3-e), flipped with the case above: a character literal is a value too
+		// ('a' is 97, 'b' is 98), so it is no longer blanked like a string.
+		{"a character literal that changes is a changed return",
+			two(`return 'a', nil`, `return 1, nil`), two(`return 'b', nil`, `return 1, nil`),
+			[]string{"g.go:F  if a < 0  (its returned value or error changed)"}},
 		{"two guards merged into one OR, same body",
 			two(`return 0, nil`, `return 0, nil`),
 			"package g\n\nfunc F(a, b int) (int, error) {\n\tif a < 0 || b < 0 {\n\t\treturn 0, nil\n\t}\n\treturn 1, nil\n}\n", nil},
@@ -148,7 +158,11 @@ func TestRenamedOrMovedWithItsGuardAndWithATrailer(t *testing.T) {
 		{"renamed, guard dropped, trailer on the old name", map[string]string{"g.go": renamed}, []string{"-m", "Refusal-Removed: g.go:Total: len(xs) == 0: renamed to Sum, callers check"}, true},
 		{"moved to another file, guard dropped", moved, nil, false},
 		{"moved to another file, guard kept", map[string]string{"g.go": goneFile, "h.go": totalGuarded}, nil, true},
-		{"moved to another file, guard kept with another message", map[string]string{"g.go": goneFile, "h.go": strings.Replace(totalGuarded, `"empty"`, `"none"`, 1)}, nil, true},
+		// #119 (F3-e), flipped: this case wanted the guard moved with another message
+		// accepted (ok true), because literals were blanked. A guard moved to a new
+		// function is answered only by the same refusal token for token (removedFrom,
+		// the `now == nil` arm); "none" for "empty" is not provably the same refusal.
+		{"moved to another file, guard kept with another message is a removal", map[string]string{"g.go": goneFile, "h.go": strings.Replace(totalGuarded, `"empty"`, `"none"`, 1)}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := judged(t, removalRepo(t, map[string]string{"g.go": totalGuarded}, tc.head, tc.args...))

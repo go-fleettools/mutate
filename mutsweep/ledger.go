@@ -429,6 +429,7 @@ type place struct {
 	clause   string // "", "case" or "default": what the refusal is (ref.clause)
 	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
 	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
+	ref      ref    // the guard itself: its body's shape is what sameBody compares (#119)
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -575,7 +576,7 @@ func guardsOf(f string, src []byte) state {
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -1898,7 +1899,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	over := make([][]int, len(gone))
 	for i, g := range gone {
 		for j, h := range gone {
-			if g.when >= h.when || h.when >= len(commits) || (g.cond != h.cond && g.body != h.body) {
+			if g.when >= h.when || h.when >= len(commits) ||
+				g.fn != h.fn || g.cond != h.cond || (g.body != h.body && !sameReturns(g.at.ref, h.at.ref)) {
+				// #119: a chain links the copies of ONE function under ONE condition, and
+				// each link does what the one before did (sameBody, as the answers below):
+				// a body, a condition or a function that changed on the way is a removal
+				// of its own, never taken over by what the chain ends in.
 				continue
 			}
 			// The later commit holds more of its own than any before it, or it would
@@ -1947,9 +1953,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			for _, h := range headIDs[fn] {
 				id, cond, body := h.id, h.cond, h.body
 				gained := len(head[fn][id]) - len(g.most[fn][id])
-				// Another function answers only for the condition that is gone: the
-				// same body under another condition is another question.
-				if gained <= 0 || (cond != g.cond && (body != g.body || fn != g.fn)) {
+				// #119: a gained guard answers only for the condition that is gone,
+				// in this function or another, whatever its body and however the
+				// losses sort: the same body under another condition is another
+				// question, and the removal is printed.
+				if gained <= 0 || cond != g.cond {
 					continue
 				}
 				// A guard in a function the one that lost its own never calls refuses
@@ -1987,6 +1995,25 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						p := fresh[at]
 						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
 					}
+				}
+				// #119: the same condition is not the same refusal: the copy must do what
+				// the lost one did, by the rule of the base path (sameBody, one
+				// implementation). A body that swallows the error, drops its return or
+				// returns another value answers nothing, and the removal is said as a change.
+				// A copy the BASE holds of this very body is the base's own refusal: an edit
+				// of it taken back answers by the rule of s.back below, as before: but only
+				// while the head holds no MORE copies than the base did. A copy beyond
+				// them is the branch's own, judged here whatever the base holds (a weak
+				// base copy of the condition must not exempt a swept guard rewritten to it).
+				if body != g.body && len(head[fn][id]) > len(was[fn][id]) && !slices.ContainsFunc(fresh, func(p place) bool {
+					// In another function (a move or a helper, #70) the results are the
+					// helper's own: it must still hand one back that is not a zero value.
+					if fn != g.fn {
+						return refuses(p.ref) || !refuses(g.at.ref)
+					}
+					return sameReturns(g.at.ref, p.ref)
+				}) {
+					continue
 				}
 				s, counted := answer[fn+"\x00"+id]
 				if !counted {

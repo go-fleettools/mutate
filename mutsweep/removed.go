@@ -129,6 +129,8 @@ type ref struct {
 	// results (bodyShape): what sameBody compares when a function gained results.
 	skel string
 	rets []retRes
+	// reassigns: the block assigns a name its returns hand back (shape.reassigns).
+	reassigns bool
 	// clause is "" for an `if`, "case" or "default" for a clause of a switch (#90):
 	// what a removal calls the refusal it names (not part of id).
 	clause string
@@ -167,10 +169,14 @@ func (r ref) id() string { return r.cond + "\x00" + r.body }
 
 // fnRefusals is one function's refusals and what it calls.
 type fnRefusals struct {
-	bare  string // the name a call spells
-	key   string // funcKey: what a trailer names, and what tells a method from a function of its name
-	file  string // the file it is declared in, as the package's map names it
-	refs  []ref
+	bare string // the name a call spells
+	key  string // funcKey: what a trailer names, and what tells a method from a function of its name
+	file string // the file it is declared in, as the package's map names it
+	refs []ref
+	// conds counts the condition of every `if` and switch clause of the function,
+	// refusal or not: what tells answered() that a guard of a base refusal's
+	// condition is still there, its return gone, ahead of the guard that answers it.
+	conds map[string]int
 	calls []string // what it calls: a bare name, "\x00" and a funcKey, or ".name" (followed to nothing)
 	shape string   // its text from the parameters to the closing brace: no name, no receiver
 	sig   string   // the part of shape before the body: its parameters and results
@@ -282,7 +288,7 @@ type removal struct {
 // editSite is the line of a guard in the base and in the head.
 type editSite struct {
 	was, now int
-	kept     bool // the head's guard of that condition is not a refusal: now is 0
+	kept     bool // the head's guard of that condition is not a refusal: now is 0; since #119 no production path sets it (tests of keptGuardHeld only)
 }
 
 // spot is where a guard is, as a refusal names it.
@@ -405,9 +411,10 @@ func alwaysTrue(e ast.Expr) bool {
 	return false
 }
 
-// tokensOf is src as tokens: whitespace and comments are gone, and a string or
-// character literal is blanked, so a reworded message is the same refusal and
-// `errors.New("x")` made `nil` is not.
+// tokensOf is src as tokens: whitespace and comments are gone, and nothing else
+// (#119): a string or character literal is kept as written, because a returned
+// "deny" made "allow" is another refusal, and normalising that away loses
+// information. (A reworded message is a body that changed: it asks for its sweep.)
 func tokensOf(text []byte) string {
 	var s scanner.Scanner
 	s.Init(token.NewFileSet().AddFile("", -1, len(text)), text, nil, 0)
@@ -417,8 +424,6 @@ func tokensOf(text []byte) string {
 		switch {
 		case tok == token.EOF:
 			return strings.Join(out, " ")
-		case tok == token.STRING || tok == token.CHAR:
-			out = append(out, `""`)
 		case tok.IsLiteral():
 			out = append(out, lit)
 		default:
@@ -440,30 +445,81 @@ type retRes struct {
 	zeros []bool
 }
 
+// shape is what bodyShape read of a refusal's block.
+type shape struct {
+	skel string
+	rets []retRes
+	// reassigns says some name a return of the block hands back is assigned, declared
+	// again, incremented, ranged over or has its address taken in the block (#119): the
+	// tokens of `return err` then no longer say what is returned.
+	reassigns bool
+}
+
+// rootNames adds to out every identifier of e (the root of a selector, an index, a
+// dereference): what an assignment to e may change.
+func rootNames(e ast.Expr, out map[string]bool) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+		return true
+	})
+}
+
 // bodyShape is a refusal's block with the results of its returns taken out: the
 // block as tokens with each return's results replaced by a mark (skel), and the
 // results of each return, in walk order. A block whose returns hold a function
 // literal has no shape (skel is empty): it is compared exactly.
-func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []retRes) {
+func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) shape {
 	start, end := fset.Position(b.Pos()).Offset, fset.Position(b.End()).Offset
 	var text []byte
 	var rets []retRes
 	from := start
 	plain := true
+	returned, assigned := map[string]bool{}, map[string]bool{}
 	ast.Inspect(b, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, e := range x.Lhs {
+				rootNames(e, assigned)
+			}
+		case *ast.IncDecStmt:
+			rootNames(x.X, assigned)
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if e != nil {
+					rootNames(e, assigned)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, id := range x.Names {
+				assigned[id.Name] = true
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				rootNames(x.X, assigned)
+			}
+		}
 		r, ok := n.(*ast.ReturnStmt)
 		if !ok {
 			return true
 		}
 		var rr retRes
 		for _, e := range r.Results {
+			rootNames(e, returned)
 			ast.Inspect(e, func(m ast.Node) bool {
-				if _, lit := m.(*ast.FuncLit); lit {
+				switch y := m.(type) {
+				case *ast.FuncLit:
 					plain = false
+				case *ast.UnaryExpr:
+					if y.Op == token.AND {
+						rootNames(y.X, assigned)
+					}
 				}
 				return plain
 			})
-			rr.toks = append(rr.toks, tokensOf(src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]))
+			text := src[fset.Position(e.Pos()).Offset:fset.Position(e.End()).Offset]
+			rr.toks = append(rr.toks, tokensOf(text))
 			rr.zeros = append(rr.zeros, zeroResult(e))
 		}
 		rets = append(rets, rr)
@@ -474,9 +530,13 @@ func bodyShape(fset *token.FileSet, src []byte, b *ast.BlockStmt) (string, []ret
 		return false
 	})
 	if !plain {
-		return "", nil
+		return shape{}
 	}
-	return tokensOf(append(text, src[from:end]...)), rets
+	s := shape{skel: tokensOf(append(text, src[from:end]...)), rets: rets}
+	for name := range returned {
+		s.reassigns = s.reassigns || assigned[name]
+	}
+	return s
 }
 
 // zeroResult says whether e is a zero value a signature may add before the
@@ -506,16 +566,48 @@ func sameBody(base, head ref) bool {
 		return false
 	}
 	for i, b := range base.rets {
-		h := head.rets[i]
-		if len(b.toks) == 0 || len(h.toks) < len(b.toks) {
-			return false
-		}
-		extra := len(h.toks) - len(b.toks)
-		if !slices.Equal(b.toks, h.toks[extra:]) || slices.Contains(h.zeros[:extra], false) {
+		if !carries(b, head.rets[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// carries says whether the return h still returns what b returned: it has at least
+// as many results, b's being its last ones token for token, each one added at the
+// left a zero value.
+func carries(b, h retRes) bool {
+	if len(b.toks) == 0 || len(h.toks) < len(b.toks) {
+		return false
+	}
+	extra := len(h.toks) - len(b.toks)
+	return slices.Equal(b.toks, h.toks[extra:]) && !slices.Contains(h.zeros[:extra], false)
+}
+
+// sameReturns says whether head still returns everything base returned (#119), by
+// the rule of sameBody on the results alone, and fails closed: head has as many
+// returns as base, each one carrying the base's in the same position, byte for byte
+// (carries), and nothing in head assigns a name a return hands back. An extra
+// return (a path that no longer refuses), a dropped one, a changed literal or a
+// reassigned name is another refusal. The statements around the returns are the
+// business of the sweep of the bytes. A block with no return, or whose returns hold
+// a function literal (no shape), never does.
+func sameReturns(base, head ref) bool {
+	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(base.rets) != len(head.rets) || head.reassigns {
+		return false
+	}
+	for i, b := range base.rets {
+		if !carries(b, head.rets[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// refuses says whether some return of the guard hands back a result that is not a
+// zero value: a guard whose every return is nil, false, 0 or "" refuses nothing.
+func refuses(r ref) bool {
+	return slices.ContainsFunc(r.rets, func(rr retRes) bool { return slices.Contains(rr.zeros, false) })
 }
 
 // resolver is what the type checker made of the built files of one package: which
@@ -973,7 +1065,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 	out := map[string]*fnRefusals{}
 	get := func(key, bare string) *fnRefusals {
 		if out[key] == nil {
-			out[key] = &fnRefusals{bare: bare, key: key}
+			out[key] = &fnRefusals{bare: bare, key: key, conds: map[string]int{}}
 		}
 		return out[key]
 	}
@@ -995,6 +1087,11 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		return true
 	})
 	for _, d := range f.Decls {
+		if _, ok := d.(*ast.FuncDecl); !ok {
+			// A refusal in a package-level function literal is the package
+			// level's, and so is every other guard there (`var F = func…`).
+			condsOf(fset, d, out[packageLevel].conds)
+		}
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
 			fr := get(funcKey(fd), fd.Name.Name)
@@ -1004,6 +1101,9 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			fr.shape = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.End(), false).Offset])
 			fr.sig = string(src[fset.PositionFor(fd.Type.Params.Pos(), false).Offset:fset.PositionFor(fd.Body.Lbrace, false).Offset])
 			fr.calls = append(fr.calls, bodyCalls(fd, res)...)
+			// Added to, never replaced: two declarations can share a key (`func
+			// init`, `func _`), and refs gather from both, so conds must too.
+			condsOf(fset, fd.Body, fr.conds)
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
@@ -1048,10 +1148,28 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 				in = nest[fd][node]
 			}
 		}
-		skel, rets := bodyShape(fset, bsrc, body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, skel, rets, clause})
+		sh := bodyShape(fset, bsrc, body)
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause})
 	}
 	return out, nil
+}
+
+// condsOf counts the conditions of every `if` and switch clause in body, at any
+// depth, keyed as a refusal of that form is (norm, clauseCond), into out, which
+// it returns.
+func condsOf(fset *token.FileSet, body ast.Node, out map[string]int) map[string]int {
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch s := n.(type) {
+		case *ast.IfStmt:
+			out[norm(fset, s.Cond)]++
+		case *ast.SwitchStmt:
+			for _, st := range s.Body.List {
+				out[clauseCond(fset, s, st.(*ast.CaseClause))]++
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // pkgFuncs is the refusals of a package: file (repo-relative) -> function key.
@@ -1207,8 +1325,9 @@ func commonFresh(copies []*fnRefusals, left map[string]int) map[string]int {
 
 // answered settles the base refusals of a function that still exists and that
 // neither it nor its callees kept as they were. spare is what the function has
-// that the base did not.
-func answered(file, key string, unmatched, spare []ref) []removal {
+// that the base did not; stayed counts, by condition, the guards of the head
+// function that are no refusal.
+func answered(file, key string, unmatched, spare []ref, stayed map[string]int) []removal {
 	done := make([]bool, len(unmatched))
 	// Merged: `if a {X}; if b {X}` made `if a || b {X}`.
 	for si := 0; si < len(spare); si++ {
@@ -1250,12 +1369,16 @@ func answered(file, key string, unmatched, spare []ref) []removal {
 			return true
 		}):
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: site})
-		case take(&spare, func(r ref) bool { return sameBody(u, r) }):
-			// The condition was edited in place: the sweep judges the edited line.
-			// Or the guard stayed and only its unconditional return went: kept
-			// says so, and judgeRemoved drops it unless conditions were inserted
-			// into the guard that no assertion holds (bodyedit.go).
-			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause, changed: true, edit: editSite{was: u.line, kept: true}})
+		case stayed[u.cond] <= 0 && take(&spare, func(r ref) bool { return sameBody(u, r) && implies(u.cond, r.cond) }):
+			// #119: the condition was edited and the head refuses at least wherever the
+			// base did (old => new, proven by implies, never assumed): the new guard
+			// is a site of the diff and the sweep judges it. Any other condition
+			// answers nothing, whatever the body: it falls to the plain removal below
+			// and the spare stays free. Nor does an implied guard answer while the
+			// head still holds a guard of the old condition that no longer refuses:
+			// that guard runs first and may change what the new one asks
+			// (`if a < 0 { if b > 0 { a = 1 } }` ahead of `if 0 > a { return b }`
+			// returns 0 at a=-1, b=1, where the base returned 2).
 		default:
 			gone = append(gone, removal{file: file, fn: key, cond: u.cond, clause: u.clause})
 		}
@@ -1301,7 +1424,15 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 				unmatched = append(unmatched, b)
 			}
 		}
-		gone = append(gone, answered(file, key, unmatched, spare)...)
+		// stayed: the guards of the head that are no refusal, by condition.
+		// A new map, never maps.Clone: the clone of a nil map is nil, and the
+		// decrement below would panic in the hook.
+		stayed := make(map[string]int, len(now.conds))
+		maps.Copy(stayed, now.conds)
+		for _, r := range now.refs {
+			stayed[r.cond]--
+		}
+		gone = append(gone, answered(file, key, unmatched, spare, stayed)...)
 	}
 	return gone
 }

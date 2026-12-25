@@ -161,11 +161,26 @@ func beOpen(v verdictOf) []string {
 	return out
 }
 
-func TestTheGuardKeptWithItsUnconditionalReturnReplacedByHeldConditionsIsAccepted(t *testing.T) {
+// FLIPPED (mutate#119, R3). This used to be accepted once the three conditions were
+// held by assertion. Proof it cannot be: the base refuses with
+// notRun("its own TestMain") and no head return has that value, so the returned
+// values differ and equivalence of the refusals is not provable syntactically (a
+// condition held by an assertion shows the condition is tested, not that it leads
+// to the base's refusal: `if verbose { return nil }` or a println beside an
+// unrelated refusal passes the same check, maybebound_test.go). By the rule that a
+// changed returned value is a changed refusal, the loss is reported, and the
+// Refusal-Removed trailer of a reviewer is the way through (the twin below).
+func TestTheGuardKeptWithItsUnconditionalReturnReplacedByHeldConditionsIsReportedLost(t *testing.T) {
 	work := beRepo(t, beTriBase, beTriHead)
+	beSweep(t, beTriHead, []int{4, 5, 8, 11})
 	if got := beOpen(judged(t, work)); len(got) == 0 {
-		t.Fatal("nothing swept, yet accepted")
+		t.Error("accepted: the returned values differ from the base's")
 	}
+}
+
+func TestTheGuardKeptWithItsUnconditionalReturnReplacedByHeldConditionsAndATrailerIsAccepted(t *testing.T) {
+	work := removalRepo(t, map[string]string{"f.go": beTriBase}, map[string]string{"f.go": beTriHead},
+		"-m", "Refusal-Removed: f.go:T: hasTestMain(dir): the three conditions return notRun, reviewed")
 	beSweep(t, beTriHead, []int{4, 5, 8, 11})
 	v := judged(t, work)
 	if got := beOpen(v); len(got) != 0 || len(v.unread) != 0 || len(v.failed) != 0 {
