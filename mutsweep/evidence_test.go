@@ -354,6 +354,9 @@ func TestEvidenceNeverLiftsAClauseOrAChangedValue(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	gone := []removal{{file: "m.go", fn: "F", cond: "x", clause: "case"}, {file: "m.go", fn: "F", cond: "x", changed: true}}
 	v := &verdictOf{}
+	// There is a record under their key, which must not even be asked.
+	dir := &evidenceRepo{t: t, root: os.Getenv(recordsEnv)}
+	dir.write(evidenceSubdir+"/"+evidenceKey("m.go", "F", "x")+"-a.json", "{}")
 	if got := liftByEvidence(v, "", false, slices.Clone(gone)); !slices.Equal(got, gone) || len(v.allowed) != 0 {
 		t.Fatalf("%v %v", got, v.allowed)
 	}
@@ -399,8 +402,12 @@ func G() {}
 			t.Errorf("%s %s: n %d, to %q", tc.fn, tc.cond, n, g.to)
 		}
 	}
-	if form, _, n := guardForm("m.go", []byte("not go"), "F", "x"); form != "" || n != 0 {
-		t.Errorf("%q %d", form, n)
+	// A partial tree of a source that does not parse is not read, even where it
+	// holds the guard.
+	for _, bad := range []string{"not go", "package m\nfunc F(x int) int {\n\tif x > 0 {\n\t\treturn 1\n\t}\n\treturn 0\n}\nfunc G( {\n"} {
+		if form, _, n := guardForm("m.go", []byte(bad), "F", "x > 0"); form != "" || n != 0 {
+			t.Errorf("%q %d", form, n)
+		}
 	}
 }
 
@@ -521,8 +528,9 @@ func TestOverlaySetAndOverlayRefusals(t *testing.T) {
 	}
 	to := t.TempDir()
 	(&evidenceRepo{t: t, root: to}).write("a", "a file where a directory is wanted")
-	if err := overlay(to, from, d, []string{"a/b"}); err == nil {
-		t.Fatal("a directory made over a file")
+	var pe *os.PathError
+	if err := overlay(to, from, d, []string{"a/b"}); !errors.As(err, &pe) || pe.Op != "mkdir" {
+		t.Fatalf("a directory made over a file: %v", err)
 	}
 	if err := os.Mkdir(filepath.Join(to, "c"), 0o755); err != nil {
 		t.Fatal(err)
@@ -563,8 +571,9 @@ func TestEvidenceFailsClosed(t *testing.T) {
 		nth  int
 	}{{"status", 1}, {"^{tree}", 1}, {"ls-tree", 1}, {"rev-list", 1}, {"-g", 1}, {"ls-tree", 2}, {"cat-file", 1}, {"^{commit}", 3}} {
 		failing(at.word, at.nth, func() {
-			if by, err := evidenceHolds(r.root, r.base, true, gone, recs); err == nil {
-				t.Errorf("%s #%d: lifted by %s", at.word, at.nth, by)
+			// The failure is the reason said, not a later "no record".
+			if by, err := evidenceHolds(r.root, r.base, true, gone, recs); err == nil || !strings.Contains(err.Error(), "git failed") {
+				t.Errorf("%s #%d: lifted by %q: %v", at.word, at.nth, by, err)
 			}
 		})
 	}
@@ -585,8 +594,21 @@ func TestEvidenceFailsClosed(t *testing.T) {
 		})
 	}
 
-	for _, guard := range []string{"none.go:Check:n < 0", "m.go:Check:n < 7"} {
-		if code, out := r.prove(guard, "TestNegative"); code != 1 {
+	// One commit that cannot be read, beside one that holds the guard, is not
+	// skipped. The base is read first.
+	for _, word := range []string{"ls-tree", "cat-file"} {
+		failing(word, 2, func() {
+			if held, err := holders(r.root, r.base, "m.go", "Check", "n < 0"); err == nil {
+				t.Errorf("%s: held %v", word, held)
+			}
+		})
+	}
+	if blob, err := blobAt(r.root, "nothing", "m.go"); err == nil {
+		t.Errorf("an unknown revision holds %q", blob)
+	}
+
+	for guard, why := range map[string]string{"none.go:Check:n < 0": "open ", "m.go:Check:n < 7": "exactly one"} {
+		if code, out := r.prove(guard, "TestNegative"); code != 1 || !strings.Contains(out, why) {
 			t.Errorf("%s: code %d %s", guard, code, out)
 		}
 	}
@@ -643,7 +665,9 @@ func TestEvidenceFailsClosed(t *testing.T) {
 			}
 			return out, err
 		}
-		if code, out := r.prove(negative, "TestNegative"); code != 1 || (broken == "head" && !strings.Contains(out, "head: ")) {
+		code, out := r.prove(negative, "TestNegative")
+		if code != 1 || (broken == "head" && !strings.Contains(out, "head: ")) ||
+			(broken == "mutant" && (strings.Contains(out, "kill, without") || !strings.Contains(out, "m.go"))) {
 			t.Errorf("%s: code %d %s", broken, code, out)
 		}
 	}
@@ -659,7 +683,10 @@ func TestEvidenceFailsClosed(t *testing.T) {
 		t.Error("a test file set that cannot be cleared")
 	}
 
-	// No place for records.
+	// No place for records, and none is looked for in the working directory.
+	stray := &evidenceRepo{t: t, root: t.TempDir()}
+	stray.write(evidenceSubdir+"/"+evidenceKey("m.go", "Check", "n < 0")+"-a.json", "{}")
+	t.Chdir(stray.root)
 	for _, name := range []string{recordsEnv, "HOME", "XDG_CONFIG_HOME", "AppData"} {
 		t.Setenv(name, "")
 	}
@@ -675,7 +702,7 @@ func TestEvidenceFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(recordsEnv, blocked)
-	if code, out := r.prove(negative, "TestNegative"); code != 1 {
+	if code, out := r.prove(negative, "TestNegative"); code != 1 || !strings.Contains(out, blocked) {
 		t.Errorf("code %d %s", code, out)
 	}
 }
