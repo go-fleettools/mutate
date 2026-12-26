@@ -664,8 +664,10 @@ func droppedResults(info *types.Info, used map[types.Object]bool, body ast.Node)
 // could not type, not a constant: one that names a variable is none (namesVar).
 func allConstant(info *types.Info, args []ast.Expr) bool {
 	for _, a := range args {
-		tv, typed := info.Types[a]
-		if typed && tv.Value == nil && !tv.IsNil() || !typed && namesVar(info, a) {
+		if tv, ok := info.Types[a]; ok && tv.Value == nil && !tv.IsNil() {
+			return false
+		}
+		if _, typed := info.Types[a]; !typed && namesVar(info, a) {
 			return false
 		}
 	}
