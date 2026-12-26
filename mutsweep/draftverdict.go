@@ -120,6 +120,31 @@ func (t *trees) headGone(ref string, moves [][2]string, fn string, files map[str
 	return true
 }
 
+// headReplaces says whether the head's function fn holds a guard that replaces the
+// lost one, id: one of which it has more copies than any tree of held that held
+// more of id than the head does. A guard that stood beside the lost one replaces
+// nothing, so deleting a draft guard and adding none is a removal.
+func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string) bool {
+	var had []state
+	for _, st := range held {
+		if len(st[fn][id]) > len(head[fn][id]) {
+			had = append(had, st)
+		}
+	}
+	for _, name := range headNames(graph, moves, fn) {
+		for other, places := range head[name] {
+			n := 0
+			for _, st := range had {
+				n = max(n, len(st[fn][other]))
+			}
+			if len(places) > n {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // headSwept says whether every guard of the head's function fn (or of the functions
 // follow tied to it) is held by a sweep of the head's own bytes. A function that
 // holds no guard is not held: a draft guard dropped from it is not replaced.

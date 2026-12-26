@@ -228,30 +228,45 @@ func TestAnOtherShapeOfADraftGuardDroppedForTheFirstOneIsJudgedByItsSweep(t *tes
 	}
 }
 
-// A draft guard deleted with nothing in its place, from a function that keeps
-// another caught guard, is judged by its sweep: the rule asks for no replacement.
-func TestADraftGuardDeletedWithoutAReplacementIsJudgedByItsSweep(t *testing.T) {
+// A draft guard deleted with nothing in its place, from a function the head keeps,
+// is removed whatever its sweep said: a guard that stood beside it replaces nothing.
+// The same guard deleted with its whole function is not, once caught.
+func TestADraftGuardDeletedWithoutAReplacementIsRefused(t *testing.T) {
 	const (
 		kept  = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
 		draft = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
+		gone  = "n.go:One  if with == nil"
 	)
 	fn := func(body string) string {
 		return "package g\n\nimport \"errors\"\n\nvar none error\n\nfunc One(with *int) error {\n" + body + "\t_ = errors.New\n\treturn nil\n}\n"
 	}
-	for name, v := range map[string]verdict{"caught": caught, "survived": survived, "no verdict": ""} {
+	for name, drafts := range map[string][]string{
+		"beside a kept guard":                        {fn(kept + draft)},
+		"beside a guard added after the draft":       {fn(draft), fn(kept + draft)},
+		"beside a guard added after, then left last": {fn(draft), fn(draft + kept), fn(kept + draft)},
+	} {
 		t.Run(name, func(t *testing.T) {
-			got := dvReplaced(t, fn(kept+draft), fn(kept), func(work string) {
-				dvSweep(t, work, "n.go", fn(kept+draft), v, 11)
-			})
-			var want []string
-			if v != caught {
-				want = []string{"n.go:One  if with == nil"}
+			work := ciRepo(t)
+			for _, src := range drafts {
+				ciCommit(t, work, "n.go", src)
+				dvSweep(t, work, "n.go", src, caught)
 			}
-			if !slices.Equal(got, want) {
-				t.Errorf("removed %q, want %q", got, want)
+			ciCommit(t, work, "n.go", fn(kept))
+			dvSweep(t, work, "n.go", fn(kept), caught)
+			ciClean(t, "n.go", fn(kept))
+			ciWant(t, judged(t, work), gone)
+			if _, _, why := hookOn(t, work, "gitpush"); !strings.Contains(why, "refusal removed") {
+				t.Errorf("the hook does not refuse:\n%s", why)
 			}
 		})
 	}
+	t.Run("with its function", func(t *testing.T) {
+		work := ciRepo(t)
+		ciCommit(t, work, "n.go", fn(kept+draft))
+		dvSweep(t, work, "n.go", fn(kept+draft), caught)
+		ciCommit(t, work, "n.go", "package g\n\nfunc Other() {}\n")
+		ciWant(t, judged(t, work))
+	})
 }
 
 // A push judged with the work tree asks the work tree, not HEAD, whether the

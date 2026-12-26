@@ -1963,8 +1963,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	// ⛔ A DRAFT copy (the base holds none of it) that a sweep found caught, in the very
 	// bytes of the tree that held it, is not a removal when its function is gone from
-	// the head (deleted or renamed), or is held there swept and caught whole. Never a
-	// published guard: those are the base's, and removed.go judges them.
+	// the head (deleted or renamed), or is held there swept and caught whole with a
+	// guard that replaces it. Never a published guard: those are the base's, and
+	// removed.go judges them.
 	// Read once: the ledger, and for each tree and function what it asks, so a wide push
 	// pays for them once and not per guard. A ledger with no caught verdict asks nothing.
 	caughtDrafts := draftsCaught(l)
@@ -1973,7 +1974,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		anyCaught = anyCaught || ok
 	}
 	sums := map[string]string{}
-	swept := map[string]bool{}
+	excused := map[string]bool{}
 	headFiles := map[string]headFile{}
 	headRef := "HEAD"
 	if worktree {
@@ -2001,10 +2002,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			if !everyCopyCaught(caughtDrafts, g.most[g.fn][g.cond+"\x00"+g.body], g.cond, g.body, sumOf) {
 				return false
 			}
-			ok, read := swept[g.fn]
+			id := g.cond + "\x00" + g.body
+			at := g.fn + "\x00" + id
+			ok, read := excused[at]
 			if !read {
-				ok = t.headGone(headRef, moves, g.fn, headFiles) || headSwept(head, graph, moves, g.fn, holds)
-				swept[g.fn] = ok
+				ok = t.headGone(headRef, moves, g.fn, headFiles) ||
+					headSwept(head, graph, moves, g.fn, holds) && headReplaces(head, held, graph, moves, g.fn, id)
+				excused[at] = ok
 			}
 			return ok
 		})
