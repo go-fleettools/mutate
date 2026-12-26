@@ -555,18 +555,7 @@ func builtOn(f string, src []byte) []bool {
 	if n := len(parts); n > 0 && slices.Contains(buildOS, parts[n-1]) {
 		nameOS = parts[n-1]
 	}
-	var exprs []constraint.Expr
-	for line := range strings.Lines(string(src)) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
-			if x, err := constraint.Parse(line); err == nil {
-				exprs = append(exprs, x)
-			}
-		}
-	}
+	exprs, _ := constraintsOf(src)
 	var on []bool
 	some := false
 	for _, goos := range buildOS {
@@ -589,11 +578,32 @@ func builtOn(f string, src []byte) []bool {
 	return on
 }
 
+// constraintsOf are the build constraints before the package clause; read is
+// false when one of them does not parse, and it is then not among them.
+func constraintsOf(src []byte) (exprs []constraint.Expr, read bool) {
+	read = true
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
+			x, err := constraint.Parse(line)
+			if err != nil {
+				read = false
+				continue
+			}
+			exprs = append(exprs, x)
+		}
+	}
+	return exprs, read
+}
+
 // covers says whether a file built on the platforms a is built wherever one built
-// on need is.
+// on need is. A nil a is built nowhere.
 func covers(a, need []bool) bool {
 	for i, n := range need {
-		if n && !a[i] {
+		if n && (a == nil || !a[i]) {
 			return false
 		}
 	}

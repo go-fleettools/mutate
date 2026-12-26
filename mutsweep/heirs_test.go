@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -238,4 +239,112 @@ func TestCaughtVerdictOfADistrustedRecordExcusesNothing(t *testing.T) {
 			ciWant(t, judged(t, work), hrLost)
 		})
 	}
+}
+
+// A declaration the head builds on more platforms than the draft's tree did is
+// new on those: it may be the lost function.
+func TestHeadGoneAFunctionBuiltOnMorePlatformsIsNotExcused(t *testing.T) {
+	const (
+		tagged = "//go:build !linux\n\n" + ciNone
+		two    = "package g\n\nfunc Two() {}\n"
+		broken = "//go:build !linux &&\n\n"
+		lost   = "f_linux.go:One  if with == nil"
+	)
+	for name, tc := range map[string]struct {
+		base, draft, head map[string]string // a head of "" deletes the file
+		// said is what the refusal says stood in the way; "" for an excused removal.
+		said string
+	}{
+		"its build line gone":     {nil, map[string]string{"f_other.go": tagged}, map[string]string{"f_other.go": ciNone}, "may live on as f_other.go:One"},
+		"its build line wider":    {nil, map[string]string{"f_other.go": tagged}, map[string]string{"f_other.go": "//go:build !plan9\n\n" + ciNone}, "may live on as f_other.go:One"},
+		"its name suffix gone":    {nil, map[string]string{"f_windows.go": ciNone}, map[string]string{"f_windows.go": "", "f.go": ciNone}, "may live on as f.go:One"},
+		"under another name":      {nil, map[string]string{"f_other.go": "//go:build !linux\n\n" + two}, map[string]string{"f_other.go": two}, "may live on as f_other.go:Two"},
+		"the base's, on fewer":    {map[string]string{"f_other.go": "//go:build !linux\n\n" + two}, nil, map[string]string{"f_other.go": two}, "may live on as f_other.go:Two"},
+		"left as it was":          {nil, map[string]string{"f_other.go": tagged}, nil, ""},
+		"its build line narrower": {nil, map[string]string{"f_other.go": tagged}, map[string]string{"f_other.go": "//go:build windows\n\n" + ciNone}, ""},
+		"a draft's line not read": {nil, map[string]string{"f_other.go": broken + ciNone}, map[string]string{"f_other.go": ciNone}, "constraint of f_other.go of the draft"},
+		"a head's line not read":  {nil, map[string]string{"f_other.go": tagged}, map[string]string{"f_other.go": broken + ciNone}, "constraint of f_other.go could not be read"},
+		"a base's line not read": {map[string]string{"f_other.go": broken + two}, map[string]string{"f_other.go": "//go:build !linux\n\n" + two},
+			map[string]string{"f_other.go": two}, "constraint of f_other.go of the base"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := map[string]string{"o.go": ciBase}
+			maps.Copy(base, tc.base)
+			work := removalRepo(t, base, map[string]string{"h.go": "package g\n\nfunc H() int { return 1 }\n"})
+			for file, src := range tc.draft {
+				ciCommit(t, work, file, src)
+			}
+			ciCommit(t, work, "f_linux.go", dvA)
+			dvSweep(t, work, "f_linux.go", dvA, caught)
+			drop := func(file string) {
+				gitIn(t, work, "rm", "-q", file)
+				gitIn(t, work, "commit", "-qm", "drop")
+			}
+			drop("f_linux.go")
+			for file, src := range tc.head {
+				if src == "" {
+					drop(file)
+				} else {
+					ciCommit(t, work, file, src)
+				}
+			}
+			got := removedOf(judged(t, work))
+			if tc.said == "" {
+				if len(got) != 0 {
+					t.Errorf("removed %q, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.HasPrefix(got[0], lost) || !strings.Contains(got[0], tc.said) {
+				t.Errorf("removed %q, want %q saying %q", got, lost, tc.said)
+			}
+		})
+	}
+}
+
+// Only code is counted: a constant may mention a function literal and hold none.
+func TestCodeDeclsCountsNoConstantNorType(t *testing.T) {
+	src := "package g\n\nimport \"unsafe\"\n\ntype T struct{}\n\n" +
+		"const c = unsafe.Sizeof(func() {})\n\nvar v = func() {}\n"
+	got, err := codeDecls("m.go", []byte(src))
+	if want := map[string]int{"v": 1}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("counted %v (%v), want %v", got, err, want)
+	}
+}
+
+// The head that is asked about is the commit named: the work tree has no say in
+// it, neither a file it changed nor one git does not track.
+func TestChangedSinceACommitLeavesTheWorkTreeAlone(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "m.go", "package g\n")
+	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	ciCommit(t, work, "m.go", "package g\n\nfunc Two() {}\n")
+	ref := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	held := strings.TrimSpace(gitIn(t, work, "rev-parse", ref+":m.go"))
+	ciPut(t, work, "m.go", "package g\n\nfunc Three() {}\n")
+	ciPut(t, work, "new.go", "package g\n")
+	got, err := (&trees{root: work}).changedSince(rev, ref)
+	if len(got) != 1 || err != nil || got[0].file != "m.go" || got[0].head != held {
+		t.Errorf("changed %+v (%v), want m.go as %s", got, err, held)
+	}
+}
+
+// A git answer that cannot be read is unread, never a head with nothing new.
+func TestChangedSinceAnAnswerNotReadIsAnError(t *testing.T) {
+	t.Run("a line of another shape", func(t *testing.T) {
+		work := ciRepo(t)
+		fakeGit(t, `a b c d e f\0m.go\0`)
+		if got, err := (&trees{root: work}).changedSince("HEAD", ""); err == nil {
+			t.Errorf("changed %+v, want an error", got)
+		}
+	})
+	t.Run("the untracked files not listed", func(t *testing.T) {
+		work := ciRepo(t)
+		ciPut(t, work, "new.go", "package g\n")
+		// One git read is left: the diff is answered, the listing is not.
+		got, err := (&trees{root: work, work: maxWork - 1}).changedSince("HEAD", "")
+		if err == nil {
+			t.Errorf("changed %+v, want an error", got)
+		}
+	})
 }

@@ -62,7 +62,8 @@ type headFile struct {
 }
 
 // arrival is a declaration the head has and a draft's tree did not have in that
-// file; inBase when the base had it there.
+// file, or did not build on every platform the head builds it on; inBase when the
+// base had it there, on those platforms.
 type arrival struct {
 	file, name string
 	inBase     bool
@@ -161,8 +162,28 @@ func (t *trees) baseBlobs(base string, changed []changedGo) (map[string]string, 
 	return out, nil
 }
 
-// arrivals lists what the head declares and the tree of rev did not. Anything
-// that cannot be read or parsed is an error, never a shorter list.
+// builtDecls is one version of a file: what it declares and the platforms that
+// build it (builtOn). The zero value is a file that is not there.
+type builtDecls struct {
+	decls map[string]int
+	on    []bool
+}
+
+// readDecls reads one version of the file name; of says which one in an error.
+func readDecls(name, of string, src []byte) (builtDecls, error) {
+	if _, read := constraintsOf(src); !read {
+		return builtDecls{}, fmt.Errorf("a build constraint of %s%s could not be read", name, of)
+	}
+	decls, err := codeDecls(name, src)
+	if err != nil {
+		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
+	}
+	return builtDecls{decls, builtOn(name, src)}, nil
+}
+
+// arrivals lists what the head declares and the tree of rev did not, or declares
+// for platforms that tree did not. Anything that cannot be read or parsed is an
+// error, never a shorter list.
 func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 	if rev == "" {
 		return nil, errors.New("the draft's commit is not known")
@@ -199,24 +220,26 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 				return nil, fmt.Errorf("%s could not be read: %w", c.file, err)
 			}
 		}
-		now, err := codeDecls(c.file, src)
+		now, err := readDecls(c.file, "", src)
 		if err != nil {
-			return nil, fmt.Errorf("%s could not be parsed", c.file)
+			return nil, err
 		}
-		var draft, from map[string]int
+		var draft, from builtDecls
 		if c.draft != "" {
-			if draft, err = codeDecls(c.file, content[c.draft]); err != nil {
-				return nil, fmt.Errorf("%s of the draft could not be parsed", c.file)
+			if draft, err = readDecls(c.file, " of the draft", content[c.draft]); err != nil {
+				return nil, err
 			}
 		}
 		if id := inBase[c.file]; id != "" {
-			if from, err = codeDecls(c.file, content[id]); err != nil {
-				return nil, fmt.Errorf("%s of the base could not be parsed", c.file)
+			if from, err = readDecls(c.file, " of the base", content[id]); err != nil {
+				return nil, err
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(now)) {
-			if now[name] > draft[name] {
-				out = append(out, arrival{c.file, name, now[name] <= from[name]})
+		wider := !covers(draft.on, now.on)
+		for _, name := range slices.Sorted(maps.Keys(now.decls)) {
+			if now.decls[name] > draft.decls[name] || wider {
+				held := now.decls[name] <= from.decls[name] && covers(from.on, now.on)
+				out = append(out, arrival{c.file, name, held})
 			}
 		}
 	}

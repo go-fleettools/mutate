@@ -497,3 +497,29 @@ func TestDraftJudgedReadsTheLastVerdictOfEachCopy(t *testing.T) {
 		t.Error("a verdict of another file judged")
 	}
 }
+
+// The draft guard is judged by a sweep of the draft commit's own bytes: a sweep of
+// the head does not answer for it. That sweep may be made from any working tree of
+// the clone, on a branch or on none, since the ledger is the clone's.
+func TestADraftIsJudgedByASweepOfItsOwnCommit(t *testing.T) {
+	for name, add := range map[string][]string{
+		"detached":          {"--detach"},
+		"on another branch": {"-b", "side"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			// The guard was swept once, in bytes no commit holds.
+			dvSweep(t, work, "n.go", dvA+"// edited before the commit\n", caught)
+			ciCommit(t, work, "n.go", dvA)
+			draft := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+			ciCommit(t, work, "n.go", dvB)
+			dvSweep(t, work, "n.go", dvB, caught)
+			ciClean(t, "n.go", dvB)
+			ciWant(t, judged(t, work), "n.go:One  if with == nil")
+			wt := filepath.Join(t.TempDir(), "wt")
+			gitIn(t, work, append(append([]string{"worktree", "add", "-q"}, add...), wt, draft)...)
+			dvSweep(t, wt, "n.go", dvA, caught)
+			ciWant(t, judged(t, work))
+		})
+	}
+}

@@ -958,6 +958,17 @@ are no part of it.
   in its place keeps it removed. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
+* **Which bytes to sweep.** A guard only counts here once some sweep has asked
+  about it, in any bytes; one no sweep ever saw is not in the ledger.
+  * The draft guard is judged by a sweep of its file as it stood in the draft
+    commit: the oldest commit of the push that held the most copies of it, or
+    one an amend or rebase dropped when that one held more. A sweep of the head
+    answers for it only if the file's tokens are the same there (white space
+    aside, comments included). Otherwise check that commit out and sweep it
+    there; any working tree of the clone will do, detached or on a branch.
+  * A ledger entry written by an earlier mutsweep carries no sum of those
+    tokens, so it is no verdict: sweep those drafts again with this version.
+  * The replacement is judged by a sweep of the head's own bytes.
 * A function is **gone** only when nothing the head declares could be it. A
   moved or renamed function has not disappeared, so the head must hold no
   function of the same name (any file, any receiver) and no function, or
@@ -965,7 +976,9 @@ are no part of it.
   base had, `init` included; a declaration of that name that already stood
   beside it in the draft's tree does not count. A new declaration in a
   `_test.go` file does not count either when the lost function was not in one.
-  A file that cannot be read or parsed is not an absence. The price is
+  A declaration the head builds on more platforms than the draft's tree did (a
+  build line or a file name suffix gone or widened) is new on those, and counts.
+  A file or build constraint that cannot be read or parsed is not an absence. The price is
   accepted, and fails closed: a push that deletes such a function and also adds
   any unrelated production function is refused, and the refusal names the
   candidates (`the function may live on as ...`).
