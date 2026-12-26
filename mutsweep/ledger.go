@@ -27,6 +27,14 @@ package main
 //     condition or the same body, that a sweep of the head's own bytes holds (asked,
 //     nothing survived); or, for an edit of a base guard taken back, by that base
 //     guard in that function. Otherwise it is "refusal removed".
+//     A DRAFT copy (counted beyond what base has) is also answered by its own
+//     verdict: every sweep that asked it, of the very tokens of the tree that held
+//     it (a sum, comments counted, white space not), last found it CAUGHT, in each
+//     branch and by every branch, copy by copy (a line of those tokens), and the
+//     head's function, or the one follow ties to it, is swept whole with nothing
+//     surviving (draftverdict.go). A survivor, a hang, no verdict (a ledger older
+//     than verdicts) or other bytes leave it removed: a guard the sweep could not
+//     kill is no refusal, and replacing it is the hole the ledger exists to close.
 //  5. What cannot be read (ledger, range, tree), and what would take more than
 //     maxWork git processes to read, is UNREAD, and UNREAD is refused.
 //
@@ -175,6 +183,14 @@ type ledgerEntry struct {
 	Body   string `json:"body"`
 	Commit string `json:"commit"` // HEAD when it was swept
 	Base   string `json:"base"`   // the merge base then
+	// What the sweep found for this copy (verdict), at which line, in a file of which
+	// token sum (sum): read only by draftJudged, and absent from a ledger an older
+	// mutsweep wrote, whose copies are then unjudged.
+	Verdict string `json:"verdict,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Sum     string `json:"sum,omitempty"`
+	// Nth is which copy of (cond, body) in Fn it is, from 1 (draftCopy).
+	Nth int `json:"nth,omitempty"`
 }
 
 // ledger is what the sweeps of one repository have asked about. The branch a sweep
@@ -346,9 +362,8 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 		l.Branches = map[string][]ledgerEntry{}
 	}
 	for _, e := range add {
-		if !slices.Contains(l.Branches[branch], e) {
-			l.Branches[branch] = append(l.Branches[branch], e)
-		}
+		// The order is what was said last: an entry said again moves to the end.
+		l.Branches[branch] = append(slices.DeleteFunc(l.Branches[branch], func(old ledgerEntry) bool { return old == e }), e)
 	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
@@ -377,15 +392,22 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = true
+		// Verdicts are told apart by line only: of those on one line, one that is not
+		// caught stands for all.
+		if old, ok := asked[r.line]; !ok || old == caught {
+			asked[r.line] = r.verdict
+		}
 	}
+	sum := sourceSum(file, src)
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
+		nth := map[string]int{}
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+			nth[r.id()]++
+			if v, ok := asked[r.line]; ok {
+				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base, string(v), r.line, sum, nth[r.id()]})
 			}
 		}
 	}
@@ -1447,6 +1469,16 @@ func (g *callGraph) heirs(file string) (out []string) {
 // fixed point, until no move names a new one. A name met twice is not followed
 // twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	for _, n := range aliases(moves, first) {
+		if g.fns[n] != nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// aliases is every name the function first went by along moves, itself first.
+func aliases(moves [][2]string, first string) []string {
 	names := []string{first}
 	seen := map[string]bool{first: true}
 	for grew := true; grew; {
@@ -1459,12 +1491,7 @@ func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
 			}
 		}
 	}
-	for _, n := range names {
-		if g.fns[n] != nil {
-			out = append(out, n)
-		}
-	}
-	return out
+	return names
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
@@ -1933,6 +1960,58 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		if graph, err = t.callsOf(head, worktree); err != nil {
 			return unread(err)
 		}
+	}
+	// ⛔ A DRAFT copy (the base holds none of it) that a sweep found caught, in the very
+	// bytes of the tree that held it, is not a removal when its function is gone from
+	// the head (deleted or renamed), or is held there swept and caught whole with a
+	// guard that replaces it. Never a published guard: those are the base's, and
+	// removed.go judges them.
+	// Read once: the ledger, and for each tree and function what it asks, so a wide push
+	// pays for them once and not per guard. A ledger with no caught verdict asks nothing.
+	caughtDrafts := draftsCaught(l)
+	anyCaught := false
+	for _, ok := range caughtDrafts {
+		anyCaught = anyCaught || ok
+	}
+	sums := map[string]string{}
+	excused := map[string]bool{}
+	headFiles := map[string]headFile{}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	if anyCaught {
+		gone = slices.DeleteFunc(gone, func(g lost) bool {
+			rev := ""
+			if g.when < len(commits) {
+				rev = commits[g.when]
+			} else if g.when-len(commits) < len(loose) {
+				rev = loose[g.when-len(commits)]
+			}
+			sumOf := func(file string) string {
+				at := rev + "\x00" + file
+				sum, read := sums[at]
+				if !read {
+					if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+file); err == nil {
+						sum = sourceSum(file, blob)
+					}
+					sums[at] = sum
+				}
+				return sum
+			}
+			if !everyCopyCaught(caughtDrafts, g.most[g.fn][g.cond+"\x00"+g.body], g.cond, g.body, sumOf) {
+				return false
+			}
+			id := g.cond + "\x00" + g.body
+			at := g.fn + "\x00" + id
+			ok, read := excused[at]
+			if !read {
+				ok = t.headGone(headRef, moves, g.fn, headFiles) ||
+					headSwept(head, graph, moves, g.fn, holds) && headReplaces(head, held, graph, moves, g.fn, id)
+				excused[at] = ok
+			}
+			return ok
+		})
 	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
