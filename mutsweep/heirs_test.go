@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -346,5 +347,57 @@ func TestChangedSinceAnAnswerNotReadIsAnError(t *testing.T) {
 		if err == nil {
 			t.Errorf("changed %+v, want an error", got)
 		}
+	})
+}
+
+// A list of arrivals that could not be completed is an error naming what could
+// not be read, never a shorter list.
+func TestHeadGoneArrivalsNotReadSaysWhatWasNot(t *testing.T) {
+	const two = "package g\n\nfunc Two() {}\n"
+	// during runs between the listing of the changed files and their reading.
+	during := func(t *testing.T, act func(), with error) {
+		t.Helper()
+		real := gitBlobs
+		t.Cleanup(func() { gitBlobs = real })
+		gitBlobs = func(dir string, ids []string) ([][]byte, error) {
+			act()
+			blobs, err := real(dir, ids)
+			if err != nil {
+				return nil, err
+			}
+			return blobs, with
+		}
+	}
+	want := func(t *testing.T, work, rev, base, said string) {
+		t.Helper()
+		got, err := (&trees{root: work}).arrivals(rev, "", base)
+		if err == nil || !strings.HasPrefix(err.Error(), said) {
+			t.Errorf("arrivals %+v (%v), want an error saying %q", got, err, said)
+		}
+	}
+	repo := func(t *testing.T) string {
+		work := ciRepo(t)
+		ciPut(t, work, "m.go", two)
+		return work
+	}
+	t.Run("the draft's commit", func(t *testing.T) {
+		want(t, repo(t), "", "HEAD", "the draft's commit is not known")
+	})
+	t.Run("the base", func(t *testing.T) {
+		want(t, repo(t), "HEAD", "no-such-base", "the base could not be read: ")
+	})
+	t.Run("the blobs", func(t *testing.T) {
+		work := repo(t)
+		during(t, func() {}, errors.New("no answer"))
+		want(t, work, "HEAD", "HEAD", "a file changed since the draft could not be read: no answer")
+	})
+	t.Run("a listed file", func(t *testing.T) {
+		work := repo(t)
+		during(t, func() {
+			if err := os.Remove(filepath.Join(work, "m.go")); err != nil {
+				t.Fatal(err)
+			}
+		}, nil)
+		want(t, work, "HEAD", "HEAD", "m.go could not be read: ")
 	})
 }

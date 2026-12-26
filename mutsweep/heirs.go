@@ -49,7 +49,7 @@ func holdsFuncLit(e ast.Expr) bool {
 	ast.Inspect(e, func(n ast.Node) bool {
 		_, lit := n.(*ast.FuncLit)
 		found = found || lit
-		return !found
+		return true
 	})
 	return found
 }
