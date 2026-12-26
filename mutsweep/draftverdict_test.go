@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dvSweep files every refusal of src as a sweep that gave verdict v to the lines in
@@ -48,6 +49,57 @@ var (
 	// Two copies of one refusal, told apart by their lines only.
 	dvTwin = "package g\n\nimport \"errors\"\n\nfunc One(with *int) error {\n\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\treturn nil\n}\n"
 )
+
+// A constraint that does not parse is left out of the list, never held as a nil
+// expression. It stands before the tests that read such a file, so that a list
+// holding one fails an assertion and does not only panic further on.
+func TestBuiltOnAConstraintThatDoesNotParseIsNotListed(t *testing.T) {
+	exprs, read := constraintsOf([]byte("//go:build &&\n//go:build linux\n\npackage g\n"))
+	if read || len(exprs) != 1 {
+		t.Fatalf("read = %v, %d constraints, want unread and the one that parses", read, len(exprs))
+	}
+	for i, x := range exprs {
+		if x == nil {
+			t.Errorf("constraint %d is nil", i)
+		}
+	}
+}
+
+// A replacement of a draft guard is plainly caught whatever survived in another
+// function of its file: only its own line spoils it.
+func TestADraftReplacementIsSpoiledBySurvivorsOfItsOwnLineOnly(t *testing.T) {
+	file := func(one string) string {
+		return "package g\n\nimport \"errors\"\n\nfunc One(with *int) error {\n\t" + one +
+			"\n\t\treturn errors.New(\"nil\")\n\t}\n\treturn nil\n}\n\nfunc Two(n int) error {\n\tif n < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n\treturn nil\n}\n"
+	}
+	draft, head := file("if with == nil {"), file("if with == nil || *with < 0 {")
+	for name, tc := range map[string]struct {
+		line    int // of the head's survivor
+		excused bool
+	}{
+		"nothing survived":                 {999, true},
+		"a survivor in the other function": {13, true},
+		"a survivor of the replacement":    {6, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			ciCommit(t, work, "n.go", draft)
+			dvSweep(t, work, "n.go", draft, caught)
+			ciCommit(t, work, "n.go", head)
+			dvSweep(t, work, "n.go", head, survived, tc.line)
+			rec := record{SHA256: contentKey([]byte(head)), File: "n.go", Guards: 2, At: time.Now()}
+			if tc.line != 999 {
+				rec.Needed = []entry{{Line: tc.line, Verdict: survived}}
+			}
+			if err := storeRecord(rec); err != nil {
+				t.Fatal(err)
+			}
+			if got := removedOf(judged(t, work)); (len(got) == 0) != tc.excused {
+				t.Errorf("removed %q, excused want %v", got, tc.excused)
+			}
+		})
+	}
+}
 
 // The draft a sweep found caught, rewritten before the push: no refusal is removed.
 func TestTwoCaughtDraftFormsOfAGuardTheHeadReplacesRemoveNothing(t *testing.T) {
@@ -196,8 +248,13 @@ func TestHeadGoneAsksEveryNameAndFailsClosed(t *testing.T) {
 	} {
 		h := newHeadRead(c.ref, base)
 		for range 2 {
-			if got, _ := (&trees{root: work}).headGone(h, rev, c.moves, c.fn); got != c.want {
+			got, why := (&trees{root: work}).headGone(h, rev, c.moves, c.fn)
+			if got != c.want {
 				t.Errorf("%s: gone = %v, want %v", c.name, got, c.want)
+			}
+			// A function still in place is nowhere else to be looked for.
+			if strings.HasPrefix(c.name, "kept") && why != "" {
+				t.Errorf("%s: why = %q, want none", c.name, why)
 			}
 		}
 	}
