@@ -105,11 +105,44 @@ func TestHeadGoneReadsTheWorkTreeForHeirs(t *testing.T) {
 // Code of a test file may move to any test file.
 func TestHeadGoneCountsTestFilesForALostTestFunction(t *testing.T) {
 	news := []arrival{{"x_test.go", "helper", false}}
-	if got := heirs([]string{"n.go\x00One"}, news); len(got) != 0 {
-		t.Errorf("a lost package function: heirs %q", got)
+	if same, renamed := heirs([]string{"n.go\x00One"}, news); len(same)+len(renamed) != 0 {
+		t.Errorf("a lost package function: %v, %v", same, renamed)
 	}
-	if got, want := heirs([]string{"n_test.go\x00One"}, news), []string{"x_test.go:helper"}; !slices.Equal(got, want) {
-		t.Errorf("a lost test function: heirs %q, want %q", got, want)
+	want := []funcRef{{file: "x_test.go", name: "helper"}}
+	if same, renamed := heirs([]string{"n_test.go\x00One"}, news); len(same) != 0 || !slices.Equal(renamed, want) {
+		t.Errorf("a lost test function: %v, %v, want %v renamed", same, renamed, want)
+	}
+}
+
+// Each reason a function may not be gone is told apart.
+func TestHeadGoneTellsItsReasonsApart(t *testing.T) {
+	const moved = "package g\n\ntype T struct{}\n\nfunc (*T) One() {}\n\nfunc Two() {}\n"
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", dvA)
+	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func() survival {
+		return (&trees{root: work}).funcGone(newHeadRead("", base), rev, nil, "n.go\x00One")
+	}
+	one := []funcRef{{file: "n.go", name: "One"}}
+	if s := at(); !s.inPlace || !slices.Equal(s.sameName, one) || len(s.renamed) != 0 || s.unread != "" || s.gone() {
+		t.Errorf("in place: %+v", s)
+	}
+	ciPut(t, work, "n.go", hrEmpty)
+	if s := at(); !s.gone() || s.inPlace {
+		t.Errorf("deleted: %+v", s)
+	}
+	ciPut(t, work, "m.go", moved)
+	method, two := []funcRef{{"m.go", "T", "One"}}, []funcRef{{file: "m.go", name: "Two"}}
+	if s := at(); s.inPlace || !slices.Equal(s.sameName, method) || !slices.Equal(s.renamed, two) || s.unread != "" || s.gone() {
+		t.Errorf("moved: %+v", s)
+	}
+	ciPut(t, work, "m.go", "package g\n\nfunc {\n")
+	if s := at(); s.unread == "" || s.gone() {
+		t.Errorf("unreadable: %+v", s)
 	}
 }
 

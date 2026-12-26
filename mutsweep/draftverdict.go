@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
-	"path"
 	"strings"
 )
 
@@ -87,54 +86,19 @@ func everyCopyCaught(verdicts map[draftCopy]bool, copies []place, cond, body str
 	return true
 }
 
-// headFile is one file of the head as headGone read it: its functions, none when
-// the file is absent; unread when it could not be read or parsed.
-type headFile struct {
-	fns    map[string]*fnRefusals
-	unread bool
-}
-
-// headGone says whether the function fn, held by the draft's tree rev, is gone
-// from the head: it is under none of its names where it was, AND nothing the
-// head declares anywhere could be it (heirs). A moved or renamed function has
-// not disappeared. It reads the files themselves, since a head without guards in
-// a function says nothing about whether it has the function. A file that cannot
-// be read or parsed is not an absence. why says what stood in the way, for a
-// function that is not where it was.
+// headGone is funcGone for the draft excuse: whether the lost function is gone
+// and, when it is not where it was, what stands in the way.
 func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) (gone bool, why string) {
-	names := aliases(moves, fn)
-	for _, name := range names {
-		file, in, _ := strings.Cut(name, "\x00")
-		f, read := h.files[file]
-		if !read {
-			src, err := source{root: t.root, ref: h.ref}.read(file)
-			if err != nil {
-				f.unread = !t.missingAt(h.ref, file)
-			} else {
-				f.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
-				f.unread = err != nil
-			}
-			h.files[file] = f
-		}
-		if f.unread {
-			return false, file + " could not be read"
-		}
-		if f.fns[in] != nil {
-			return false, ""
-		}
+	s := t.funcGone(h, rev, moves, fn)
+	switch {
+	case s.gone():
+		return true, ""
+	case s.inPlace:
+		return false, ""
+	case s.unread != "":
+		return false, s.unread
 	}
-	news, read := h.news[rev]
-	if !read {
-		news.list, news.err = t.arrivals(rev, h.ref, h.base)
-		h.news[rev] = news
-	}
-	if news.err != nil {
-		return false, news.err.Error()
-	}
-	if could := heirs(names, news.list); len(could) > 0 {
-		return false, mayLiveOn(could)
-	}
-	return true, ""
+	return false, mayLiveOn(append(s.sameName, s.renamed...))
 }
 
 // headReplaces says whether the head's function fn holds a guard that replaces the
