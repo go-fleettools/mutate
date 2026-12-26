@@ -570,18 +570,15 @@ func sameBody(base, head ref) bool {
 	if base.skel == "" || base.skel != head.skel || len(base.rets) != len(head.rets) {
 		return false
 	}
-	return allCarry(base, head)
-}
-
-// allCarry says whether every return of head still returns what the one of base
-// in the same position did: the base's results its last ones (carries), or placed
-// where the signatures show (inserted). The two have as many returns.
-func allCarry(base, head ref) bool {
-	left := true
-	for i, b := range base.rets {
-		left = left && carries(b, head.rets[i])
+	if inserted(base, head) {
+		return true
 	}
-	return left || inserted(base, head)
+	for i, b := range base.rets {
+		if !carries(b, head.rets[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // maxArity bounds the signatures inserted reads: its work is the square of the
@@ -688,7 +685,7 @@ func carries(b, h retRes) bool {
 // sameReturns says whether head still returns everything base returned (#119), by
 // the rule of sameBody on the results alone, and fails closed: head has as many
 // returns as base, each one carrying the base's in the same position, byte for byte
-// (allCarry), and nothing in head assigns a name a return hands back. An extra
+// (carries, or inserted), and nothing in head assigns a name a return hands back. An extra
 // return (a path that no longer refuses), a dropped one, a changed literal or a
 // reassigned name is another refusal. The statements around the returns are the
 // business of the sweep of the bytes. A block with no return, or whose returns hold
@@ -697,7 +694,15 @@ func sameReturns(base, head ref) bool {
 	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(base.rets) != len(head.rets) || head.reassigns {
 		return false
 	}
-	return allCarry(base, head)
+	if inserted(base, head) {
+		return true
+	}
+	for i, b := range base.rets {
+		if !carries(b, head.rets[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // refuses says whether some return of the guard hands back a result that is not a
