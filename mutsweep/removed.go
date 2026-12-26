@@ -2038,7 +2038,7 @@ func judgeRemoved(v *verdictOf, base string, worktree bool) {
 		}
 		gone = append(gone, g...)
 	}
-	gone = answerThenMerge(v, base, worktree, gone, swept)
+	gone = liftByEvidence(v, base, worktree, answerThenMerge(v, base, worktree, gone, swept))
 	if len(gone) == 0 {
 		return
 	}

@@ -1104,6 +1104,38 @@ is no variable.
   is a removal;
 * generated files are the generator's.
 
+### Lifting a removed refusal by evidence: `mutsweep evidence run`
+
+A removed `if` refusal is lifted, with no trailer and no waiver, only when a
+recorded run proves the head still refuses what it refused:
+
+    mutsweep evidence run -at <commit that held it> \
+        -guard '<file>:<func>:<condition>' -run TestName
+
+The guard is named as the hook prints it (`refusal removed <file>:<func> if
+<cond>`). The head's `_test.go` files and `testdata/` of the package are laid
+over that commit, and the record is written only if:
+
+1. **control**: `TestName` passes there, unmutated;
+2. **kill**: with exactly that guard deleted (`false && (C)` where deletion is not
+   the guard removed), it fails by its own assertion (`go test -json`, an output
+   of type `error`). A build failure, a panic, a timeout, an exit or another test
+   failing is no answer;
+3. **repeat**: both agree in every one of `-count` runs (at least 2);
+4. **head**: it passes at HEAD.
+
+The record binds the file, function, condition, the function's text at that
+commit, the HEAD tree and a sum of the overlaid files: any later commit, or an
+edit of a test helper, asks for a new run. It lifts one guard, never a function.
+Every distinct text of the function that held the guard, on the base, in the
+push or in a commit the branch dropped, needs its own record.
+
+Kept, always: a `case` or `default` clause, a condition kept with another refusal
+value, two refusals of one condition in one function, a package with a source file
+this machine's build leaves out (cross-target code), a `replace` pointing outside
+the module, and a symbolic link among the overlaid files. Records are under
+`mutsweep/records/evidence` in the user configuration directory.
+
 ## Why it is a program and not a one-liner
 
 A green test says nothing on its own. It says something once you have seen
