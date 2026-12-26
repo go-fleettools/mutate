@@ -283,6 +283,10 @@ type removal struct {
 	// edit is where the guard stood in the base and stands in the head, for a
 	// removal that is a body edited in place (bodyedit.go); zero for any other.
 	edit editSite
+	// kept says why a draft guard a sweep found caught is still a removal: what
+	// stood in the way of calling its function gone. It is said, and it answers
+	// nothing.
+	kept string
 }
 
 // editSite is the line of a guard in the base and in the head.
@@ -311,6 +315,9 @@ func (r removal) String() string {
 			r.unswept.file, r.unswept.fn, r.unswept.line, r.unswept.file)
 	case r.changed:
 		s += "  (its returned value or error changed)"
+	}
+	if r.kept != "" {
+		s += "  (its sweep does not excuse it: " + r.kept + ")"
 	}
 	return s
 }
@@ -1974,9 +1981,9 @@ func judgedFilesZ(list string) []string {
 func mergeSwept(gone, swept []removal) []removal {
 	for _, r := range swept {
 		at := slices.IndexFunc(gone, func(g removal) bool {
-			g.unswept, g.edit = spot{}, editSite{}
+			g.unswept, g.edit, g.kept = spot{}, editSite{}, ""
 			plain := r
-			plain.unswept, plain.edit = spot{}, editSite{}
+			plain.unswept, plain.edit, plain.kept = spot{}, editSite{}, ""
 			return g == plain
 		})
 		switch {
@@ -1984,6 +1991,9 @@ func mergeSwept(gone, swept []removal) []removal {
 			gone = append(gone, r)
 		case r.unswept != spot{} && gone[at].unswept == spot{}:
 			gone[at].unswept = r.unswept
+		}
+		if at >= 0 && gone[at].kept == "" {
+			gone[at].kept = r.kept
 		}
 	}
 	return gone

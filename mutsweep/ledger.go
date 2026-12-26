@@ -401,6 +401,15 @@ func noteBranch(p string, src []byte, swept []result) error {
 		}
 	}
 	sum := sourceSum(file, src)
+	// Judged HERE too, where the swept bytes are at hand: the commit the gate
+	// reads may differ from them by white space.
+	if distrusted(src) {
+		for line, v := range asked {
+			if v == caught {
+				asked[line] = unread
+			}
+		}
+	}
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
 		nth := map[string]int{}
@@ -412,6 +421,14 @@ func noteBranch(p string, src []byte, swept []result) error {
 		}
 	}
 	return addToLedger(root, branchOf(root), add)
+}
+
+// distrusted says whether the record of exactly these bytes calls a failed test
+// a status a runner uses for something else, or cannot be read: a "caught" of
+// them is then no verdict. Bytes with no record are not distrusted here.
+func distrusted(src []byte) bool {
+	rec, found, err := lookupRecord(contentKey(src))
+	return err != nil || found && (rec.Version > recordVersion || len(rec.suspectCaught()) > 0)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -1276,6 +1293,27 @@ func (t *trees) worktree() (state, error) {
 	return out, nil
 }
 
+// plainlyCaught is the stricter reading a REPLACEMENT of a caught draft guard
+// needs: a sweep of the bytes p is in asked about p's line, its statuses are not
+// suspect, and nothing about that line is left to read (a PANIC included).
+func plainlyCaught() func(place) bool {
+	type found struct {
+		rec record
+		ok  bool
+	}
+	cache := map[string]found{}
+	return func(p place) bool {
+		f, seen := cache[p.key]
+		if !seen {
+			rec, ok, err := lookupRecord(p.key)
+			f = found{rec, ok && err == nil && rec.Version <= recordVersion && len(rec.suspectCaught()) == 0}
+			cache[p.key] = f
+		}
+		return f.ok && f.rec.covers(p.line, p.total) &&
+			!slices.ContainsFunc(f.rec.Needed, func(e entry) bool { return e.Line == p.line && needsReading(e.Verdict) })
+	}
+}
+
 // sweepHolds says whether a sweep of the very bytes p is in asked about p's line
 // and nothing survived there (invariant 4). A record that cannot be read holds
 // nothing.
@@ -1856,7 +1894,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		fn, cond, body string
 		most           state
 		at             place
-		when           int // the index of most in held
+		when           int    // the index of most in held
+		why            string // what kept a caught draft from being excused
 	}
 	var gone []lost
 	every := state{}
@@ -1912,7 +1951,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			cond, body, _ := strings.Cut(id, "\x00")
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
-				gone = append(gone, lost{fn, cond, body, most, most[fn][id][k], when})
+				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when})
 			}
 		}
 	}
@@ -1963,8 +2002,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	// ⛔ A DRAFT copy (the base holds none of it) that a sweep found caught, in the very
 	// bytes of the tree that held it, is not a removal when its function is gone from
-	// the head (deleted or renamed), or is held there swept and caught whole with a
-	// guard that replaces it. Never a published guard: those are the base's, and
+	// the head (headGone), or is held there swept whole with a plainly caught guard
+	// that replaces it. Never a published guard: those are the base's, and
 	// removed.go judges them.
 	// Read once: the ledger, and for each tree and function what it asks, so a wide push
 	// pays for them once and not per guard. A ledger with no caught verdict asks nothing.
@@ -1974,14 +2013,19 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		anyCaught = anyCaught || ok
 	}
 	sums := map[string]string{}
-	excused := map[string]bool{}
-	headFiles := map[string]headFile{}
+	type answered struct {
+		ok  bool
+		why string
+	}
+	excused := map[string]answered{}
 	headRef := "HEAD"
 	if worktree {
 		headRef = ""
 	}
 	if anyCaught {
-		gone = slices.DeleteFunc(gone, func(g lost) bool {
+		reads := newHeadRead(headRef, base)
+		plain := plainlyCaught()
+		excuses := func(g *lost) bool {
 			rev := ""
 			if g.when < len(commits) {
 				rev = commits[g.when]
@@ -1992,7 +2036,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				at := rev + "\x00" + file
 				sum, read := sums[at]
 				if !read {
-					if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+file); err == nil {
+					// The record of these very bytes may have turned suspect since
+					// the ledger was written.
+					if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+file); err == nil && !distrusted(blob) {
 						sum = sourceSum(file, blob)
 					}
 					sums[at] = sum
@@ -2003,15 +2049,23 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				return false
 			}
 			id := g.cond + "\x00" + g.body
-			at := g.fn + "\x00" + id
-			ok, read := excused[at]
+			at := rev + "\x00" + g.fn + "\x00" + id
+			a, read := excused[at]
 			if !read {
-				ok = t.headGone(headRef, moves, g.fn, headFiles) ||
-					headSwept(head, graph, moves, g.fn, holds) && headReplaces(head, held, graph, moves, g.fn, id)
-				excused[at] = ok
+				a.ok, a.why = t.headGone(reads, rev, moves, g.fn)
+				a.ok = a.ok || headSwept(head, graph, moves, g.fn, holds) && headReplaces(head, held, graph, moves, g.fn, id, plain)
+				excused[at] = a
 			}
-			return ok
-		})
+			g.why = a.why
+			return a.ok
+		}
+		kept := gone[:0]
+		for _, g := range gone {
+			if !excuses(&g) {
+				kept = append(kept, g)
+			}
+		}
+		gone = kept
 	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
@@ -2126,7 +2180,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	for _, i := range alone(edges, rights) {
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}, gone[i].why})
 	}
 	return out, nil
 }

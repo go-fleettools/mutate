@@ -950,12 +950,25 @@ are no part of it.
   `refusal removed`.
 * A guard the default branch **never held** is judged by its sweep: it is no
   removal when every copy of it that the push held was **caught**, each on its
-  own, in those very bytes, and either its function is gone from the head
-  (deleted or renamed) or a sweep of the head's own bytes holds every guard the
-  function still has and one of them replaces it: a guard that was in none of
-  the trees that held the removed one. No verdict, any other verdict, or a
-  guard deleted from a surviving function with nothing in its place keeps it
-  removed.
+  own, in those very bytes, and either its function is gone from the head or a
+  sweep of the head's own bytes holds every guard the function still has and
+  one of them, plainly **caught** (caught by PANIC is not enough), replaces it:
+  a guard that was in none of the trees that held the removed one. No verdict,
+  any other verdict, or a guard deleted from a surviving function with nothing
+  in its place keeps it removed. A `caught` recorded under an exit status a
+  runner uses for something else (64-78, or 126 and above), or by a newer
+  mutsweep, counts as no verdict.
+* A function is **gone** only when nothing the head declares could be it. A
+  moved or renamed function has not disappeared, so the head must hold no
+  function of the same name (any file, any receiver) and no function, or
+  variable holding a function literal, that neither the draft's tree nor the
+  base had, `init` included; a declaration of that name that already stood
+  beside it in the draft's tree does not count. A new declaration in a
+  `_test.go` file does not count either when the lost function was not in one.
+  A file that cannot be read or parsed is not an absence. The price is
+  accepted, and fails closed: a push that deletes such a function and also adds
+  any unrelated production function is refused, and the refusal names the
+  candidates (`the function may live on as ...`).
 * A guard **moved into a helper** is such a gained guard: it answers once the
   helper's file is swept as committed, and not before. Until then the refusal
   names it and the sweep it lacks, instead of calling it a changed return value:

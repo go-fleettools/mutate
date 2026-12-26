@@ -131,7 +131,7 @@ func TestAFunctionLeftWithoutGuardsDoesNotReplaceACaughtDraft(t *testing.T) {
 // A draft guard that goes with its whole function is judged by its sweep alone:
 // caught is not a removal, anything else is.
 func TestADraftGuardDeletedWithItsFunctionIsJudgedByItsSweep(t *testing.T) {
-	const bare = "package g\n\nfunc Other() {}\n"
+	const bare = "package g\n"
 	heads := map[string]map[string]string{
 		"the function deleted":   {"n.go": bare},
 		"the function renamed":   {"n.go": "package g\n\nfunc Two() error { return nil }\n"},
@@ -141,7 +141,8 @@ func TestADraftGuardDeletedWithItsFunctionIsJudgedByItsSweep(t *testing.T) {
 		"the function left bare": {"n.go": ciNone},
 	}
 	removed := []string{"n.go:One  if with == nil"}
-	gone := map[string]bool{"the function deleted": true, "the function renamed": true, "the file deleted": true, "a method of that name": true}
+	// A function renamed, or a method of its name, may be the function: not gone.
+	gone := map[string]bool{"the function deleted": true, "the file deleted": true}
 	for name, files := range heads {
 		for sweep, v := range map[string]verdict{"caught": caught, "survived": survived, "hung": hung, "no verdict": ""} {
 			t.Run(name+", "+sweep, func(t *testing.T) {
@@ -175,6 +176,11 @@ func TestHeadGoneAsksEveryNameAndFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := [][2]string{{"n.go\x00One", "n.go\x00Was"}}
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	for _, c := range []struct {
 		name, ref, fn string
 		moves         [][2]string
@@ -188,9 +194,9 @@ func TestHeadGoneAsksEveryNameAndFailsClosed(t *testing.T) {
 		{"the package level of a file", "HEAD", "n.go\x00" + packageLevel, nil, false},
 		{"the package level of no file", "", "zz.go\x00" + packageLevel, nil, true},
 	} {
-		files := map[string]headFile{}
+		h := newHeadRead(c.ref, base)
 		for range 2 {
-			if got := (&trees{root: work}).headGone(c.ref, c.moves, c.fn, files); got != c.want {
+			if got, _ := (&trees{root: work}).headGone(h, rev, c.moves, c.fn); got != c.want {
 				t.Errorf("%s: gone = %v, want %v", c.name, got, c.want)
 			}
 		}
@@ -264,7 +270,7 @@ func TestADraftGuardDeletedWithoutAReplacementIsRefused(t *testing.T) {
 		work := ciRepo(t)
 		ciCommit(t, work, "n.go", fn(kept+draft))
 		dvSweep(t, work, "n.go", fn(kept+draft), caught)
-		ciCommit(t, work, "n.go", "package g\n\nfunc Other() {}\n")
+		ciCommit(t, work, "n.go", "package g\n")
 		ciWant(t, judged(t, work))
 	})
 }
@@ -277,7 +283,7 @@ func TestAFunctionDeletedInTheWorkTreeOnlyIsGone(t *testing.T) {
 			work := ciRepo(t)
 			ciCommit(t, work, "n.go", dvA)
 			dvSweep(t, work, "n.go", dvA, v)
-			if err := os.WriteFile(filepath.Join(work, "n.go"), []byte("package g\n\nfunc Other() {}\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(work, "n.go"), []byte("package g\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			got, err := judgeRemovals(work, "")

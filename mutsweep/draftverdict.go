@@ -94,37 +94,55 @@ type headFile struct {
 	unread bool
 }
 
-// headGone says whether the head, read at ref, has the function fn under none of
-// its names: deleted, or renamed. It reads the files themselves (each once, into
-// files), since a head without guards in a function says nothing about whether it
-// has the function. A package level is gone only with its file. A file that cannot
-// be read or parsed is not an absence.
-func (t *trees) headGone(ref string, moves [][2]string, fn string, files map[string]headFile) bool {
-	for _, name := range aliases(moves, fn) {
+// headGone says whether the function fn, held by the draft's tree rev, is gone
+// from the head: it is under none of its names where it was, AND nothing the
+// head declares anywhere could be it (heirs). A moved or renamed function has
+// not disappeared. It reads the files themselves, since a head without guards in
+// a function says nothing about whether it has the function. A file that cannot
+// be read or parsed is not an absence. why says what stood in the way, for a
+// function that is not where it was.
+func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) (gone bool, why string) {
+	names := aliases(moves, fn)
+	for _, name := range names {
 		file, in, _ := strings.Cut(name, "\x00")
-		h, read := files[file]
+		f, read := h.files[file]
 		if !read {
-			src, err := source{root: t.root, ref: ref}.read(file)
+			src, err := source{root: t.root, ref: h.ref}.read(file)
 			if err != nil {
-				h.unread = !t.missingAt(ref, file)
+				f.unread = !t.missingAt(h.ref, file)
 			} else {
-				h.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
-				h.unread = err != nil
+				f.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
+				f.unread = err != nil
 			}
-			files[file] = h
+			h.files[file] = f
 		}
-		if h.unread || h.fns[in] != nil {
-			return false
+		if f.unread {
+			return false, file + " could not be read"
+		}
+		if f.fns[in] != nil {
+			return false, ""
 		}
 	}
-	return true
+	news, read := h.news[rev]
+	if !read {
+		news.list, news.err = t.arrivals(rev, h.ref, h.base)
+		h.news[rev] = news
+	}
+	if news.err != nil {
+		return false, news.err.Error()
+	}
+	if could := heirs(names, news.list); len(could) > 0 {
+		return false, mayLiveOn(could)
+	}
+	return true, ""
 }
 
 // headReplaces says whether the head's function fn holds a guard that replaces the
 // lost one, id: one of which it has more copies than any tree of held that held
 // more of id than the head does. A guard that stood beside the lost one replaces
-// nothing, so deleting a draft guard and adding none is a removal.
-func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string) bool {
+// nothing, so deleting a draft guard and adding none is a removal. Only the
+// copies plain accepts count: a replacement is a guard a sweep plainly caught.
+func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string, plain func(place) bool) bool {
 	var had []state
 	for _, st := range held {
 		if len(st[fn][id]) > len(head[fn][id]) {
@@ -137,7 +155,13 @@ func headReplaces(head state, held []state, graph *callGraph, moves [][2]string,
 			for _, st := range had {
 				n = max(n, len(st[fn][other]))
 			}
-			if len(places) > n {
+			caughtCopies := 0
+			for _, p := range places {
+				if plain(p) {
+					caughtCopies++
+				}
+			}
+			if caughtCopies > n {
 				return true
 			}
 		}
