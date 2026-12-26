@@ -197,6 +197,37 @@ func TestHeadGoneAsksEveryNameAndFailsClosed(t *testing.T) {
 	}
 }
 
+// The head goes back to the first shape of a guard after a draft with the same
+// condition and another returned value: that draft is judged by its sweep.
+func TestAnOtherShapeOfADraftGuardDroppedForTheFirstOneIsJudgedByItsSweep(t *testing.T) {
+	other := ciBody(`return fmt.Errorf("with: %w", errors.New("nil"))`)
+	for headName, head := range map[string]string{"the same bytes": dvA, "other bytes": dvA + "// rewritten\n"} {
+		for name, v := range map[string]verdict{"caught": caught, "survived": survived} {
+			t.Run(headName+"/"+name, func(t *testing.T) {
+				work := ciRepo(t)
+				ciCommit(t, work, "n.go", dvA)
+				dvSweep(t, work, "n.go", dvA, caught)
+				ciCommit(t, work, "n.go", other)
+				dvSweep(t, work, "n.go", other, v)
+				ciCommit(t, work, "n.go", head)
+				dvSweep(t, work, "n.go", head, caught)
+				ciClean(t, "n.go", head)
+				got := removedOf(judged(t, work))
+				code, _, why := hookOn(t, work, "gitpush")
+				if v == caught {
+					if len(got) != 0 || code != 0 || strings.Contains(why, "refusal removed") {
+						t.Errorf("removed %q, hook exit %d:\n%s", got, code, why)
+					}
+					return
+				}
+				if len(got) == 0 || !strings.Contains(why, "refusal removed") {
+					t.Errorf("removed %q, hook exit %d:\n%s", got, code, why)
+				}
+			})
+		}
+	}
+}
+
 // Two identical drafts: a caught verdict of one copy does not excuse a survivor of the other.
 func TestOneCaughtCopyDoesNotExcuseASurvivingTwin(t *testing.T) {
 	for name, lines := range map[string][]int{"the first survives": {6}, "the second survives": {9}} {
