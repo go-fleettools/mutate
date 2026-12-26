@@ -598,7 +598,7 @@ const maxArity = 64
 // A named local is no literal, so it is refused.
 func inserted(base, head ref) bool {
 	was, now := base.results, head.results
-	if len(was) == 0 || len(now) <= len(was) || len(now) > maxArity {
+	if len(was) == 0 || len(now) > maxArity {
 		return false
 	}
 	// first and last are where each old result sits in the leftmost and in the
@@ -614,7 +614,7 @@ func inserted(base, head ref) bool {
 		first[i] = j
 	}
 	for i, j := len(was)-1, len(now)-1; i >= 0; i, j = i-1, j-1 {
-		for now[j] != was[i] { // the leftmost layout shows there is one
+		for j >= 0 && now[j] != was[i] { // the leftmost layout shows there is one
 			j--
 		}
 		last[i] = j
@@ -1272,19 +1272,18 @@ func signaturesOf(fset *token.FileSet, f *ast.File) signatures {
 		case *ast.FuncLit:
 			t, body = x.Type, x.Body
 		}
-		if body == nil {
-			return true
-		}
-		var results []string
-		if t.Results != nil {
-			for _, field := range t.Results.List {
-				text := norm(fset, field.Type)
-				for range max(1, len(field.Names)) {
-					results = append(results, text)
+		if body != nil {
+			var results []string
+			if t.Results != nil {
+				for _, field := range t.Results.List {
+					text := norm(fset, field.Type)
+					for range max(1, len(field.Names)) {
+						results = append(results, text)
+					}
 				}
 			}
+			out = append(out, signature{n.Pos(), n.End(), results})
 		}
-		out = append(out, signature{n.Pos(), n.End(), results})
 		return true
 	})
 	return out

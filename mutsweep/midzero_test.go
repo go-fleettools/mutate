@@ -37,6 +37,9 @@ func TestInsertedResultsKeepTheGuard(t *testing.T) {
 		base, head side
 		want       bool
 	}{
+		// First, so that no later case can stop the run before these two are read.
+		{"more values than the signature has", side{"(int, error)", "n, err"}, side{"(int, error, bool)", "n, err, false, n"}, false},
+		{"nothing to carry", side{"", ""}, side{"bool", "false"}, false},
 		{"a string inserted before the bool", toks, side{"([]int, []int, string, bool)", `nil, nil, "", false`}, true},
 		{"a raw empty string", toks, side{"([]int, []int, string, bool)", "nil, nil, ``, false"}, true},
 		{"inserted on the right", side{"(int, error)", "n, err"}, side{"(int, error, bool)", "n, err, false"}, true},
