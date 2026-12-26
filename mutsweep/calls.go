@@ -674,19 +674,16 @@ func allConstant(info *types.Info, args []ast.Expr) bool {
 
 // namesVar says e names a variable, so that its value is no constant: the spec
 // builds a constant expression out of constants alone, whatever the types. Its
-// exceptions take an operand for its type, not its value, and are not read: len and
-// cap of an array, and the functions of unsafe.
+// exceptions take an operand for its type, not its value: the functions of unsafe,
+// whose operands are not read, and len and cap of an array. The checker types those
+// two itself for an array written here, so one it could not type is of a value whose
+// own type is another package's, nearly always a slice: a variable's.
 func namesVar(info *types.Info, e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			switch f := ast.Unparen(x.Fun).(type) {
-			case *ast.Ident:
-				if f.Name == "len" || f.Name == "cap" {
-					return false
-				}
-			case *ast.SelectorExpr:
+			if f, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
 				if id, ok := f.X.(*ast.Ident); ok && id.Name == "unsafe" {
 					return false
 				}

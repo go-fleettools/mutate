@@ -68,3 +68,27 @@ func TestACopyThatAnswersEachTreeAloneAnswersThemAll(t *testing.T) {
 		}
 	}
 }
+
+// Each condition is judged by itself: one that is gone for good keeps its own refusal
+// and gives none to another that every tree finds in the head.
+func TestAConditionThatIsGoneRefusesOnlyItself(t *testing.T) {
+	const upper = "\nfunc D(x int) error {\n\tif x > 9 {\n\t\treturn errors.New(\"big\")\n\t}\n\treturn nil\n}\n"
+	const none = "\nfunc D(x int) error {\n\treturn nil\n}\n"
+	t.Setenv(recordsEnv, t.TempDir())
+	work := removalRepo(t, map[string]string{"n.go": eachTreeSrc(false, false, false, false) + none}, map[string]string{"h.go": "package g\n"})
+	for _, form := range []string{
+		eachTreeSrc(true, false, false, false) + upper,
+		eachTreeSrc(false, true, false, false) + upper,
+		eachTreeSrc(false, false, false, true) + none,
+	} {
+		ciPut(t, work, "n.go", form)
+		ciSweep(t, work, "n.go", form)
+		ciClean(t, "n.go", form)
+		gitIn(t, work, "add", "-A")
+		gitIn(t, work, "commit", "-q", "-m", "edit n.go")
+	}
+	v := judged(t, work)
+	if len(v.removed) != 1 || v.removed[0].cond != "x > 9" || len(v.unread) != 0 || len(v.failed) != 0 {
+		t.Errorf("removed %q, want the one of x > 9 (unread %q failed %q)", removedOf(v), v.unread, v.failed)
+	}
+}

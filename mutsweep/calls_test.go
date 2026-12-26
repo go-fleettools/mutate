@@ -115,12 +115,17 @@ func Nil() bool             { return panics(nil) }
 func Len(a [3]ast.Node) bool { return size(len(a)) }
 func Cap(a [3]ast.Node) bool { return size((cap)(a)) }
 func Size(n ast.Node) bool  { return size(int(unsafe.Sizeof(n))) }
+func LenOf(s *ast.BlockStmt) bool { return size(len(s.List)) }
+func CapOf(s *ast.BlockStmt) bool { return size(cap(s.List)) }
 `
 	got := edgesOf(map[string]string{"a.go": src})
 	for _, caller := range []string{"Param", "Field", "Deep", "Paren", "Among"} {
 		wantEdges(t, got, k("a.go", caller), k("a.go", "panics"))
 	}
 	wantEdges(t, got, k("a.go", "Method"), k("a.go", "W.text"))
+	for _, caller := range []string{"LenOf", "CapOf"} {
+		wantEdges(t, got, k("a.go", caller), k("a.go", "size"))
+	}
 	for _, caller := range []string{"Imported", "Nil", "Len", "Cap", "Size"} {
 		wantEdges(t, got, k("a.go", caller))
 	}
