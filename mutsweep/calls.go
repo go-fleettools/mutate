@@ -655,16 +655,49 @@ func droppedResults(info *types.Info, used map[types.Object]bool, body ast.Node)
 	return out
 }
 
-// allConstant says every argument is a constant (or nil), or that the checker
-// found nothing for it: a helper called with values its guard was never written
-// to refuse is not asked the caller's question.
+// allConstant says every argument is a constant (or nil), or that nothing tells it
+// is not: a helper called with values its guard was never written to refuse is not
+// asked the caller's question.
+//
+// The checker reads no import (noImports), so it has no type for an argument whose
+// type another package declares (a parameter `n ast.Node`). That is an argument it
+// could not type, not a constant: one that names a variable is none (namesVar).
 func allConstant(info *types.Info, args []ast.Expr) bool {
 	for _, a := range args {
-		if tv, ok := info.Types[a]; ok && tv.Value == nil && !tv.IsNil() {
+		tv, typed := info.Types[a]
+		if typed && tv.Value == nil && !tv.IsNil() || !typed && namesVar(info, a) {
 			return false
 		}
 	}
 	return true
+}
+
+// namesVar says e names a variable, so that its value is no constant: the spec
+// builds a constant expression out of constants alone, whatever the types. Its
+// exceptions take an operand for its type, not its value, and are not read: len and
+// cap of an array, and the functions of unsafe.
+func namesVar(info *types.Info, e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			switch f := ast.Unparen(x.Fun).(type) {
+			case *ast.Ident:
+				if f.Name == "len" || f.Name == "cap" {
+					return false
+				}
+			case *ast.SelectorExpr:
+				if id, ok := f.X.(*ast.Ident); ok && id.Name == "unsafe" {
+					return false
+				}
+			}
+		case *ast.Ident:
+			_, isVar := info.Uses[x].(*types.Var)
+			found = found || isVar
+		}
+		return !found
+	})
+	return found
 }
 
 // callEdges is, for the files of one directory (repo-relative path -> bytes), the

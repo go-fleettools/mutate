@@ -1017,7 +1017,11 @@ all: both are an UNREAD refusal. A helper counts as answering for a guard moved 
 it only where the function that lost the guard calls it on a path that can run: a
 call after a `return`, in a `go` statement, under a constant-false branch or
 short-circuit, whose result is discarded, or made with constants alone, answers
-nothing. A guard whose function was renamed and edited in the same commit, in a file
+nothing. An argument that names a variable is no constant, even when its type comes
+from an import the checker does not read. One helper copy answers one copy of a
+commit: two guards that one commit held together need two, while a guard that
+successive drafts held in different functions, never two at once, is answered by the
+one copy the head holds. A guard whose function was renamed and edited in the same commit, in a file
 that holds an uncalled function with no refusal of its own, is answered by a helper
 only if that function calls it; where the heir cannot be told, the push is refused.
 Known limits: a commit amended away is read only while git still has it and one

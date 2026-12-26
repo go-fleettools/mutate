@@ -85,6 +85,47 @@ func C(n int) { Gen(n) }
 	wantEdges(t, got, k("a.go", "C"), k("a.go", "Gen"))
 }
 
+// The checker reads no import, so it types no argument whose type another package
+// declares. A variable is no constant all the same: the call is a call. What names no
+// variable (an imported constant), or takes one for its type alone (len, cap,
+// unsafe.Sizeof of an array of an imported type), stays a constant.
+func TestCallEdgesFollowAnArgumentOfAnImportedType(t *testing.T) {
+	const src = `package g
+
+import (
+	"go/ast"
+	"unsafe"
+)
+
+type W struct{ n ast.Node }
+
+func (w *W) text(n ast.Node) string { return "" }
+func panics(n ast.Node) bool        { return n == nil }
+func size(n int) bool               { return n > 1 }
+
+func Param(n ast.Node) bool         { return panics(n) }
+func Field(w *W) bool               { return panics(w.n) }
+func Deep(s *ast.IfStmt) bool       { return panics(s.Body) }
+func Paren(n ast.Node) bool         { return panics((n)) }
+func Method(w *W, n ast.Node) string { return w.text(n) }
+func Among(s *ast.IfStmt) bool      { return panics(ast.Unparen(s.Cond)) }
+
+func Imported() bool        { return size(ast.Bad) }
+func Nil() bool             { return panics(nil) }
+func Len(a [3]ast.Node) bool { return size(len(a)) }
+func Cap(a [3]ast.Node) bool { return size((cap)(a)) }
+func Size(n ast.Node) bool  { return size(int(unsafe.Sizeof(n))) }
+`
+	got := edgesOf(map[string]string{"a.go": src})
+	for _, caller := range []string{"Param", "Field", "Deep", "Paren", "Among"} {
+		wantEdges(t, got, k("a.go", caller), k("a.go", "panics"))
+	}
+	wantEdges(t, got, k("a.go", "Method"), k("a.go", "W.text"))
+	for _, caller := range []string{"Imported", "Nil", "Len", "Cap", "Size"} {
+		wantEdges(t, got, k("a.go", caller))
+	}
+}
+
 func TestCallEdgesSkipWhatNeverRuns(t *testing.T) {
 	const src = `package g
 
