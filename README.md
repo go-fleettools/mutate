@@ -1046,6 +1046,14 @@ by `checkout -b` at a commit holds what that commit holds; a file behind a
 custom build tag holds no copy; a function that moves and has a guard edited in
 the same commit is not followed.
 
+A guard whose function **gained results** is still the same guard when its
+returns still hand back what they did and every added value is a zero literal:
+added on the left (`return nil, err` made `return nil, nil, err`), or anywhere
+the signatures show (`return nil, false` made `return nil, "", false`). The old
+result types must be a subsequence of the new ones, so a reorder or a retype is
+refused; where repeated types allow several layouts, every one must hold. An
+added named local is not a zero literal and is refused.
+
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
 that asserts both sides of it, add a seam so a test can force the path, or
