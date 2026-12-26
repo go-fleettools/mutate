@@ -228,6 +228,54 @@ func TestAnOtherShapeOfADraftGuardDroppedForTheFirstOneIsJudgedByItsSweep(t *tes
 	}
 }
 
+// A draft guard deleted with nothing in its place, from a function that keeps
+// another caught guard, is judged by its sweep: the rule asks for no replacement.
+func TestADraftGuardDeletedWithoutAReplacementIsJudgedByItsSweep(t *testing.T) {
+	const (
+		kept  = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
+		draft = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
+	)
+	fn := func(body string) string {
+		return "package g\n\nimport \"errors\"\n\nvar none error\n\nfunc One(with *int) error {\n" + body + "\t_ = errors.New\n\treturn nil\n}\n"
+	}
+	for name, v := range map[string]verdict{"caught": caught, "survived": survived, "no verdict": ""} {
+		t.Run(name, func(t *testing.T) {
+			got := dvReplaced(t, fn(kept+draft), fn(kept), func(work string) {
+				dvSweep(t, work, "n.go", fn(kept+draft), v, 11)
+			})
+			var want []string
+			if v != caught {
+				want = []string{"n.go:One  if with == nil"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("removed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A push judged with the work tree asks the work tree, not HEAD, whether the
+// function of a draft guard is gone.
+func TestAFunctionDeletedInTheWorkTreeOnlyIsGone(t *testing.T) {
+	for name, v := range map[string]verdict{"caught": caught, "survived": survived} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			ciCommit(t, work, "n.go", dvA)
+			dvSweep(t, work, "n.go", dvA, v)
+			if err := os.WriteFile(filepath.Join(work, "n.go"), []byte("package g\n\nfunc Other() {}\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, err := judgeRemovals(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed := removedOf(got); (len(removed) == 0) != (v == caught) {
+				t.Errorf("removed %q", removed)
+			}
+		})
+	}
+}
+
 // Two identical drafts: a caught verdict of one copy does not excuse a survivor of the other.
 func TestOneCaughtCopyDoesNotExcuseASurvivingTwin(t *testing.T) {
 	for name, lines := range map[string][]int{"the first survives": {6}, "the second survives": {9}} {
@@ -324,7 +372,7 @@ func dvReplaced(t *testing.T, draft, head string, sweeps func(work string)) []st
 
 // Every copy a tree holds needs its own caught verdict: one never asked about is
 // removed, whatever was found of another copy of the same text.
-func TestEveryDraftCopyNeedsItsOwnCaughtVerdict(t *testing.T) {
+func TestAnUnaskedTwinDoesNotShareItsSiblingsCaughtVerdict(t *testing.T) {
 	const gone = "n.go:One  if with == nil"
 	const guardText = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
 	const edited = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
@@ -357,7 +405,7 @@ func TestEveryDraftCopyNeedsItsOwnCaughtVerdict(t *testing.T) {
 }
 
 // What the last sweep said holds, also when it repeats what an earlier one said.
-func TestARepeatedSurvivorOverrulesTheCaughtVerdictBetween(t *testing.T) {
+func TestALaterSurvivorIsNotDroppedAsARepeat(t *testing.T) {
 	got := dvReplaced(t, dvA, dvB, func(work string) {
 		for _, v := range []verdict{survived, caught, survived} {
 			dvSweep(t, work, "n.go", dvA, v)
