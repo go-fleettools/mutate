@@ -523,3 +523,56 @@ func TestADraftIsJudgedByASweepOfItsOwnCommit(t *testing.T) {
 		})
 	}
 }
+
+// A published guard whose condition a draft commit changed, then restored: the
+// head's guard replaces the draft's, since the draft's tree held none of it and
+// the head holds it, plainly caught. An earlier commit of the push that still
+// held it does not count against it.
+func TestARestoredPublishedGuardReplacesTheDraftOfItsCondition(t *testing.T) {
+	const base = "package g\n\nfunc F(a, b, w int) int {\n\ts := 0\n\tif a <= w {\n\t\treturn s\n\t}\n\tif w < 0 {\n\t\treturn -1\n\t}\n\ts++\n\treturn s + b\n}\n"
+	draft := strings.Replace(base, "if a <= w", "if b <= w", 1)
+	earlier := strings.Replace(base, "s++", "s += 2", 1)
+	lost := []string{"n.go:F  if b <= w"}
+	for name, tc := range map[string]struct {
+		earlier, unswept, panicked bool
+		want                       []string
+	}{
+		"restored":                                {},
+		"after an earlier commit that held it":    {earlier: true},
+		"the draft commit not swept":              {unswept: true, want: lost},
+		"the restored guard caught by PANIC only": {panicked: true, want: lost},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{"n.go": base}, map[string]string{"h.go": "package g\n\nfunc H() int { return 1 }\n"})
+			if tc.earlier {
+				ciCommit(t, work, "n.go", earlier)
+				dvSweep(t, work, "n.go", earlier, caught)
+			}
+			if tc.unswept {
+				// Asked once, in bytes no commit holds.
+				dvSweep(t, work, "n.go", draft+"// edited before the commit\n", caught)
+			}
+			ciCommit(t, work, "n.go", draft)
+			if !tc.unswept {
+				dvSweep(t, work, "n.go", draft, caught)
+			}
+			ciCommit(t, work, "n.go", base)
+			dvSweep(t, work, "n.go", base, caught)
+			ciClean(t, "n.go", base)
+			// After ciClean, which writes the record of the same bytes.
+			if tc.panicked {
+				hrRecord(t, base, func(r *record, at guard) {
+					r.Needed = []entry{{Line: at.line, Cond: at.cond, Verdict: caughtByPanic}}
+				})
+			}
+			v, err := judgeRemovals(work, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := removedOf(v)
+			if len(got) != len(tc.want) || len(got) == 1 && !strings.HasPrefix(got[0], tc.want[0]) {
+				t.Errorf("removed %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

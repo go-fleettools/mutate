@@ -24,17 +24,22 @@ package main
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
-//     condition or the same body, that a sweep of the head's own bytes holds (asked,
-//     nothing survived); or, for an edit of a base guard taken back, by that base
-//     guard in that function. Otherwise it is "refusal removed".
+//     condition and a body that does what the lost one did, that a sweep of the
+//     head's own bytes holds (asked, nothing survived); or, for an edit of a base
+//     guard's BODY taken back (the condition unchanged), by that base guard in that
+//     function. A head guard with another condition answers neither way: an edit of
+//     a base guard's CONDITION taken back is answered only by the draft's verdict,
+//     below. Otherwise it is "refusal removed".
 //     A DRAFT copy (counted beyond what base has) is also answered by its own
 //     verdict: every sweep that asked it, of the very tokens of the tree that held
 //     it (a sum, comments counted, white space not), last found it CAUGHT, in each
-//     branch and by every branch, copy by copy (a line of those tokens), and the
-//     head's function, or the one follow ties to it, is swept whole with nothing
-//     surviving (draftverdict.go). A survivor, a hang, no verdict (a ledger older
-//     than verdicts) or other bytes leave it removed: a guard the sweep could not
-//     kill is no refusal, and replacing it is the hole the ledger exists to close.
+//     branch and by every branch, copy by copy (a line of those tokens), and either
+//     its function is gone from the head, or the head's function, or the one follow
+//     ties to it, is swept whole with nothing surviving and holds a plainly caught
+//     guard that replaces it (draftverdict.go). A survivor, a hang, no verdict (a
+//     ledger older than verdicts) or other bytes leave it removed: a guard the
+//     sweep could not kill is no refusal, and replacing it is the hole the ledger
+//     exists to close.
 //  5. What cannot be read (ledger, range, tree), and what would take more than
 //     maxWork git processes to read, is UNREAD, and UNREAD is refused.
 //
