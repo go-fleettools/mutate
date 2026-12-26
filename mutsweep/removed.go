@@ -134,6 +134,10 @@ type ref struct {
 	// clause is "" for an `if`, "case" or "default" for a clause of a switch (#90):
 	// what a removal calls the refusal it names (not part of id).
 	clause string
+	// results is the result types, one per result, of the innermost function or
+	// function literal the guard sits in, as printed: what tells where a signature
+	// inserted a result (#87). Nil when the guard is in none (not part of id).
+	results []string
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -556,8 +560,9 @@ func zeroResult(e ast.Expr) bool {
 // same tokens do. Otherwise only a function that GAINED results does: every return
 // of the head has at least as many results as the base's, the base's are the head's
 // last ones token for token, and each one added at the left is a zero value, so
-// `return nil, err` made `return nil, nil, err` still refuses with err. A result
-// that is lost, or changed, or a value added that is not a zero, is another refusal.
+// `return nil, err` made `return nil, nil, err` still refuses with err; or the
+// signatures say where the results were inserted (inserted). A result that is
+// lost, or changed, or a value added that is not a zero, is another refusal.
 func sameBody(base, head ref) bool {
 	if base.body == head.body {
 		return true
@@ -565,12 +570,108 @@ func sameBody(base, head ref) bool {
 	if base.skel == "" || base.skel != head.skel || len(base.rets) != len(head.rets) {
 		return false
 	}
+	return allCarry(base, head)
+}
+
+// allCarry says whether every return of head still returns what the one of base
+// in the same position did: the base's results its last ones (carries), or placed
+// where the signatures show (inserted). The two have as many returns.
+func allCarry(base, head ref) bool {
+	left := true
 	for i, b := range base.rets {
-		if !carries(b, head.rets[i]) {
+		left = left && carries(b, head.rets[i])
+	}
+	return left || inserted(base, head)
+}
+
+// maxArity bounds the signatures inserted reads: its work is the square of the
+// arity, and the source is the push's.
+const maxArity = 64
+
+// inserted says whether head's signature is base's with results inserted, at any
+// position, and every return carries base's across it (#87): the base's result
+// types are a subsequence of the head's, so no result was reordered or retyped.
+// Where types repeat there are several ways to lay the old results over the new,
+// and nothing says which the author meant: it is accepted only if EVERY one is,
+// that is, every head position an old result can take holds that result's tokens,
+// and every head position a layout can leave out holds a zero literal of its type.
+// A named local is no literal, so it is refused.
+func inserted(base, head ref) bool {
+	was, now := base.results, head.results
+	if len(was) == 0 || len(now) <= len(was) || len(now) > maxArity {
+		return false
+	}
+	// first and last are where each old result sits in the leftmost and in the
+	// rightmost layout: it can take every position of its type between the two.
+	first, last := make([]int, len(was)), make([]int, len(was))
+	for i, j := 0, 0; i < len(was); i, j = i+1, j+1 {
+		for j < len(now) && now[j] != was[i] {
+			j++
+		}
+		if j == len(now) {
+			return false // not a subsequence
+		}
+		first[i] = j
+	}
+	for i, j := len(was)-1, len(now)-1; i >= 0; i, j = i-1, j-1 {
+		for now[j] != was[i] { // the leftmost layout shows there is one
+			j--
+		}
+		last[i] = j
+	}
+	for k, b := range base.rets {
+		h := head.rets[k]
+		// A return of another arity is a multi-value call, or a literal's own.
+		if len(b.toks) != len(was) || len(h.toks) != len(now) {
 			return false
+		}
+		for i := range was {
+			for j := first[i]; j <= last[i]; j++ {
+				if now[j] == was[i] && b.toks[i] != h.toks[j] {
+					return false
+				}
+			}
+		}
+		for j := range now {
+			if skippable(was, now, j) && !(h.zeros[j] && zeroOfType(h.toks[j], now[j])) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// skippable says whether some layout of was over now takes no old result to j:
+// was is still a subsequence of now without it.
+func skippable(was, now []string, j int) bool {
+	i := 0
+	for k, t := range now {
+		if k != j && i < len(was) && t == was[i] {
+			i++
+		}
+	}
+	return i == len(was)
+}
+
+// zeroOfType says whether the zero literal of the tokens tok is the zero of the
+// type spelled typ: nil compiles only where it is the zero; false, 0 and "" also
+// compile into an interface, where they are not, so the type must be the
+// predeclared one of their kind.
+func zeroOfType(tok, typ string) bool {
+	switch tok {
+	case tokensOf([]byte("nil")):
+		return true
+	case tokensOf([]byte("false")):
+		return typ == "bool"
+	case tokensOf([]byte(`""`)), tokensOf([]byte("``")):
+		return typ == "string"
+	}
+	switch typ {
+	case "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+		"uintptr", "byte", "rune", "float32", "float64", "complex64", "complex128":
+		return true
+	}
+	return false
 }
 
 // carries says whether the return h still returns what b returned: it has at least
@@ -587,7 +688,7 @@ func carries(b, h retRes) bool {
 // sameReturns says whether head still returns everything base returned (#119), by
 // the rule of sameBody on the results alone, and fails closed: head has as many
 // returns as base, each one carrying the base's in the same position, byte for byte
-// (carries), and nothing in head assigns a name a return hands back. An extra
+// (allCarry), and nothing in head assigns a name a return hands back. An extra
 // return (a path that no longer refuses), a dropped one, a changed literal or a
 // reassigned name is another refusal. The statements around the returns are the
 // business of the sweep of the bytes. A block with no return, or whose returns hold
@@ -596,12 +697,7 @@ func sameReturns(base, head ref) bool {
 	if base.skel == "" || head.skel == "" || len(base.rets) == 0 || len(base.rets) != len(head.rets) || head.reassigns {
 		return false
 	}
-	for i, b := range base.rets {
-		if !carries(b, head.rets[i]) {
-			return false
-		}
-	}
-	return true
+	return allCarry(base, head)
 }
 
 // refuses says whether some return of the guard hands back a result that is not a
@@ -1107,6 +1203,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
+	signatures := signaturesOf(fset, f)
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found; a guard that is no `if` is a clause (#90).
@@ -1149,9 +1246,59 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			}
 		}
 		sh := bodyShape(fset, bsrc, body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause, signatures.resultsAt(node.Pos())})
 	}
 	return out, nil
+}
+
+// signature is one function or function literal that has a body: where it sits
+// and the types of its results, one entry per result (`(a, b int)` is two).
+type signature struct {
+	pos, end token.Pos
+	results  []string
+}
+
+type signatures []signature
+
+// signaturesOf reads the result types of every function and literal of f.
+func signaturesOf(fset *token.FileSet, f *ast.File) signatures {
+	var out signatures
+	ast.Inspect(f, func(n ast.Node) bool {
+		var t *ast.FuncType
+		var body *ast.BlockStmt
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			t, body = x.Type, x.Body
+		case *ast.FuncLit:
+			t, body = x.Type, x.Body
+		}
+		if body == nil {
+			return true
+		}
+		var results []string
+		if t.Results != nil {
+			for _, field := range t.Results.List {
+				text := norm(fset, field.Type)
+				for range max(1, len(field.Names)) {
+					results = append(results, text)
+				}
+			}
+		}
+		out = append(out, signature{n.Pos(), n.End(), results})
+		return true
+	})
+	return out
+}
+
+// resultsAt is the result types of the innermost function holding p: the walk
+// meets an outer function before the ones inside it, so the last that holds p.
+func (s signatures) resultsAt(p token.Pos) []string {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i].pos <= p && p < s[i].end {
+			return s[i].results
+		}
+	}
+	return nil
 }
 
 // condsOf counts the conditions of every `if` and switch clause in body, at any
