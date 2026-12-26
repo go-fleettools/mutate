@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/token"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,18 @@ func TestInsertedResultIsNoRemoval(t *testing.T) {
 	}
 	if gone := removedFrom("a.go", base, read("([]int, []int, string, bool)", `nil, nil, "x", false`), nil); len(gone) != 1 {
 		t.Errorf("a non-zero insert is no removal: %v", gone)
+	}
+}
+
+// A position that no function holds has no result types to identify an insert.
+func TestInsertedResultsOutsideEveryFunction(t *testing.T) {
+	in := signatures{{pos: 10, end: 20, results: []string{"int"}}}
+	for _, p := range []token.Pos{9, 20} {
+		if got := in.resultsAt(p); got != nil {
+			t.Errorf("resultsAt(%d) = %v, want none", p, got)
+		}
+	}
+	if got := in.resultsAt(10); len(got) != 1 {
+		t.Errorf("resultsAt(10) = %v, want the function's one result", got)
 	}
 }
