@@ -1,8 +1,10 @@
 package main
 
 import (
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -116,14 +118,83 @@ func TestAHeadNoSweepHoldsDoesNotReplaceACaughtDraft(t *testing.T) {
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
-// A head that no longer has the function replaces nothing.
-func TestAHeadWithoutTheFunctionDoesNotReplaceACaughtDraft(t *testing.T) {
+// A function the head keeps, now without any guard, replaces nothing.
+func TestAFunctionLeftWithoutGuardsDoesNotReplaceACaughtDraft(t *testing.T) {
 	work := ciRepo(t)
 	ciCommit(t, work, "n.go", dvA)
 	dvSweep(t, work, "n.go", dvA, caught)
 	ciCommit(t, work, "n.go", ciNone)
 	ciClean(t, "n.go", ciNone)
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
+}
+
+// A draft guard that goes with its whole function is judged by its sweep alone:
+// caught is not a removal, anything else is.
+func TestADraftGuardDeletedWithItsFunctionIsJudgedByItsSweep(t *testing.T) {
+	const bare = "package g\n\nfunc Other() {}\n"
+	heads := map[string]map[string]string{
+		"the function deleted":   {"n.go": bare},
+		"the function renamed":   {"n.go": "package g\n\nfunc Two() error { return nil }\n"},
+		"the file deleted":       {"n.go": "", "o.go": bare},
+		"the file unparsable":    {"n.go": "package g\n\nfunc {\n"},
+		"a method of that name":  {"n.go": "package g\n\ntype T struct{}\n\nfunc (T) One() {}\n"},
+		"the function left bare": {"n.go": ciNone},
+	}
+	removed := []string{"n.go:One  if with == nil"}
+	gone := map[string]bool{"the function deleted": true, "the function renamed": true, "the file deleted": true, "a method of that name": true}
+	for name, files := range heads {
+		for sweep, v := range map[string]verdict{"caught": caught, "survived": survived, "hung": hung, "no verdict": ""} {
+			t.Run(name+", "+sweep, func(t *testing.T) {
+				work := ciRepo(t)
+				ciCommit(t, work, "n.go", dvA)
+				dvSweep(t, work, "n.go", dvA, v)
+				for file, src := range files {
+					if src == "" {
+						gitIn(t, work, "rm", "-q", file)
+						gitIn(t, work, "commit", "-q", "-m", "drop")
+						continue
+					}
+					ciCommit(t, work, file, src)
+				}
+				var want []string
+				if v != caught || !gone[name] {
+					want = removed
+				}
+				ciWant(t, judged(t, work), want...)
+			})
+		}
+	}
+}
+
+// A function is gone when the head has it under none of its names, and a file
+// that cannot be read is not an absence.
+func TestHeadGoneAsksEveryNameAndFailsClosed(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", dvA)
+	if err := os.Mkdir(filepath.Join(work, "d.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moved := [][2]string{{"n.go\x00One", "n.go\x00Was"}}
+	for _, c := range []struct {
+		name, ref, fn string
+		moves         [][2]string
+		want          bool
+	}{
+		{"kept", "", "n.go\x00One", nil, false},
+		{"kept under a later name", "", "n.go\x00Was", moved, false},
+		{"under no name", "HEAD", "n.go\x00Was", nil, true},
+		{"no such file", "HEAD", "zz.go\x00One", nil, true},
+		{"an unreadable file", "", "d.go\x00One", nil, false},
+		{"the package level of a file", "HEAD", "n.go\x00" + packageLevel, nil, false},
+		{"the package level of no file", "", "zz.go\x00" + packageLevel, nil, true},
+	} {
+		files := map[string]headFile{}
+		for range 2 {
+			if got := (&trees{root: work}).headGone(c.ref, c.moves, c.fn, files); got != c.want {
+				t.Errorf("%s: gone = %v, want %v", c.name, got, c.want)
+			}
+		}
+	}
 }
 
 // Two identical drafts: a caught verdict of one copy does not excuse a survivor of the other.
@@ -178,6 +249,94 @@ func TestAPublishedGuardRemovedIsRefusedWhateverTheVerdicts(t *testing.T) {
 	}
 }
 
+// dvAsk files a partial sweep: only the guards on the lines of asked, in that order,
+// each with its verdict.
+func dvAsk(t *testing.T, work, src string, asked ...result) {
+	t.Helper()
+	fns, err := funcsOf(".", "n.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rs []result
+	for _, a := range asked {
+		n := len(rs)
+		for _, fn := range fns {
+			for _, r := range fn.refs {
+				if r.line == a.line && len(rs) == n {
+					rs = append(rs, result{guard: guard{file: "n.go", line: r.line, cond: r.cond}, verdict: a.verdict})
+				}
+			}
+		}
+		if len(rs) == n {
+			t.Fatalf("no refusal on line %d", a.line)
+		}
+	}
+	if err := noteBranch(filepath.Join(work, "n.go"), []byte(src), rs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dvAt(line int, v verdict) result { return result{guard: guard{line: line}, verdict: v} }
+
+// dvReplaced commits draft, files the sweeps, then commits a head that replaces every
+// draft guard and is swept caught, and returns what the gate calls removed.
+func dvReplaced(t *testing.T, draft, head string, sweeps func(work string)) []string {
+	t.Helper()
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", draft)
+	sweeps(work)
+	ciCommit(t, work, "n.go", head)
+	dvSweep(t, work, "n.go", head, caught)
+	ciClean(t, "n.go", head)
+	return removedOf(judged(t, work))
+}
+
+// Every copy a tree holds needs its own caught verdict: one never asked about is
+// removed, whatever was found of another copy of the same text.
+func TestEveryDraftCopyNeedsItsOwnCaughtVerdict(t *testing.T) {
+	const gone = "n.go:One  if with == nil"
+	const guardText = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
+	const edited = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
+	// The same text in two functions of one file.
+	twoFns := "package g\n\nimport \"errors\"\n\nfunc One(with *int) error {\n" + guardText + "\treturn nil\n}\n\nfunc Two(with *int) error {\n" + guardText + "\treturn nil\n}\n"
+	twoHeads := "package g\n\nimport \"errors\"\n\nvar none error\n\nvar _ = errors.New\n\nfunc One(with *int) error {\n" + edited + "\treturn nil\n}\n\nfunc Two(with *int) error {\n" + edited + "\treturn nil\n}\n"
+	// Two copies on one line.
+	oneLine := "package g\n\nimport \"errors\"\n\nfunc One(with *int) error {\n\tif with == nil { return errors.New(\"nil\") }; if with == nil { return errors.New(\"nil\") }\n\treturn nil\n}\n"
+
+	for name, tc := range map[string]struct {
+		draft, head string
+		asked       []result
+		want        []string
+	}{
+		// The report names a function's lost text once, however many copies went.
+		"only the first twin asked":    {dvTwin, dvB, []result{dvAt(6, caught)}, []string{gone}},
+		"only the second twin asked":   {dvTwin, dvB, []result{dvAt(9, caught)}, []string{gone}},
+		"the other function not asked": {twoFns, twoHeads, []result{dvAt(6, caught)}, []string{"n.go:Two  if with == nil"}},
+		"each function asked":          {twoFns, twoHeads, []result{dvAt(6, caught), dvAt(13, caught)}, nil},
+		"one line, a survivor before a caught": {oneLine, dvB,
+			[]result{dvAt(6, survived), dvAt(6, caught)}, []string{gone}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := dvReplaced(t, tc.draft, tc.head, func(work string) { dvAsk(t, work, tc.draft, tc.asked...) })
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("removed %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// What the last sweep said holds, also when it repeats what an earlier one said.
+func TestARepeatedSurvivorOverrulesTheCaughtVerdictBetween(t *testing.T) {
+	got := dvReplaced(t, dvA, dvB, func(work string) {
+		for _, v := range []verdict{survived, caught, survived} {
+			dvSweep(t, work, "n.go", dvA, v)
+		}
+	})
+	if want := []string{"n.go:One  if with == nil"}; !slices.Equal(got, want) {
+		t.Errorf("removed %q, want %q", got, want)
+	}
+}
+
 func TestSourceSumIgnoresWhiteSpaceAndCountsComments(t *testing.T) {
 	const src = "package g\n\nfunc F() int {\n\treturn 1 // one\n}\n"
 	sum := sourceSum("f.go", []byte(src))
@@ -208,8 +367,8 @@ func TestSourceSumIgnoresWhiteSpaceAndCountsComments(t *testing.T) {
 }
 
 func TestDraftJudgedReadsTheLastVerdictOfEachCopy(t *testing.T) {
-	e := func(v string, line int, sum string) ledgerEntry {
-		return ledgerEntry{File: "n.go", Cond: "c", Body: "b", Verdict: v, Line: line, Sum: sum}
+	e := func(v string, nth int, sum string) ledgerEntry {
+		return ledgerEntry{File: "n.go", Fn: "F", Cond: "c", Body: "b", Verdict: v, Line: 3, Sum: sum, Nth: nth}
 	}
 	cc, ss := string(caught), string(survived)
 	for name, tc := range map[string]struct {
@@ -218,22 +377,23 @@ func TestDraftJudgedReadsTheLastVerdictOfEachCopy(t *testing.T) {
 		want bool
 	}{
 		"empty":                {ledger{}, "s", false},
-		"caught":               {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "s")}}}, "s", true},
-		"no sum":               {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "")}}}, "", false},
-		"other sum":            {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "t")}}}, "s", false},
-		"unjudged":             {ledger{Branches: map[string][]ledgerEntry{"x": {e("", 3, "s")}}}, "s", false},
-		"survived":             {ledger{Branches: map[string][]ledgerEntry{"x": {e(ss, 3, "s")}}}, "s", false},
-		"survived then caught": {ledger{Branches: map[string][]ledgerEntry{"x": {e(ss, 3, "s"), e(cc, 3, "s")}}}, "s", true},
-		"caught then survived": {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "s"), e(ss, 3, "s")}}}, "s", false},
-		"twin survived":        {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "s"), e(ss, 5, "s")}}}, "s", false},
-		"two branches differ":  {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "s")}, "y": {e(ss, 3, "s")}}}, "s", false},
-		"two branches caught":  {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 3, "s")}, "y": {e(cc, 3, "s")}}}, "s", true},
+		"caught":               {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "s")}}}, "s", true},
+		"no sum":               {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "")}}}, "", false},
+		"no position":          {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 0, "s")}}}, "s", false},
+		"other sum":            {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "t")}}}, "s", false},
+		"unjudged":             {ledger{Branches: map[string][]ledgerEntry{"x": {e("", 1, "s")}}}, "s", false},
+		"survived":             {ledger{Branches: map[string][]ledgerEntry{"x": {e(ss, 1, "s")}}}, "s", false},
+		"survived then caught": {ledger{Branches: map[string][]ledgerEntry{"x": {e(ss, 1, "s"), e(cc, 1, "s")}}}, "s", true},
+		"caught then survived": {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "s"), e(ss, 1, "s")}}}, "s", false},
+		"only the twin caught": {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 2, "s")}}}, "s", false},
+		"two branches differ":  {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "s")}, "y": {e(ss, 1, "s")}}}, "s", false},
+		"two branches caught":  {ledger{Branches: map[string][]ledgerEntry{"x": {e(cc, 1, "s")}, "y": {e(cc, 1, "s")}}}, "s", true},
 	} {
-		if got := draftsCaught(tc.l)[draftKey{"n.go", "c", "b", tc.sum}]; got != tc.want {
+		if got := draftsCaught(tc.l)[draftCopy{"n.go", "F", "c", "b", tc.sum, 1}]; got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
-	if draftsCaught(ledger{Branches: map[string][]ledgerEntry{"x": {{File: "m.go", Cond: "c", Body: "b", Verdict: "caught", Line: 1, Sum: "s"}}}})[draftKey{"n.go", "c", "b", "s"}] {
+	if draftsCaught(ledger{Branches: map[string][]ledgerEntry{"x": {{File: "m.go", Fn: "F", Cond: "c", Body: "b", Verdict: "caught", Line: 1, Sum: "s", Nth: 1}}}})[draftCopy{"n.go", "F", "c", "b", "s", 1}] {
 		t.Error("a verdict of another file judged")
 	}
 }

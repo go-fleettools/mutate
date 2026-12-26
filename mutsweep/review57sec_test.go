@@ -85,7 +85,7 @@ func TestSec57ABackupBranchDoesNotHideAnAmend(t *testing.T) {
 	ciPut(t, work, "n.go", ciNone)
 	gitIn(t, work, "add", "-A")
 	gitIn(t, work, "commit", "-q", "--amend", "-m", "edit n.go")
-	if err := addToLedger(rootOf(t, work), "gone", []ledgerEntry{{"n.go", "One", "x == nil", "return", strings.Repeat("0123456789", 4), "", "", 0, ""}, {"n.go", "One", "y == nil", "return", "--all", "", "", 0, ""}}); err != nil {
+	if err := addToLedger(rootOf(t, work), "gone", []ledgerEntry{{"n.go", "One", "x == nil", "return", strings.Repeat("0123456789", 4), "", "", 0, "", 0}, {"n.go", "One", "y == nil", "return", "--all", "", "", 0, "", 0}}); err != nil {
 		t.Fatal(err)
 	}
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")

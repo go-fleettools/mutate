@@ -189,6 +189,8 @@ type ledgerEntry struct {
 	Verdict string `json:"verdict,omitempty"`
 	Line    int    `json:"line,omitempty"`
 	Sum     string `json:"sum,omitempty"`
+	// Nth is which copy of (cond, body) in Fn it is, from 1 (draftCopy).
+	Nth int `json:"nth,omitempty"`
 }
 
 // ledger is what the sweeps of one repository have asked about. The branch a sweep
@@ -360,9 +362,8 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 		l.Branches = map[string][]ledgerEntry{}
 	}
 	for _, e := range add {
-		if !slices.Contains(l.Branches[branch], e) {
-			l.Branches[branch] = append(l.Branches[branch], e)
-		}
+		// The order is what was said last: an entry said again moves to the end.
+		l.Branches[branch] = append(slices.DeleteFunc(l.Branches[branch], func(old ledgerEntry) bool { return old == e }), e)
 	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
@@ -393,14 +394,20 @@ func noteBranch(p string, src []byte, swept []result) error {
 	}
 	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = r.verdict
+		// Verdicts are told apart by line only: of those on one line, one that is not
+		// caught stands for all.
+		if old, ok := asked[r.line]; !ok || old == caught {
+			asked[r.line] = r.verdict
+		}
 	}
 	sum := sourceSum(file, src)
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
+		nth := map[string]int{}
 		for _, r := range fns[key].refs {
+			nth[r.id()]++
 			if v, ok := asked[r.line]; ok {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base, string(v), r.line, sum})
+				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base, string(v), r.line, sum, nth[r.id()]})
 			}
 		}
 	}
@@ -1462,6 +1469,16 @@ func (g *callGraph) heirs(file string) (out []string) {
 // fixed point, until no move names a new one. A name met twice is not followed
 // twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	for _, n := range aliases(moves, first) {
+		if g.fns[n] != nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// aliases is every name the function first went by along moves, itself first.
+func aliases(moves [][2]string, first string) []string {
 	names := []string{first}
 	seen := map[string]bool{first: true}
 	for grew := true; grew; {
@@ -1474,12 +1491,7 @@ func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
 			}
 		}
 	}
-	for _, n := range names {
-		if g.fns[n] != nil {
-			out = append(out, n)
-		}
-	}
-	return out
+	return names
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
@@ -1950,9 +1962,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 	}
 	// ⛔ A DRAFT copy (the base holds none of it) that a sweep found caught, in the very
-	// bytes of the tree that held it, in a function the head holds swept and caught
-	// whole, is replaced, not removed (draftJudged). Never a published guard: those
-	// are the base's, and removed.go judges them.
+	// bytes of the tree that held it, is not a removal when its function is gone from
+	// the head (deleted or renamed), or is held there swept and caught whole. Never a
+	// published guard: those are the base's, and removed.go judges them.
 	// Read once: the ledger, and for each tree and function what it asks, so a wide push
 	// pays for them once and not per guard. A ledger with no caught verdict asks nothing.
 	caughtDrafts := draftsCaught(l)
@@ -1962,6 +1974,11 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	sums := map[string]string{}
 	swept := map[string]bool{}
+	headFiles := map[string]headFile{}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
 	if anyCaught {
 		gone = slices.DeleteFunc(gone, func(g lost) bool {
 			rev := ""
@@ -1970,20 +1987,23 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			} else if g.when-len(commits) < len(loose) {
 				rev = loose[g.when-len(commits)]
 			}
-			at := rev + "\x00" + g.at.file
-			sum, read := sums[at]
-			if !read {
-				if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+g.at.file); err == nil {
-					sum = sourceSum(g.at.file, blob)
+			sumOf := func(file string) string {
+				at := rev + "\x00" + file
+				sum, read := sums[at]
+				if !read {
+					if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+file); err == nil {
+						sum = sourceSum(file, blob)
+					}
+					sums[at] = sum
 				}
-				sums[at] = sum
+				return sum
 			}
-			if sum == "" || !caughtDrafts[draftKey{g.at.file, g.cond, g.body, sum}] {
+			if !everyCopyCaught(caughtDrafts, g.most[g.fn][g.cond+"\x00"+g.body], g.cond, g.body, sumOf) {
 				return false
 			}
 			ok, read := swept[g.fn]
 			if !read {
-				ok = headSwept(head, graph, moves, g.fn, holds)
+				ok = t.headGone(headRef, moves, g.fn, headFiles) || headSwept(head, graph, moves, g.fn, holds)
 				swept[g.fn] = ok
 			}
 			return ok

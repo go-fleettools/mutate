@@ -948,6 +948,12 @@ are no part of it.
   extended, a condition tightened, and swept again), or, when the push edited a
   guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
+* A guard the default branch **never held** is judged by its sweep: it is no
+  removal when every copy of it that the push held was **caught**, each on its
+  own, in those very bytes, and its function is gone from the head (deleted or
+  renamed) or a sweep of the head's own bytes holds every guard the function
+  still has. No verdict, any other verdict, or a function left with no guard at
+  all keeps it removed.
 * A guard **moved into a helper** is such a gained guard: it answers once the
   helper's file is swept as committed, and not before. Until then the refusal
   names it and the sweep it lacks, instead of calling it a changed return value:
