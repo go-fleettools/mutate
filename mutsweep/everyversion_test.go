@@ -332,6 +332,20 @@ func TestHeadGoneAFileTheNameScanCannotReadStopsIt(t *testing.T) {
 	})
 }
 
+// The calls of a head that does not type-check cannot be read. No later read says so
+// for them: the judgment stops there, and lists no removal it did not finish judging.
+func TestDraftLostFromAHeadWhoseCallsCannotBeReadIsUnread(t *testing.T) {
+	const unchecked = "\nfunc bombG[T comparable](x T) map[T]T { return nil }\n\nfunc bomb1() { bombG(1) }\n\nfunc bomb2() { bombG(2) }\n"
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", ciGuarded)
+	ciSweep(t, work, "n.go", ciGuarded)
+	ciCommit(t, work, "n.go", ciNone+unchecked)
+	v := judged(t, work)
+	if len(v.unread) != 1 || !strings.Contains(v.unread[0], ".: ") || len(v.removed) != 0 {
+		t.Errorf("unread %q removed %q failed %q", v.unread, removedOf(v), v.failed)
+	}
+}
+
 // A file the tree does not hold has no known platforms: an empty file would be built
 // everywhere.
 func TestPlatformsOfAFileNotInTheTreeAreNotKnown(t *testing.T) {
