@@ -16,14 +16,18 @@ import (
 
 // verify is the shape the real case had (go-pdfkit/reader's signature.Verify):
 // it recovers and wraps, so its caller gets an error rather than a crash.
+//
+// The crash is an index, not a nil dereference: that one is a hardware
+// exception, and some Windows runners die handling it before any recover runs.
 func verify() (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	var p *int
-	_ = *p
+	var empty []int
+	n := len(empty)
+	_ = empty[n]
 	return nil
 }
 
