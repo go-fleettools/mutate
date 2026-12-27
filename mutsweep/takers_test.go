@@ -1,0 +1,323 @@
+package main
+
+import (
+	"go/parser"
+	"go/token"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	tkSub  = "package sub\n\ntype Oner interface{ One(*int) error }\n\ntype U struct{}\n\nfunc (U) One(with *int) error { return nil }\n"
+	tkImp  = "package g\n\nimport \"g/sub\"\n\n"
+	tkUses = "\nvar _ sub.Oner = W{}\n"
+	tkX    = "type X struct{ sub.U }\n\n"
+	tkT    = "type T struct{}\n\n"
+)
+
+// A method is lost with its receiver's own declaration, and what was called through it
+// may be another type's once a type of the head takes methods from elsewhere: it had them
+// from the receiver in the draft, or it is written otherwise than it was there.
+func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
+	const (
+		beside = "beside another type that may give One"
+		wTakes = "W of w.go may now take One from "
+		mod    = "module g\n\ngo 1.24\n"
+		lib    = "package lib\n\ntype U struct{}\n"
+	)
+	method := strings.Replace(dvA, "func One(", "func (T) One(", 1)
+	small := strings.Replace(dvA, "func One(", "func (T) one(", 1)
+	type files = map[string]string
+	for name, tc := range map[string]struct {
+		base, draft, head files
+		lost, said        string
+	}{
+		"its receiver deleted": {nil, files{"w.go": tkImp + tkT + tkX + "type W struct{ T; X }\n" + tkUses},
+			files{"w.go": tkImp + tkX + "type W struct{ X }\n" + tkUses}, "", wTakes + "X"},
+		"its receiver deleted, the embedder unchanged": {nil, files{"t.go": "package g\n\n" + tkT, "v.go": "package g\n\ntype V struct{ T }\n", "w.go": tkImp + tkX + "type Y struct{ X }\n\ntype W struct{ V; Y }\n" + tkUses},
+			files{"t.go": "", "v.go": "package g\n\ntype V struct{}\n"}, "", "w.go embeds V " + beside},
+		"its receiver no longer embedded": {nil, files{"w.go": tkImp + tkT + tkX + "type W struct{ T; X }\n" + tkUses},
+			files{"w.go": tkImp + tkT + tkX + "type W struct{ X }\n" + tkUses}, "", wTakes + "X"},
+		"another in the place of its receiver": {nil, files{"w.go": tkImp + tkT + tkX + "type W struct{ T }\n" + tkUses},
+			files{"w.go": tkImp + tkX + "type W struct{ X }\n" + tkUses}, "", wTakes + "X"},
+		"its receiver renamed": {nil, files{"w.go": tkImp + tkT + tkX + "type W struct{ T; X }\n" + tkUses},
+			files{"w.go": tkImp + "type T2 struct{}\n\n" + tkX + "type W struct{ T2; X }\n" + tkUses}, "", wTakes},
+		"its receiver renamed, which embeds": {nil, files{"w.go": tkImp + "type T struct{ sub.U }\n\nvar _ sub.Oner = T{}\n"},
+			files{"w.go": tkImp + "type T2 struct{ sub.U }\n\nvar _ sub.Oner = T2{}\n"}, "", "T2 of w.go may now take One from sub.U"},
+		"its receiver an alias": {nil, files{"w.go": tkImp + "type S struct{}\n\ntype T = S\n\n" + tkX + "type W struct{ S; X }\n" + tkUses},
+			files{"w.go": tkImp + "type S struct{}\n\n" + tkX + "type W struct{ S; X }\n" + tkUses}, "", "w.go embeds S " + beside},
+		"what its receiver was an alias of embeds": {nil, files{"w.go": tkImp + "type S struct{ sub.U }\n\ntype T = S\n\nvar _ sub.Oner = S{}\n"},
+			files{"w.go": tkImp + "type S struct{ sub.U }\n\nvar _ sub.Oner = S{}\n"}, "", "S of w.go may take One from another type"},
+		"beside a type named as a function is": {nil, files{"w.go": tkImp + tkT + "type real struct{ sub.U }\n\ntype W struct{ T; real }\n" + tkUses}, nil, "", "w.go embeds T " + beside},
+		"beside a type named as a basic one":   {nil, files{"w.go": tkImp + tkT + "type byte struct{ sub.U }\n\ntype W struct{ T; byte }\n" + tkUses}, nil, "", "w.go embeds T " + beside},
+		"a type named as a basic one in it":    {nil, files{"w.go": tkImp + "type byte struct{ sub.U }\n\ntype T struct{ byte }\n\nvar _ sub.Oner = T{}\n"}, nil, "", "T of w.go may take One from another type"},
+		"another package under the same name": {files{"lib/l.go": lib}, files{"w.go": "package g\n\nimport sub \"g/lib\"\n\n" + tkT + "type W struct{ sub.U }\n"},
+			files{"w.go": tkImp + tkT + "type W struct{ sub.U }\n" + tkUses}, "", wTakes + "sub.U"},
+		"defined from another": {nil, files{"w.go": tkImp + tkT + tkX + "type W struct{ T }\n" + tkUses},
+			files{"w.go": tkImp + tkT + tkX + "type W = X\n" + tkUses}, "", wTakes + "X"},
+		"a struct with no name": {nil, files{"w.go": tkImp + tkT + tkX + "var W = struct{ T }{}\n\nvar _ sub.Oner = W\n"},
+			files{"w.go": tkImp + tkT + tkX + "var W = struct{ X }{}\n\nvar _ sub.Oner = W\n"}, "", "a struct of w.go may now take One from X"},
+		"as the base has it, where the draft had the method": {files{"w.go": tkImp + tkX + "type W struct{ X }\n"}, files{"w.go": tkImp + tkT + tkX + "type W struct{ T; X }\n" + tkUses},
+			files{"w.go": tkImp + tkX + "type W struct{ X }\n"}, "", wTakes + "X"},
+		"another package's type of the receiver's name": {files{"p/t.go": "package p\n\nimport \"g/sub\"\n\ntype T struct{ sub.U }\n"}, files{"t.go": "package g\n\n" + tkT, "w.go": "package g\n\ntype W struct{ T }\n"},
+			files{"t.go": "", "w.go": "package g\n\nimport . \"g/p\"\n\ntype W struct{ T }\n"}, "", wTakes + "T"},
+		"the receiver's name in another package": {nil, files{"t.go": "package g\n\n" + tkT},
+			files{"p/w.go": "package p\n\nimport \"g/sub\"\n\ntype T struct{ sub.U }\n\ntype W struct{ T }\n"}, "", "p/w.go may now take One from"},
+		"on a platform more": {nil, files{"t.go": "package g\n\n" + tkT, "n.go": method, "w_linux.go": "package g\n\n//\n", "x.go": tkImp + tkX, "w.go": evOther + "package g\n\ntype W struct{ X }\n"},
+			files{"w.go": "package g\n\ntype W struct{ X }\n"}, "", wTakes + "X"},
+
+		"embedded alone in a new type": {nil, files{"t.go": "package g\n\n" + tkT}, files{"v.go": "package g\n\ntype V struct{ T }\n"}, "", ""},
+		"defined from a basic type":    {nil, files{"t.go": "package g\n\n" + tkT}, files{"t.go": "package g\n\ntype T int\n"}, "", ""},
+		"an unchanged type":            {nil, files{"t.go": "package g\n\n" + tkT, "w.go": "package g\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\ntype W struct{ sync.Mutex }\n\nvar _ = fmt.Sprint\n"}, files{"w.go": "package g\n\nimport \"sync\"\n\ntype W struct {\n\tn int\n\tsync.Mutex\n}\n"}, "", ""},
+		"a type the base has":          {files{"b.go": tkImp + "type B struct{ sub.U }\n"}, files{"t.go": "package g\n\n" + tkT, "b.go": "package g\n"}, files{"b.go": tkImp + "type B struct{ sub.U }\n"}, "", ""},
+		"a new type of a test":         {nil, files{"t.go": "package g\n\n" + tkT}, files{"w_test.go": "package g\n\nimport \"testing\"\n\ntype fake struct{ testing.TB }\n"}, "", ""},
+		"not exported, of another package": {nil, files{"t.go": "package g\n\n" + tkT, "n.go": small},
+			files{"w.go": tkImp + "type W struct{ sub.U }\n"}, "n.go:T.one", ""},
+		"where it was not built": {nil, files{"t.go": "package g\n\n" + tkT, "n.go": evLinux + method}, files{"w.go": evOther + tkImp + "type W struct{ sub.U }\n"}, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := files{"go.mod": mod, "sub/s.go": tkSub}
+			for file, src := range tc.base {
+				base[file] = src
+			}
+			lost := tc.lost
+			if lost == "" {
+				lost = "n.go:T.One"
+			}
+			held, _, _ := strings.Cut(lost, ":")
+			draft := files{held: method}
+			for file, src := range tc.draft {
+				draft[file] = src
+			}
+			work := removalRepo(t, base, draft)
+			dvSweep(t, work, held, draft[held], caught)
+			head := files{held: hrEmpty}
+			for file, src := range tc.head {
+				head[file] = src
+			}
+			evCommit(t, work, head)
+			evWantOf(t, work, lost, tc.said)
+		})
+	}
+}
+
+func TestTakersOfListsWhatATypeTakesItsMethodsFrom(t *testing.T) {
+	list := func(src string) []taker {
+		f, err := parser.ParseFile(token.NewFileSet(), "t.go", src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return takersOf(f)
+	}
+	got := list("package g\n\nimport (\n\t\"a/p\"\n\t. \"a/dot\"\n)\n\n" +
+		"type W struct{ *V; p.U; x X; B; G[int] }\n\ntype A = W\n\ntype D (p.U)\n\ntype S []W\n\ntype E struct{}\n\n" +
+		"type I interface{ J }\n\nvar v struct{ x struct{ W } }\n")
+	want := []taker{
+		{"W", []string{"B", "G", "V", "p.U"}, true, "W\x00B \"a/dot\"\x00G \"a/dot\"\x00V \"a/dot\"\x00p.U \"a/p\""},
+		{"A", []string{"W"}, true, "A\x00W \"a/dot\""},
+		{"D", []string{"p.U"}, true, "D\x00p.U \"a/p\""},
+		{"", []string{"W"}, true, "\x00W \"a/dot\""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%#v, want %#v", got, want)
+	}
+	// Two imports that trade names trade what the type takes.
+	const w = ")\n\ntype W struct{ p.U; q.V }\n"
+	one, two := list("package g\n\nimport (\n\tp \"a/x\"\n\tq \"a/y\"\n"+w), list("package g\n\nimport (\n\tp \"a/y\"\n\tq \"a/x\"\n"+w)
+	if one[0].dot || one[0].key == two[0].key {
+		t.Errorf("%#v and %#v", one, two)
+	}
+}
+
+func TestImportedAsIsTheImportOfThatNameElseThoseThatMayHaveIt(t *testing.T) {
+	const imports = "package g\n\nimport (\n\t\"z/yaml.v3\"\n\t\"a/go-yaml\"\n\tn \"b/other\"\n\t_ \"b/blank\"\n\t\"b/fmt\"\n"
+	for _, c := range []struct{ more, pkg, want string }{
+		{"", "n", `"b/other"`},
+		{"", "yaml", `"a/go-yaml" "z/yaml.v3"`},
+		{"", "zip", `"a/go-yaml" "b/fmt" "z/yaml.v3"`},
+		{"\tyaml \"c/d\"\n", "yaml", `"c/d"`},
+		{"", ".", ""},
+		{"\t. \"c/d\"\n\t. \"b/d\"\n", ".", `"b/d" "c/d"`},
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "t.go", imports+c.more+")\n", parser.ImportsOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := importedAs(f, c.pkg); got != c.want {
+			t.Errorf("%s: %s, want %s", c.pkg, got, c.want)
+		}
+	}
+}
+
+func TestNewTakersAreThoseTheDraftHadFewerOf(t *testing.T) {
+	w, v := taker{name: "W", from: []string{"T", "X"}, key: "w"}, taker{name: "V", from: []string{"T"}, dot: true, key: "v"}
+	of := func(tk taker, from string, inBase bool) arrival {
+		return arrival{file: "w.go", name: tk.name, inBase: inBase, from: from, dot: tk.dot}
+	}
+	for name, tc := range map[string]struct {
+		now, draft, from []taker
+		wider, inBaseToo bool
+		want             []arrival
+	}{
+		"as they were":        {[]taker{w, v}, []taker{v, w}, nil, false, true, nil},
+		"one new":             {[]taker{w, v}, []taker{w}, nil, false, true, []arrival{of(v, "T", false)}},
+		"built more widely":   {[]taker{v}, []taker{v}, nil, true, true, []arrival{of(v, "T", false)}},
+		"one more alike":      {[]taker{v, v}, []taker{v}, []taker{v}, false, true, []arrival{of(v, "T", false)}},
+		"as the base has it":  {[]taker{w}, nil, []taker{w}, false, true, []arrival{of(w, "T", true), of(w, "X", true)}},
+		"the base, elsewhere": {[]taker{v}, nil, []taker{v}, false, false, []arrival{of(v, "T", false)}},
+	} {
+		if got := newTakers("w.go", tc.now, tc.draft, tc.from, tc.wider, tc.inBaseToo); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
+		}
+	}
+}
+
+// tkSteps is a repository whose base and head are the files given, and their commits.
+func tkSteps(t *testing.T, base, head map[string]string) (*trees, string) {
+	t.Helper()
+	work := removalRepo(t, base, head)
+	_, rev, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &trees{root: work}, rev
+}
+
+// tkBudget lets reads git reads through until the test ends.
+func tkBudget(t *testing.T, reads int) {
+	t.Helper()
+	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
+	maxWork = reads
+}
+
+func tkUnparsed(t *testing.T, file string, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), file+" could not be parsed") {
+		t.Errorf("error %v, want %s could not be parsed", err, file)
+	}
+}
+
+func TestReceiversAreTheTypeAndWhatItIsAnotherNameOf(t *testing.T) {
+	tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{
+		"g/a.go":   "package g\n\ntype A = B\n\ntype D T\n",
+		"g/b.go":   "package g\n\ntype B = (*C)\n\ntype C = A\n",
+		"h/c.go":   "package h\n\ntype C = Z\n",
+		"bad/x.go": "package bad\n\ntype A = B\n\ntype B struct {\n",
+	})
+	for recv, want := range map[string][]string{"A": {"A", "B", "C"}, "D": {"D"}, "None": {"None"}} {
+		if got, err := tr.receivers("HEAD", "g", recv); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, %v, want %q", recv, got, err, want)
+		}
+	}
+	got, err := tr.receivers("HEAD", "bad", "A")
+	if got != nil {
+		t.Errorf("a file that does not parse: %q", got)
+	}
+	tkUnparsed(t, "bad/x.go", err)
+}
+
+func TestCarriersHaveTheMethodsInTurn(t *testing.T) {
+	tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{
+		"g/a.go": "package g\n\ntype T struct{}\n\ntype W struct{ T }\n\ntype D T\n",
+		"h/b.go": "package h\n\nimport \"m/g\"\n\ntype T struct{}\n\ntype V struct {\n\tg.W\n\tT\n}\n\ntype U = V\n",
+		"i/x.go": "package i\n\ntype X struct {\n\tQ\n",
+	})
+	got, err := tr.carriers("HEAD", []typeAt{{"g", "T"}})
+	want := []typeAt{{"g", "T"}, {"g", "W"}, {"g", "D"}, {"h", "V"},{"h", "U"}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("%q, %v, want %q", got, err, want)
+	}
+	got, err = tr.carriers("HEAD", []typeAt{{"g", "Q"}})
+	if got != nil {
+		t.Errorf("a file that does not parse: %q", got)
+	}
+	tkUnparsed(t, "i/x.go", err)
+}
+
+// A package is asked once for a name, and after an error none is answered.
+func TestOwnTypesAreThePackagesOwn(t *testing.T) {
+	tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{
+		"g/a.go": "package g\n\ntype string struct{}\n\nvar int = 1\n",
+		"h/b.go": "package h\n\ntype X struct{ string }\n",
+		"i/x.go": "package i\n\ntype string struct {\n",
+	})
+	own := &ownTypes{t: tr, ref: "HEAD", known: map[typeAt]bool{}}
+	for range 2 {
+		if !own.in("g")("string") || own.in("g")("int") || own.in("h")("string") || own.err != nil {
+			t.Errorf("answers %v, error %v", own.known, own.err)
+		}
+	}
+	if tr.work != 6 {
+		t.Errorf("%d reads, want 6: three names, listed and read once each", tr.work)
+	}
+	if own.in("i")("string") {
+		t.Error("a file that does not parse declares it")
+	}
+	tkUnparsed(t, "i/x.go", own.err)
+	read := tr.work
+	if own.in("g")("bool") || tr.work != read {
+		t.Errorf("asked again after an error, in %d reads", tr.work-read)
+	}
+	tkUnparsed(t, "i/x.go", own.err)
+}
+
+func TestTakenAnewSaysWhatStoppedIt(t *testing.T) {
+	tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{
+		"w.go":   "package g\n\ntype W struct{ X }\n",
+		"i/x.go": "package i\n\ntype W struct {\n\tstring\n",
+	})
+	lost := refOf("n.go", "T.One")
+	ask := func(a arrival) (string, error) {
+		own := &ownTypes{t: tr, ref: "HEAD", known: map[typeAt]bool{}}
+		return tr.takenAnew(own, []arrival{a}, lost, []string{"T"}, nil, nil)
+	}
+	why, err := ask(arrival{file: "w.go", name: "W", from: "X"})
+	if err != nil || why != "the function may live on: W of w.go may now take One from X" {
+		t.Errorf("whole: %q, %v", why, err)
+	}
+	why, err = ask(arrival{file: "i/x.go", name: "W", from: "string"})
+	if why != "" {
+		t.Errorf("a package that does not parse: %q", why)
+	}
+	tkUnparsed(t, "i/x.go", err)
+	tkBudget(t, tr.work)
+	if why, err = ask(arrival{file: "w.go", name: "W", from: "X"}); err == nil || why != "" {
+		t.Errorf("no budget for its platforms: %q, %v", why, err)
+	}
+}
+
+// What stops a step on the draft's tree, or on the head's alone, is said by that step:
+// the steps after it read other files, and would find nothing or something else.
+func TestHeadGoneEachStepReadsItsOwnTree(t *testing.T) {
+	const clean = "package g\n\ntype T struct{}\n"
+	for name, tc := range map[string]struct {
+		base, head map[string]string
+		draft      bool // the lost function's tree is the one with the files of head
+		err        string
+	}{
+		"the draft's receiver": {
+			map[string]string{"t.go": clean}, map[string]string{"bad.go": "package g\n\ntype T struct {\n"}, true, "bad.go"},
+		"the draft's carriers": {
+			map[string]string{"t.go": clean}, map[string]string{"h/bad.go": "package h\n\ntype W struct {\n\tg.T\n"}, true, "h/bad.go"},
+		"the head's receiver": {
+			map[string]string{"t.go": clean, "a/w.go": "package a\n\ntype W struct {\n\tg.T\n\tU\n}\n"},
+			map[string]string{"bad.go": "package g\n\ntype T struct {\n"}, false, "bad.go"},
+		"the head's embedders": {
+			map[string]string{"t.go": clean}, map[string]string{"h/bad.go": "package h\n\ntype W struct {\n\tg.T\n"}, false, "h/bad.go"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, base := tkSteps(t, tc.base, tc.head)
+			head, old := "HEAD", base
+			if tc.draft {
+				head, old = base, "HEAD"
+			}
+			why, err := tr.stillNamed(newHeadRead(head, base), old, []string{"n.go\x00T.One"}, nil)
+			if why != "" {
+				t.Errorf("says %q", why)
+			}
+			tkUnparsed(t, tc.err, err)
+		})
+	}
+}

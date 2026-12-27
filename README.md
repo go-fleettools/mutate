@@ -992,13 +992,22 @@ are no part of it.
   * Its **name** must be gone too. A call left behind may now reach another
     function (a dot import, a method promoted from an embedded type), so a file
     this push changed that still names it, comments aside, keeps the guard
-    removed (`m.go still names One`). So does a lost method whose receiver takes
-    methods from elsewhere: an embedded type, or an alias. And so does one whose
-    receiver is embedded, directly or through other types, in a struct of the
-    head beside another type that may have a method of that name: the other
-    type's is the one now reached (`w.go embeds T beside another type that may
-    give One`). Whether it does have one is not looked up: any type may but the
-    basic ones, so embed the receiver alone, or sweep a replacement.
+    removed (`m.go still names One`).
+  * A lost **method** can also be reached now as another type's, though nothing
+    names it. The guard stays removed when, in the head:
+    * its receiver, or the type the draft made the receiver an alias of, takes
+      methods from elsewhere: an embedded type, an alias
+      (`T of t.go may take One from another type`);
+    * a type that had the method in the draft, because it embeds the receiver
+      directly or through other types, or is another name for it, embeds it beside
+      another type (`w.go embeds T beside another type that may give One`);
+    * a type takes methods from a type it did not take them from in the draft, or
+      on a platform it was not built on then
+      (`W of w.go may now take One from X`). One the base has just so counts only
+      when it had the method in the draft, and one in a `_test.go` file never.
+
+    Whether the other type does have such a method is not looked up: any may but
+    the basic ones, and those of another package when the method is not exported.
   * A file the push left alone counts for a name it holds only when the base
     already named the function in that directory. A file that shares no platform
     with the lost function never counts; those platforms are read from the file

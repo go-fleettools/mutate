@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -17,11 +18,11 @@ import (
 
 // codeDecls counts what a file declares that can hold code: its functions, by
 // funcKey, and its package variables whose value holds a function literal, by
-// name. plain counts its other package-level names.
-func codeDecls(name string, src []byte) (code, plain map[string]int, err error) {
+// name. plain counts its other package-level names; takes are its takers.
+func codeDecls(name string, src []byte) (code, plain map[string]int, takes []taker, err error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out := map[string]int{}
 	for _, d := range f.Decls {
@@ -43,7 +44,7 @@ func codeDecls(name string, src []byte) (code, plain map[string]int, err error) 
 			}
 		}
 	}
-	return out, plainDecls(f, out), nil
+	return out, plainDecls(f, out), takersOf(f), nil
 }
 
 // plainDecls counts the package-level constants, types and variables of f that code
@@ -92,11 +93,15 @@ type headFile struct {
 
 // arrival is a declaration the head has and a draft's tree did not have in that
 // file, or did not build on every platform the head builds it on; inBase when the
-// base had it there, on those platforms. A plain one holds no code (plainDecls).
+// base had it there, on those platforms. A plain one holds no code (plainDecls). One
+// with a from is no declaration but a type that takes methods from another as it did
+// not then (newTakers); dot is that of its taker.
 type arrival struct {
 	file, name string
 	inBase     bool
 	plain      bool
+	from       string
+	dot        bool
 }
 
 type arrivalsRead struct {
@@ -109,8 +114,9 @@ type headRead struct {
 	ref, base string // ref "" is the working tree
 	files     map[string]headFile
 	news      map[string]arrivalsRead // by the draft's commit
-	named     map[string]namedRead    // by the lost function's names
+	named     map[string]namedRead    // by the draft's commit and the lost function's names
 	changed   map[string]bool         // the files not as the base has them; nil until read
+	own       map[typeAt]bool         // ownTypes
 }
 
 // namedRead is what stillNamed said.
@@ -120,7 +126,7 @@ type namedRead struct {
 }
 
 func newHeadRead(ref, base string) *headRead {
-	return &headRead{ref: ref, base: base, files: map[string]headFile{}, news: map[string]arrivalsRead{}, named: map[string]namedRead{}}
+	return &headRead{ref: ref, base: base, files: map[string]headFile{}, news: map[string]arrivalsRead{}, named: map[string]namedRead{}, own: map[typeAt]bool{}}
 }
 
 // changedGo is one .go file of the head that differs from a draft's tree. A blob
@@ -204,6 +210,7 @@ func (t *trees) baseBlobs(base string, changed []changedGo) (map[string]string, 
 // build it (builtOn). The zero value is a file that is not there.
 type builtDecls struct {
 	decls, plain map[string]int // codeDecls
+	takes        []taker
 	on           []bool
 }
 
@@ -212,11 +219,11 @@ func readDecls(name, of string, src []byte) (builtDecls, error) {
 	if _, read := constraintsOf(src); !read {
 		return builtDecls{}, fmt.Errorf("a build constraint of %s%s could not be read", name, of)
 	}
-	decls, plain, err := codeDecls(name, src)
+	decls, plain, takes, err := codeDecls(name, src)
 	if err != nil {
 		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
 	}
-	return builtDecls{decls, plain, builtOn(name, src)}, nil
+	return builtDecls{decls, plain, takes, builtOn(name, src)}, nil
 }
 
 // blobDecls is readDecls of the blob id at the path name, read once for all the
@@ -301,12 +308,13 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 		note := func(now, draft, base map[string]int, plain bool) {
 			for _, name := range slices.Sorted(maps.Keys(now)) {
 				if now[name] > draft[name] || wider {
-					out = append(out, arrival{c.file, name, now[name] <= base[name] && inBaseToo, plain})
+					out = append(out, arrival{file: c.file, name: name, inBase: now[name] <= base[name] && inBaseToo, plain: plain})
 				}
 			}
 		}
 		note(now.decls, draft.decls, from.decls, false)
 		note(now.plain, draft.plain, from.plain, true)
+		out = append(out, newTakers(c.file, now.takes, draft.takes, from.takes, wider, inBaseToo)...)
 	}
 	return out, nil
 }
@@ -440,10 +448,10 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 		s.unread = err.Error()
 		return s
 	}
-	key := fmt.Sprint(strings.Join(names, "\x01"), on)
+	key := fmt.Sprint(old, "\x01", strings.Join(names, "\x01"), on)
 	n, read := h.named[key]
 	if !read {
-		n.why, n.err = t.stillNamed(h, names, on)
+		n.why, n.err = t.stillNamed(h, old, names, on)
 		h.named[key] = n
 	}
 	if n.err != nil {
@@ -521,13 +529,20 @@ func onlyPlatforms(x constraint.Expr) bool {
 // stillNamed says which file of the head may still reach a function of the lost
 // one's name, though the head declares none anew: through a call, a declaration that
 // already stood beside it, a dot import, or a receiver type that takes methods from
-// another (promotes). names are the lost function's ("file\x00key"). It is "" when
-// there is none.
+// another (promotes). names are the lost function's ("file\x00key"), old the tree that
+// had it. It is "" when there is none.
+//
+// A call of a method that was lost is of another type's now when the type it is called
+// on is one of three: a receiver, which may take it from elsewhere (promotes); a type
+// that had it from a receiver in old and stands as it stood, beside another type
+// (embeddedBeside); or one that takes methods from a type it did not take them from
+// (takenAnew).
 //
 // A file the push left as the base has it counts only when the base's own package
 // named the function: otherwise what it names is what it named before the push. One
 // built on no platform of on never counts: the function was not there to be named.
-func (t *trees) stillNamed(h *headRead, names []string, on []bool) (string, error) {
+func (t *trees) stillNamed(h *headRead, old string, names []string, on []bool) (string, error) {
+	own := &ownTypes{t: t, ref: h.ref, known: h.own}
 	for _, name := range names {
 		file, key, _ := strings.Cut(name, "\x00")
 		dir, lost := path.Dir(file), refOf(file, key)
@@ -555,35 +570,51 @@ func (t *trees) stillNamed(h *headRead, names []string, on []bool) (string, erro
 		if lost.recv == "" {
 			continue
 		}
-		at, err = t.fileWhere(h.ref, lost.recv, on, func(f string) bool { return path.Dir(f) == dir }, func(f *ast.File) bool {
-			return promotes(f, lost.recv, lost.name)
-		})
+		recvs, err := t.receivers(old, dir, lost.recv)
 		if err != nil {
 			return "", err
 		}
-		if at != "" {
-			return "the function may live on: " + lost.recv + " of " + at + " may take " + lost.name + " from another type", nil
+		var held []typeAt
+		for _, lost.recv = range recvs {
+			held = append(held, typeAt{dir, lost.recv})
+			at, err = t.fileWhere(h.ref, lost.recv, on, func(f string) bool { return path.Dir(f) == dir }, func(f *ast.File) bool {
+				return promotes(f, lost.recv, lost.name, own.in(dir))
+			})
+			err = cmp.Or(err, own.err)
+			if err != nil {
+				return "", err
+			}
+			if at != "" {
+				return "the function may live on: " + lost.recv + " of " + at + " may take " + lost.name + " from another type", nil
+			}
 		}
-		at, err = t.embeddedBeside(h.ref, dir, lost, on)
+		held, err = t.carriers(old, held)
+		if err != nil {
+			return "", err
+		}
+		at, err = t.embeddedBeside(own, held, lost.name, on)
 		if err != nil {
 			return "", err
 		}
 		if at != "" {
 			return "the function may live on: " + at + " beside another type that may give " + lost.name, nil
 		}
+		why, err := t.takenAnew(own, h.news[old].list, lost, recvs, held, on)
+		if err != nil || why != "" {
+			return why, err
+		}
 	}
 	return "", nil
 }
 
-// embeddedBeside says which file of ref has a struct that embeds the receiver of lost,
-// a method of the package in dir, beside another type that may have a method of that
-// name: the struct had the method from the receiver, and has it from the other type
-// now, though nothing names it. A type that embeds the receiver alone, or is another
-// name for it, is looked for in its turn. Types are told by name: one of another
-// package that has the same name counts, where it is written pkg.Name.
-func (t *trees) embeddedBeside(ref, dir string, lost funcRef, on []bool) (string, error) {
-	type named struct{ dir, name string }
-	from := []named{{dir, lost.recv}}
+// embeddedBeside says which file of the tree of own has a struct that embeds one of
+// held, the types that had the lost method, beside another type that may have one of
+// that name: the struct had the method from the first, and has it from the other now,
+// though nothing names it. A type that embeds one of held alone, or is another name for
+// it, is looked for in its turn. Types are told by name: one of another package that
+// has the same name counts, where it is written pkg.Name.
+func (t *trees) embeddedBeside(own *ownTypes, held []typeAt, method string, on []bool) (string, error) {
+	from := slices.Clone(held)
 	for i := 0; i < len(from); i++ {
 		of, in := from[i], ""
 		// fileWhere asks for a file's name, then for its syntax.
@@ -591,15 +622,16 @@ func (t *trees) embeddedBeside(ref, dir string, lost funcRef, on []bool) (string
 			in = path.Dir(file)
 			return true
 		}
-		at, err := t.fileWhere(ref, of.name, on, every, func(f *ast.File) bool {
-			carriers, beside := embedsOf(f, of.name, in == of.dir, lost.name)
+		at, err := t.fileWhere(own.ref, of.name, on, every, func(f *ast.File) bool {
+			carriers, beside := embedsOf(f, of.name, in == of.dir, method, own.in(in))
 			for _, name := range carriers {
-				if n := (named{in, name}); !slices.Contains(from, n) {
+				if n := (typeAt{in, name}); !slices.Contains(from, n) {
 					from = append(from, n)
 				}
 			}
 			return beside
 		})
+		err = cmp.Or(err, own.err)
 		if err != nil {
 			return "", err
 		}
@@ -613,8 +645,8 @@ func (t *trees) embeddedBeside(ref, dir string, lost funcRef, on []bool) (string
 // embedsOf lists the types of f that have the methods of the type name by embedding it
 // or by being it, and says whether a struct of f embeds it beside a type that may have
 // a method called method. The bare name is that type in its own package, which own
-// says f is of, and under a dot import.
-func embedsOf(f *ast.File, name string, own bool, method string) (carriers []string, beside bool) {
+// says f is of, and under a dot import. declared is that of mayGive.
+func embedsOf(f *ast.File, name string, own bool, method string, declared func(string) bool) (carriers []string, beside bool) {
 	for _, i := range f.Imports {
 		own = own || i.Name != nil && i.Name.Name == "."
 	}
@@ -639,7 +671,7 @@ func embedsOf(f *ast.File, name string, own bool, method string) (carriers []str
 			}
 		case *ast.StructType:
 			beside = beside || embeds(n) && slices.ContainsFunc(n.Fields.List, func(f *ast.Field) bool {
-				return len(f.Names) == 0 && !is(f.Type) && mayGive(f.Type, method, true)
+				return len(f.Names) == 0 && !is(f.Type) && mayGive(f.Type, method, true, declared)
 			})
 		}
 		return true
@@ -668,11 +700,13 @@ func bareType(e ast.Expr) ast.Expr {
 
 // mayGive says whether a type that embeds e, or is defined from it, may have a method
 // called method from it. What a type has is not looked up: any named one may, but for
-// the basic types, and those of another package when foreign is false.
-func mayGive(e ast.Expr, method string, foreign bool) bool {
+// the basic types, and those of another package when foreign is false. A package may
+// declare a type of its own under a basic one's name, which declared tells.
+func mayGive(e ast.Expr, method string, foreign bool, declared func(name string) bool) bool {
 	switch e := bareType(e).(type) {
 	case *ast.Ident:
-		return types.Universe.Lookup(e.Name) == nil || e.Name == "error" && method == "Error"
+		_, basic := types.Universe.Lookup(e.Name).(*types.TypeName)
+		return !basic || e.Name == "error" && method == "Error" || declared(e.Name)
 	case *ast.SelectorExpr:
 		return foreign
 	}
@@ -759,9 +793,9 @@ func apart(a, b []bool) bool {
 // promotes says whether f declares the type recv so that it may have a method name it
 // does not declare: an alias, a type defined from another, or one that embeds a type.
 // What a type of another package has is not looked up; a name that is not exported
-// is never had from there.
-func promotes(f *ast.File, recv, name string) bool {
-	from := func(e ast.Expr) bool { return mayGive(e, name, ast.IsExported(name)) }
+// is never had from there. declared is that of mayGive.
+func promotes(f *ast.File, recv, name string, declared func(string) bool) bool {
+	from := func(e ast.Expr) bool { return mayGive(e, name, ast.IsExported(name), declared) }
 	embeds := func(l *ast.FieldList) bool {
 		return slices.ContainsFunc(l.List, func(f *ast.Field) bool { return len(f.Names) == 0 && from(f.Type) })
 	}
@@ -799,6 +833,8 @@ func heirs(names []string, news []arrival) (sameName, renamed []funcRef) {
 	}
 	for _, a := range news {
 		switch {
+		case a.from != "":
+			// It declares nothing: takenAnew judges it.
 		case bare[bareName(a.name)]:
 			sameName = append(sameName, refOf(a.file, a.name))
 		case !a.plain && !a.inBase && (lostInTest || !strings.HasSuffix(a.file, "_test.go")):

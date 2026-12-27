@@ -19,7 +19,7 @@ func TestCodeDeclsPassesOverWhatIsNoVariable(t *testing.T) {
 	src := "package g\n\nimport \"fmt\"\n\ntype T struct{ f func() }\n\nconst c = 1\n\n" +
 		"var nested = []T{{f: func() {}}}\n\nvar passed = fmt.Sprint(1, func() {})\n\n" +
 		"var first, plain = func() {}, 2\n\nvar none = []int{1}\n"
-	got, plain, err := codeDecls("m.go", []byte(src))
+	got, plain, _, err := codeDecls("m.go", []byte(src))
 	want := map[string]int{"nested": 1, "passed": 1, "first": 1, "plain": 1}
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("counted %v (%v), want %v", got, err, want)

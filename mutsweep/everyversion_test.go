@@ -317,7 +317,7 @@ func TestPromotesReadsWhereATypeTakesItsMethodsFrom(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.decl, err)
 		}
-		if got := promotes(f, "T", c.name); got != c.want {
+		if got := promotes(f, "T", c.name, func(string) bool { return false }); got != c.want {
 			t.Errorf("%s for %s: %v, want %v", c.decl, c.name, got, c.want)
 		}
 	}
@@ -353,8 +353,9 @@ func TestPlatformsAreKnownOnlyWhenNoTagIsLeftOpen(t *testing.T) {
 func TestHeadGoneANameScanCutShortIsNotAnAbsence(t *testing.T) {
 	const typed = "package g\n\ntype T struct{}\n\ntype W struct{ T }\n\ntype X struct{ W }\n"
 	for name, tc := range map[string]struct{ held, left, fn string }{
-		"a function": {dvA, hrEmpty, "One"},
-		"a method":   {typed + "\nfunc (T) One() {}\n", typed, "T.One"},
+		"a function":            {dvA, hrEmpty, "One"},
+		"a method":              {typed + "\nfunc (T) One() {}\n", typed, "T.One"},
+		"beside a type changed": {typed + "\nfunc (T) One() {}\n", typed + "\ntype Y struct{ string }\n", "T.One"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := ciRepo(t)
@@ -403,7 +404,7 @@ func TestHeadGoneEveryStepOfTheNameScanAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			why, err := (&trees{root: work}).stillNamed(newHeadRead(tc.ref, base), []string{"n.go\x00" + tc.lost}, nil)
+			why, err := (&trees{root: work}).stillNamed(newHeadRead(tc.ref, base), base, []string{"n.go\x00" + tc.lost}, nil)
 			if (why == "") != (tc.why == "") || !strings.Contains(why, tc.why) {
 				t.Errorf("says %q, want %q", why, tc.why)
 			}
@@ -425,7 +426,7 @@ func TestHeadGoneAPackageThatDoesNotParseIsSaidFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	why, err := (&trees{root: work}).stillNamed(newHeadRead("HEAD", base), []string{"n.go\x00T.One"}, nil)
+	why, err := (&trees{root: work}).stillNamed(newHeadRead("HEAD", base), base, []string{"n.go\x00T.One"}, nil)
 	if why != "" || err == nil || !strings.Contains(err.Error(), "bad.go could not be parsed") {
 		t.Errorf("says %q, error %v", why, err)
 	}
