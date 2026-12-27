@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"go/parser"
 	"go/token"
 	"slices"
@@ -270,6 +271,65 @@ func TestHeadGoneANameScanCutShortIsNotAnAbsence(t *testing.T) {
 			t.Errorf("%d reads of %d: %+v", budget, used, s)
 		}
 	}
+}
+
+// Each step of the name scan says itself what stopped it, or what it found: no later
+// step answers for it.
+func TestHeadGoneEveryStepOfTheNameScanAnswers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file, src, ref, lost string
+		why, err             string
+	}{
+		"nothing":                   {"t.go", "package g\n\ntype T struct{}\n", "HEAD", "T.One", "", ""},
+		"the base does not parse":   {"bad.go", "package g\n\nfunc One(\n", "HEAD", "One", "", "bad.go could not be parsed"},
+		"the type does not parse":   {"bad.go", "package g\n\ntype T struct {\n", "HEAD", "T.One", "", "bad.go could not be parsed"},
+		"the head is not there":     {"t.go", "package g\n\ntype T struct{}\n", "absent", "T.One", "", "the head could not be read: "},
+		"the type embeds another":   {"t.go", "package g\n\nimport \"sync\"\n\ntype T struct{ sync.Mutex }\n", "HEAD", "T.Lock", "T of t.go may take Lock", ""},
+		"the type embeds, not this": {"t.go", "package g\n\nimport \"sync\"\n\ntype V struct{ sync.Mutex }\n\ntype T struct{}\n", "HEAD", "T.Lock", "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{tc.file: tc.src}, map[string]string{"n.go": hrEmpty})
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			why, err := (&trees{root: work}).stillNamed(newHeadRead(tc.ref, base), []string{"n.go\x00" + tc.lost}, nil)
+			if (why == "") != (tc.why == "") || !strings.Contains(why, tc.why) {
+				t.Errorf("says %q, want %q", why, tc.why)
+			}
+			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+		})
+	}
+}
+
+// A file the scan has no budget to read, or cannot read, stops it, whatever bytes came
+// with the error.
+func TestHeadGoneAFileTheNameScanCannotReadStopsIt(t *testing.T) {
+	work := ciRepo(t)
+	ciPut(t, work, "n.go", dvA)
+	scan := func(tr *trees) (string, error) {
+		return tr.fileNaming("", "One", nil, func(string) bool { return true })
+	}
+	tr := &trees{root: work}
+	if at, err := scan(tr); err != nil || at != "n.go" || tr.work != 2 {
+		t.Fatalf("whole, in %d reads: %q, %v", tr.work, at, err)
+	}
+	t.Run("budget", func(t *testing.T) {
+		t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
+		maxWork = 1
+		if at, err := scan(&trees{root: work}); err == nil || at != "" {
+			t.Errorf("found %q, %v", at, err)
+		}
+	})
+	t.Run("read", func(t *testing.T) {
+		t.Cleanup(func(old func(string) ([]byte, error)) func() { return func() { readSource = old } }(readSource))
+		readSource = func(string) ([]byte, error) { return []byte(dvA), errors.New("half") }
+		if at, err := scan(&trees{root: work}); err == nil || at != "" || !strings.Contains(err.Error(), "n.go could not be read: half") {
+			t.Errorf("found %q, %v", at, err)
+		}
+	})
 }
 
 // A file the tree does not hold has no known platforms: an empty file would be built
