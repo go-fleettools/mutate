@@ -31,6 +31,13 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 		errW   = "package g\n\ntype W struct{ error }\n"
 		dotX   = "package p\n\nimport \"g/sub\"\n\ntype X struct{ sub.U }\n\ntype Z struct{}\n"
 		dotW   = "package g\n\nimport . \"g/p\"\n\nvar _ Z\n\ntype W struct{ X }\n"
+
+		tkFoo     = "//go:build foo\n\n"
+		tkNoFoo   = "//go:build !foo\n\n"
+		tkFooBar  = "//go:build foo || bar\n\n"
+		tkNeither = "//go:build !foo && !bar\n\n"
+		tkTwo     = "package g\n\nfunc Two(with *int) error { return nil }\n"
+		tkWX      = "package g\n\ntype W struct{ X }\n"
 	)
 	method := strings.Replace(dvA, "func One(", "func (T) One(", 1)
 	small := strings.Replace(dvA, "func One(", "func (T) one(", 1)
@@ -113,7 +120,25 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 			files{"t.go": "", "e.go": ""}, "n.go:T.Error", "W of w.go may now take Error from error"},
 		"types that hid those of an import with a dot": {files{"p/x.go": dotX}, files{"p/x.go": "package p\n", "x.go": "package g\n\ntype A struct{}\n\n" + tkT + "type X struct{ T }\n", "w.go": dotW},
 			files{"p/x.go": dotX, "x.go": ""}, "", wTakes + "X"},
+		"a function under a tag more": {nil, files{"n.go": tkNoFoo + dvA, "two.go": tkFoo + tkTwo, "u.go": tkNoFoo + "package g\n\nvar V = One\n", "u2.go": tkFoo + "package g\n\nvar V = Two\n"},
+			files{"two.go": tkFooBar + tkTwo, "u.go": tkNeither + "package g\n\nvar V = 0\n", "u2.go": tkFooBar + "package g\n\nvar V = Two\n"}, "n.go:One", "the function may live on as two.go:Two"},
+		"a type under a tag more": {nil, files{"t.go": "package g\n\n" + tkT, "x.go": tkImp + tkX, "w.go": tkFoo + tkWX, "w2.go": tkNoFoo + "package g\n\ntype W struct{ T }\n", "u.go": tkFooBar + tkImp + tkUses},
+			files{"w.go": tkFooBar + tkWX, "w2.go": tkNeither + "package g\n\ntype W struct{}\n"}, "", wTakes + "X"},
+		"a type under a tag on every platform": {nil, files{"t.go": "package g\n\n" + tkT, "x.go": tkImp + tkX, "w.go": "//go:build foo && linux\n\n" + tkWX, "w2.go": "//go:build !(foo && linux)\n\npackage g\n\ntype W struct{ T }\n", "u.go": tkFoo + tkImp + tkUses},
+			files{"w.go": tkFoo + tkWX, "w2.go": tkNoFoo + "package g\n\ntype W struct{}\n"}, "", wTakes + "X"},
+		"a type under a tag more, as the base has it": {files{"w.go": tkFooBar + tkWX, "x.go": tkImp + tkX}, files{"t.go": "package g\n\n" + tkT, "w.go": tkFoo + tkWX, "w2.go": tkNoFoo + "package g\n\ntype W struct{}\n"},
+			files{"w.go": tkFooBar + tkWX, "w2.go": tkNeither + "package g\n\ntype W struct{}\n"}, "", ""},
+		"a type under a tag more than the base has": {files{"w.go": tkFoo + tkWX, "x.go": tkImp + tkX}, files{"t.go": "package g\n\n" + tkT},
+			files{"w.go": tkFooBar + tkWX}, "", wTakes + "X"},
+		"a type named error under a tag, deleted": {nil, files{"t.go": "package g\n\n" + tkT, "e.go": tkFoo + "package g\n\ntype error struct{ T }\n", "n.go": strings.Replace(errM, "(e error)", "(e T)", 1), "w.go": errW},
+			files{"t.go": "", "e.go": ""}, "n.go:T.Error", "W of w.go may now take Error from error"},
+		"a type named error under another tag": {nil, files{"t.go": tkNoFoo + tkErr, "n.go": tkNoFoo + errM, "w.go": errW},
+			files{"t.go": "//go:build !bar\n\n" + tkErr}, "n.go:error.Error", "W of w.go may now take Error from error"},
 
+		"types under a tag that is the same": {nil, files{"t.go": "package g\n\n" + tkT, "x.go": tkImp + tkX, "w.go": tkFoo + tkWX, "w2.go": tkNoFoo + "package g\n\ntype W struct{ T }\n", "u.go": tkFoo + tkImp + tkUses},
+			files{"w.go": tkFoo + tkWX + "\nconst n = 1\n", "w2.go": tkNoFoo + "package g\n\ntype W struct{}\n"}, "", ""},
+		"a type named error under a tag that is the same": {nil, files{"t.go": tkNoFoo + tkErr, "n.go": tkNoFoo + errM, "w.go": errW},
+			files{"t.go": tkNoFoo + tkErr + "\nconst n = 1\n"}, "n.go:error.Error", ""},
 		"a type that hid another, now in another file": {files{"p/x.go": "package p\n\ntype Z struct{}\n"}, files{"x.go": "package g\n\n" + tkT + "type X struct{}\n", "w.go": dotW},
 			files{"x.go": "", "y.go": "package g\n\ntype X struct{}\n"}, "", ""},
 		"a type nothing takes from, deleted": {files{"p/x.go": "package p\n\ntype Z struct{}\n"}, files{"x.go": "package g\n\n" + tkT + "type X struct{}\n", "w.go": "package g\n\nimport . \"g/p\"\n\ntype W struct{ Z } // no X\n"},
@@ -333,7 +358,7 @@ func TestUncoveredAsksTheFilesThatTakeFromTheName(t *testing.T) {
 		})
 		return tr
 	}
-	at := func(name string, on ...bool) declaredOn { return declaredOn{{"g", name}: on} }
+	at := func(name string, on ...bool) declaredOn { return declaredOn{{"g", name, ""}: on} }
 	want := []arrival{{file: "g/w.go", name: "W", from: "X", dot: true}}
 	for name, tc := range map[string]struct {
 		was, is declaredOn
@@ -343,7 +368,8 @@ func TestUncoveredAsksTheFilesThatTakeFromTheName(t *testing.T) {
 		"gone somewhere":      {at("X", true, true), at("X", true, false), want},
 		"there":               {at("X", true, false), at("X", true, true), nil},
 		"not exported":        {at("x", true), nil, nil},
-		"of several packages": {declaredOn{{"g", "X"}: {true}, {"h", "X"}: {true}}, nil, want},
+		"of several packages": {declaredOn{{"g", "X", ""}: {true}, {"h", "X", ""}: {true}}, nil, want},
+		"under another tag":   {declaredOn{{"g", "X", "foo"}: {true}}, declaredOn{{"g", "X", "bar"}: {true}, {"g", "X", ""}: {true}}, want},
 	} {
 		for _, ref := range []string{"HEAD", ""} {
 			if got, err := repo(t).uncovered(ref, tc.was, tc.is); err != nil || !slices.Equal(got, tc.want) {
@@ -405,9 +431,27 @@ func TestDeclaredOnIsWhereSomeFileDeclaresIt(t *testing.T) {
 	o.add("h/b.go", builtDecls{plain: x, on: []bool{false, true, false}})
 	o.add("g/none.go", builtDecls{plain: map[string]int{"N": 1}})
 	o.add("g/a_test.go", builtDecls{plain: x, on: []bool{true, true, true}})
-	want := declaredOn{{"g", "X"}: {true, true, false}, {"h", "X"}: {false, true, false}}
+	o.add("g/t.go", builtDecls{plain: x, tags: "foo"})
+	o.add("g/t2.go", builtDecls{plain: x, tags: "foo"})
+	o.add("g/t_test.go", builtDecls{plain: x, tags: "bar"})
+	want := declaredOn{{"g", "X", ""}: {true, true, false}, {"h", "X", ""}: {false, true, false}, {"g", "X", "foo"}: {true}}
 	if !reflect.DeepEqual(o, want) {
 		t.Errorf("%v, want %v", o, want)
+	}
+}
+
+func TestBuildTagsAreTheConstraintsWithATagOfTheirOwn(t *testing.T) {
+	for src, want := range map[string]string{
+		"package g\n": "",
+		"//go:build linux && !cgo\n\npackage g\n":       "",
+		"//go:build foo\n\npackage g\n":                 "foo",
+		"//go:build linux  &&  !foo\n\npackage g\n":     "linux && !foo",
+		"//go:build go1.24\n\npackage g\n":              "go1.24",
+		"// +build linux\n// +build foo\n\npackage g\n": "linux\nfoo",
+	} {
+		if got := buildTags([]byte(src)); got != want {
+			t.Errorf("%q: %q, want %q", src, got, want)
+		}
 	}
 }
 

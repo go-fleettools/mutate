@@ -211,6 +211,30 @@ type builtDecls struct {
 	decls, plain map[string]int // codeDecls
 	takes        []taker
 	on           []bool
+	tags         string // buildTags
+}
+
+// newOn says whether d is, or may be, built where old is not. Which builds a tag of
+// its own adds is not in the text, so two constraints that hold one are alike only when
+// they are the same.
+func (d builtDecls) newOn(old builtDecls) bool {
+	return !covers(old.on, d.on) || d.tags != old.tags
+}
+
+// buildTags is the build constraints of src when one holds a tag that a build may be
+// given (-tags), else "".
+func buildTags(src []byte) string {
+	exprs, _ := constraintsOf(src)
+	var all []string
+	custom := false
+	for _, x := range exprs {
+		all = append(all, x.String())
+		custom = custom || !onlyPlatforms(x)
+	}
+	if !custom {
+		return ""
+	}
+	return strings.Join(all, "\n")
 }
 
 // readDecls reads one version of the file name; of says which one in an error.
@@ -222,7 +246,7 @@ func readDecls(name, of string, src []byte) (builtDecls, error) {
 	if err != nil {
 		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
 	}
-	return builtDecls{decls, plain, takes, builtOn(name, src)}, nil
+	return builtDecls{decls, plain, takes, builtOn(name, src), buildTags(src)}, nil
 }
 
 // blobDecls is readDecls of the blob id at the path name, read once for all the
@@ -308,7 +332,7 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 				return nil, err
 			}
 		}
-		wider, inBaseToo := !covers(draft.on, now.on), covers(from.on, now.on)
+		wider, inBaseToo := now.newOn(draft), !now.newOn(from)
 		note := func(now, draft, base map[string]int, plain bool) {
 			for _, name := range slices.Sorted(maps.Keys(now)) {
 				if now[name] > draft[name] || wider {

@@ -171,14 +171,24 @@ func newTakers(file string, now, draft, from []taker, wider, inBaseToo bool) (ou
 // typeAt is a type of the package in dir.
 type typeAt struct{ dir, name string }
 
+// declAt is a name of the package in dir, declared under the build constraints tags
+// (buildTags).
+type declAt struct{ dir, name, tags string }
+
 // declaredOn is the platforms on which some files declare a name that holds no code.
-type declaredOn map[typeAt][]bool
+// Under constraints with a tag of their own those are not known: the one value then says
+// that it is declared there, and only a declaration under the same ones covers it.
+type declaredOn map[declAt][]bool
 
 func (o declaredOn) add(file string, d builtDecls) {
-	if d.on != nil && !strings.HasSuffix(file, "_test.go") {
+	on := d.on
+	if d.tags != "" {
+		on = []bool{true}
+	}
+	if on != nil && !strings.HasSuffix(file, "_test.go") {
 		for name := range d.plain {
-			k := typeAt{path.Dir(file), name}
-			o[k] = builtByEither(o[k], d.on)
+			k := declAt{path.Dir(file), name, d.tags}
+			o[k] = builtByEither(o[k], on)
 		}
 	}
 }

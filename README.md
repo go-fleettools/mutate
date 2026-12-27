@@ -1028,10 +1028,18 @@ are no part of it.
     result is declared (`o T` made `o sub.U`), and then a caller that did not
     change calls other code; another type argument, of a function
     (`sub.Do[T]()` made `sub.Do[sub.U]()`) or of a type, embedded or not
-    (`q.G[T]` made `q.G[sub.U]`), whose generic code then calls it; and two packages that trade the names in their
-    `package` clauses under imports that give none.
+    (`q.G[T]` made `q.G[sub.U]`), whose generic code then calls it; two packages
+    that trade the names in their `package` clauses under imports that give none;
+    and a value of a type whose name the package declares no more: where a dot
+    import gives that name another type, `X{}` or `X{}.One(nil)` in a file that did
+    not change is of that other type. Only the types that take methods from `X` are
+    looked at.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.
+  Which builds a custom tag (`-tags foo`) adds is not in the text: a declaration
+  counts as new as soon as the build lines of its file changed, when those of the
+  draft or of the head hold such a tag, and a name declared under such lines is
+  declared no more unless the head declares it under the same ones.
   A file or build constraint that cannot be read or parsed is not an absence. The price is
   accepted, and fails closed: a push that deletes such a function and also adds
   any unrelated production function is refused, and the refusal names the
