@@ -19,6 +19,7 @@ func TestADraftGuardIsNotReplacedOnFewerPlatforms(t *testing.T) {
 		v1    = "//go:build amd64.v1\n\n"
 	)
 	beside := ciOne("if with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif with != nil && *with < 0 {\n\t\treturn none\n\t}")
+	withC := strings.Replace(dvB, "import \"errors\"", "import \"C\"\n\nimport \"errors\"", 1)
 	for name, tc := range map[string]struct {
 		draft string            // n.go, swept caught
 		head  map[string]string // the files it changes
@@ -38,6 +39,13 @@ func TestADraftGuardIsNotReplacedOnFewerPlatforms(t *testing.T) {
 		"a new guard, no longer under a tag":   {noFoo + dvA, map[string]string{"n.go": dvB}, "n.go", ""},
 		"a new guard, a system for a tag":      {"//go:build linux || !foo\n\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
 		"a new guard, without what a tag adds": {"//go:build linux || foo\n\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
+		// Where a file is built is what go/build makes of its text.
+		"a new guard, with cgo only":           {dvA, map[string]string{"n.go": withC, "n_nocgo.go": "//go:build !cgo\n\n" + ciNone}, "n.go", newGuardNarrower},
+		"a draft whose block comment names it": {"/*\n//go:build linux\n*/\n\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
+		"a draft whose old line is stuck":      {"// +build linux\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
+		"a draft whose old line is overruled":  {"//go:build !windows\n// +build linux\n\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
+		"a new guard, behind a byte order":     {dvA, map[string]string{"n.go": "\ufeff" + linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
+		"a new guard, under a package comment": {dvA, map[string]string{"n.go": "/*\npackage g is described here.\n*/\n\n" + linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := ciRepo(t)

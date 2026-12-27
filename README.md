@@ -961,7 +961,9 @@ are no part of it.
   function still has and one of them, plainly **caught** (caught by PANIC is not
   enough), replaces it: a guard that was in none of the trees that held the
   removed one, and that is built on every platform any of those versions was
-  built on. Which builds a custom tag (`-tags foo`, `amd64.v1`, a Go version)
+  built on. Where a file is built is read from its name and its text as the go
+  command reads them, and a file that imports `"C"` is built with cgo only. Which
+  builds a custom tag (`-tags foo`, `amd64.v1`, a Go version)
   leaves out is not in the text: a guard under such a tag replaces only one whose
   file had the same build lines and the same platform in its name, and only a
   guard built on every platform replaces one that was under such a tag. One such

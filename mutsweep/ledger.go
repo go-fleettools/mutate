@@ -548,7 +548,7 @@ var (
 // builtOn says which platforms (buildOS x buildArch x cgo or not, in that order)
 // compile the file f with these bytes, or nil when none does: its name hides it
 // from the go command (`_x.go`, `.x.go`), or its name's suffix (`_plan9`,
-// `_linux_arm64`) and the constraints before its package clause hold nowhere.
+// `_linux_arm64`) and the constraints of its text (constraintsOf) hold nowhere.
 // A custom tag is never set. A constraint that does not parse excludes nothing.
 func builtOn(f string, src []byte) []bool {
 	base := path.Base(f)
@@ -594,27 +594,6 @@ func nameConstraints(f string) (exprs []constraint.Expr) {
 		}
 	}
 	return exprs
-}
-
-// constraintsOf are the build constraints before the package clause; read is
-// false when one of them does not parse, and it is then not among them.
-func constraintsOf(src []byte) (exprs []constraint.Expr, read bool) {
-	read = true
-	for line := range strings.Lines(string(src)) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
-			x, err := constraint.Parse(line)
-			if err != nil {
-				read = false
-				continue
-			}
-			exprs = append(exprs, x)
-		}
-	}
-	return exprs, read
 }
 
 // covers says whether a file built on the platforms a is built wherever one built
