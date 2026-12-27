@@ -574,11 +574,35 @@ func guardsOf(f string, src []byte) state {
 	all, _ := guardsInUntyped(path.Dir(f), path.Base(f), src) // the bytes funcsOf just parsed
 	key := contentKey(src)
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
-		ids := map[string][]place{}
+		// A guard inside a NAMED package-level value belongs to that declaration, not
+		// to the file's synthetic (package level) bucket: `var f = func() {...}` and
+		// `func f() {...}` are then one key, so the two forms of one declaration are
+		// one place for every rule that reads another key as another place -- none of
+		// which has to be lifted, since none of them is reached. The synthetic bucket
+		// stays for what no name is declared for, which no change of form can rename.
+		per := map[string]map[string][]place{fn: {}}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
+			at := fn
+			if fn == packageLevel && r.owner != "" {
+				at = r.owner
+			}
+			if per[at] == nil {
+				per[at] = map[string][]place{}
+			}
+			per[at][r.id()] = append(per[at][r.id()], place{f, at, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
 		}
-		out[f+"\x00"+fn] = ids
+		for _, at := range slices.Sorted(maps.Keys(per)) {
+			held := out[f+"\x00"+at]
+			if held == nil {
+				out[f+"\x00"+at] = per[at]
+				continue
+			}
+			// Source this untyped read accepted but a compiler would not (a name
+			// declared twice): keep both, never drop a refusal.
+			for id, ps := range per[at] {
+				held[id] = append(held[id], ps...)
+			}
+		}
 	}
 	return out
 }

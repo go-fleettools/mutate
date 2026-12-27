@@ -138,6 +138,12 @@ type ref struct {
 	// function literal the guard sits in, as printed: what tells where a signature
 	// inserted a result (#87). Nil when the guard is in none (not part of id).
 	results []string
+	// owner is the package-level declaration whose value holds the guard, for a
+	// refusal of the (package level) key: that key is one bucket for a file's
+	// whole package level, so the declaration a refusal belongs to is the only
+	// thing that says it vanished. "" for a guard in a function, and for one in a
+	// package-level value no name is declared for (not part of id).
+	owner string
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -188,6 +194,12 @@ type fnRefusals struct {
 	// name or its receiver type could mean on another platform, beyond a copy of the
 	// same key (see shadows): a call from another file is not shown to run it.
 	shadowed bool
+	// owners is the package-level declarations of this file whose value holds a
+	// function literal, by name. Meaningful on the (package level) entry alone,
+	// which stands for a file's whole package level and so is never absent: the
+	// names in it are what CAN vanish there. Nil elsewhere (reading a nil map is
+	// the right answer: no such declaration).
+	owners map[string]bool
 }
 
 // declaredIn is what the files of one package say about a name: the keys of the
@@ -1149,6 +1161,27 @@ func funcsOf(dir, name string, src []byte) (map[string]*fnRefusals, error) {
 	return funcsIn(dir, name, src, nil)
 }
 
+// litOwner is one package-level declaration whose value holds a function
+// literal: the name it declares, and the span of that value.
+type litOwner struct {
+	name     string
+	pos, end token.Pos
+}
+
+// holdsFuncLit says e is a function literal or has one inside it, so a guard in
+// its text is a guard of the declaration e is the value of — wherever the
+// literal sits, in a slice of funcs or a struct field as well as alone.
+func holdsFuncLit(e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 // funcsIn is funcsOf given the resolver of the package the file is in.
 func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusals, error) {
 	fset := token.NewFileSet()
@@ -1173,7 +1206,9 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 	// Every file has its package level, empty or not: a file whose last
 	// package-level refusal is deleted must still HAVE one to compare with.
 	get(packageLevel, packageLevel)
+	out[packageLevel].owners = map[string]bool{}
 	var decls []*ast.FuncDecl
+	var owners []litOwner
 	ifAt := map[string]*ast.IfStmt{}
 	caseAt := map[string]caseGuard{} // the refusing clauses of a switch (#90), keyed as ifAt is
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -1192,6 +1227,25 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			// A refusal in a package-level function literal is the package
 			// level's, and so is every other guard there (`var F = func…`).
 			condsOf(fset, d, out[packageLevel].conds)
+			// The (package level) key stands for the whole package level, so it
+			// never vanishes. The declaration a refusal sits in is what CAN:
+			// note each one that holds a function literal, and the span of the
+			// value, so a guard's position says which name owns it.
+			if gd, ok := d.(*ast.GenDecl); ok {
+				for _, s := range gd.Specs {
+					vs, ok := s.(*ast.ValueSpec)
+					if !ok || len(vs.Names) != len(vs.Values) {
+						continue // `var a, b = f()`: no value is one name's
+					}
+					for i, v := range vs.Values {
+						if vs.Names[i].Name == "_" || !holdsFuncLit(v) {
+							continue
+						}
+						owners = append(owners, litOwner{vs.Names[i].Name, v.Pos(), v.End()})
+						out[packageLevel].owners[vs.Names[i].Name] = true
+					}
+				}
+			}
 		}
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			decls = append(decls, fd)
@@ -1250,8 +1304,18 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 				in = nest[fd][node]
 			}
 		}
+		// A guard the loop above left at the package level belongs to the
+		// declaration whose value spans it, when one does.
+		owner := ""
+		if fr == out[packageLevel] {
+			for _, o := range owners {
+				if node.Pos() >= o.pos && node.Pos() < o.end {
+					owner = o.name
+				}
+			}
+		}
 		sh := bodyShape(fset, bsrc, body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause, signatures.resultsAt(node.Pos())})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause, signatures.resultsAt(node.Pos()), owner})
 	}
 	return out, nil
 }
@@ -1539,11 +1603,23 @@ func answered(file, key string, unmatched, spare []ref, stayed map[string]int) [
 
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
-	var pool []ref // the refusals of functions the base did not have
+	var pool []ref // the refusals of declarations the base did not have
 	for f, fns := range head {
 		for key, fn := range fns {
 			if base[f][key] == nil {
 				pool = append(pool, fn.refs...)
+				continue
+			}
+			// A file's (package level) key stands for its whole package level, so
+			// that key is never absent and what vanishes there is a DECLARATION:
+			// the refusals of a package-level declaration the base did not have
+			// are as new as those of a function it did not have.
+			if key == packageLevel {
+				for _, r := range fn.refs {
+					if r.owner != "" && !base[f][key].owners[r.owner] {
+						pool = append(pool, r)
+					}
+				}
 			}
 		}
 	}
@@ -1571,6 +1647,14 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			case take(&spare, func(r ref) bool { return r.cond == b.cond && sameBody(b, r) }):
 			case helped[b.cond] > 0:
 				helped[b.cond]--
+			case key == packageLevel && b.owner != "" && !now.owners[b.owner] &&
+				take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }):
+				// The declaration this refusal lived in is gone from the package level,
+				// which is one bucket per file and so never absent itself: the branch
+				// above, where a vanished key's refusals are answered token for token by
+				// a declaration new in the head, is the same rule and this is the same
+				// vanishing — a `var f = func…` the head declares `func f` instead. A
+				// declaration still there answers nothing here: its guards are spare's.
 			default:
 				unmatched = append(unmatched, b)
 			}
