@@ -282,34 +282,65 @@ type survival struct {
 
 func (s survival) gone() bool { return len(s.sameName) == 0 && len(s.renamed) == 0 && s.unread == "" }
 
-// funcGone looks in the head for the function fn ("file\x00key") of the tree old,
-// under any name moves gave it, and for anything new that could be it (heirs). h
-// holds the head and the base. It reads the files themselves, since a head without
-// guards in a function says nothing about whether it has the function. A file
-// that cannot be read or parsed is not an absence.
-func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) (s survival) {
-	names := aliases(moves, fn)
+// headFile reads one file of the head, once.
+func (t *trees) headFile(reads *headRead, file string) headFile {
+	h, read := reads.files[file]
+	if !read {
+		src, err := source{root: t.root, ref: reads.ref}.read(file)
+		if err != nil {
+			h.unread = !t.missingAt(reads.ref, file)
+		} else {
+			h.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
+			h.unread = err != nil
+		}
+		reads.files[file] = h
+	}
+	return h
+}
+
+// absentUnder says whether the head has a function under none of names
+// ("file\x00key"). It reads the files themselves, since a head without guards in a
+// function says nothing about whether it has the function. A file that cannot be
+// read or parsed is not an absence.
+func (t *trees) absentUnder(reads *headRead, names []string) bool {
 	for _, name := range names {
 		file, in, _ := strings.Cut(name, "\x00")
-		f, read := h.files[file]
-		if !read {
-			src, err := source{root: t.root, ref: h.ref}.read(file)
-			if err != nil {
-				f.unread = !t.missingAt(h.ref, file)
-			} else {
-				f.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
-				f.unread = err != nil
-			}
-			h.files[file] = f
+		h := t.headFile(reads, file)
+		if h.unread || h.fns[in] != nil {
+			return false
 		}
-		if f.unread {
+	}
+	return true
+}
+
+// standing is why names are not absent: the functions the head has under them, up
+// to the first file that could not be read.
+func (t *trees) standing(reads *headRead, names []string) (s survival) {
+	for _, name := range names {
+		file, in, _ := strings.Cut(name, "\x00")
+		h := t.headFile(reads, file)
+		if h.unread {
 			s.unread = file + " could not be read"
 			return s
 		}
-		if f.fns[in] != nil {
+		if h.fns[in] != nil {
 			s.inPlace = true
 			s.sameName = append(s.sameName, refOf(file, in))
 		}
+	}
+	return s
+}
+
+// funcGone looks in the head for the function fn ("file\x00key") of the tree old,
+// under any name moves gave it, and for anything new that could be it (heirs). h
+// holds the head and the base.
+func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) (s survival) {
+	names := aliases(moves, fn)
+	if !t.absentUnder(h, names) {
+		s = t.standing(h, names)
+	}
+	if s.unread != "" {
+		return s
 	}
 	news, read := h.news[old]
 	if !read {

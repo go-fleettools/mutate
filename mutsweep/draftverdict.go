@@ -114,18 +114,18 @@ func headReplaces(head state, held []state, graph *callGraph, moves [][2]string,
 		}
 	}
 	for _, name := range headNames(graph, moves, fn) {
-		for other, places := range head[name] {
+		for other, copies := range head[name] {
 			n := 0
 			for _, st := range had {
 				n = max(n, len(st[fn][other]))
 			}
-			caughtCopies := 0
-			for _, p := range places {
+			var places []place
+			for _, p := range copies {
 				if plain(p) {
-					caughtCopies++
+					places = append(places, p)
 				}
 			}
-			if caughtCopies > n {
+			if len(places) > n {
 				return true
 			}
 		}
