@@ -30,6 +30,20 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 	method := strings.Replace(dvA, "func One(", "func (T) One(", 1)
 	small := strings.Replace(dvA, "func One(", "func (T) one(", 1)
 	type files = map[string]string
+	// W embeds p.U, of a package p whose path does not say so: that of g/a in the draft,
+	// where U.One is the guarded one, and that of g/b in the head.
+	tkOther := files{"b/b.go": "package p\n\ntype U struct{}\n\nfunc (U) One(with *int) error { return nil }\n", "pp/z.go": "package pp\n\ntype Z struct{}\n"}
+	tkFrom := func(path, beside string) files {
+		w := "package g\n\nimport \"" + path + "\"\nimport \"g/sub\"\n"
+		if beside != "" {
+			w += "import \"" + beside + "\"\n\nvar _ pp.Z\n"
+		}
+		all := files{"w.go": w + "\ntype W struct{ p.U }\n" + tkUses, "a/t.go": "", "a/n.go": ""}
+		if path == "g/a" {
+			all["a/t.go"], all["a/n.go"] = "package p\n\ntype U struct{}\n", strings.Replace(strings.Replace(dvA, "package g", "package p", 1), "func One(", "func (U) One(", 1)
+		}
+		return all
+	}
 	for name, tc := range map[string]struct {
 		base, draft, head files
 		lost, said        string
@@ -67,10 +81,16 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 			files{"p/w.go": "package p\n\nimport \"g/sub\"\n\ntype T struct{ sub.U }\n\ntype W struct{ T }\n"}, "", "p/w.go may now take One from"},
 		"on a platform more": {nil, files{"t.go": "package g\n\n" + tkT, "n.go": method, "w_linux.go": "package g\n\n//\n", "x.go": tkImp + tkX, "w.go": evOther + "package g\n\ntype W struct{ X }\n"},
 			files{"w.go": "package g\n\ntype W struct{ X }\n"}, "", wTakes + "X"},
+		"a package not called as its path":    {tkOther, tkFrom("g/a", ""), tkFrom("g/b", ""), "a/n.go:U.One", wTakes + "p.U"},
+		"beside an import that looks like it": {tkOther, tkFrom("g/a", "g/pp"), tkFrom("g/b", "g/pp"), "a/n.go:U.One", wTakes + "p.U"},
+		"a struct with no name, as the base has it": {files{"w.go": tkImp + tkX + "var W = struct{ X }{}\n"}, files{"w.go": tkImp + tkT + tkX + "var W = struct{ T }{}\n\nvar _ sub.Oner = W\n"},
+			files{"w.go": tkImp + tkX + "var W = struct{ X }{}\n"}, "", "a struct of w.go may now take One from X"},
+		"a pointer to a struct, as the base has it": {files{"w.go": tkImp + tkX + "type W = *struct{ X }\n"}, files{"w.go": tkImp + tkT + tkX + "type W = *struct{ T }\n\nvar _ sub.Oner = W(nil)\n"},
+			files{"w.go": tkImp + tkX + "type W = *struct{ X }\n"}, "", "a struct of w.go may now take One from X"},
 
 		"embedded alone in a new type": {nil, files{"t.go": "package g\n\n" + tkT}, files{"v.go": "package g\n\ntype V struct{ T }\n"}, "", ""},
 		"defined from a basic type":    {nil, files{"t.go": "package g\n\n" + tkT}, files{"t.go": "package g\n\ntype T int\n"}, "", ""},
-		"an unchanged type":            {nil, files{"t.go": "package g\n\n" + tkT, "w.go": "package g\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\ntype W struct{ sync.Mutex }\n\nvar _ = fmt.Sprint\n"}, files{"w.go": "package g\n\nimport \"sync\"\n\ntype W struct {\n\tn int\n\tsync.Mutex\n}\n"}, "", ""},
+		"an unchanged type":            {nil, files{"t.go": "package g\n\n" + tkT, "w.go": "package g\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\ntype W struct{ sync.Mutex }\n\nvar _ = fmt.Sprint\n"}, files{"w.go": "package g\n\nimport (\n\t_ \"embed\"\n\t\"sync\"\n\t\"fmt\"\n)\n\ntype W struct {\n\tn int\n\tsync.Mutex\n}\n\nvar _ = fmt.Sprint\n"}, "", ""},
 		"a type the base has":          {files{"b.go": tkImp + "type B struct{ sub.U }\n"}, files{"t.go": "package g\n\n" + tkT, "b.go": "package g\n"}, files{"b.go": tkImp + "type B struct{ sub.U }\n"}, "", ""},
 		"a new type of a test":         {nil, files{"t.go": "package g\n\n" + tkT}, files{"w_test.go": "package g\n\nimport \"testing\"\n\ntype fake struct{ testing.TB }\n"}, "", ""},
 		"not exported, of another package": {nil, files{"t.go": "package g\n\n" + tkT, "n.go": small},
@@ -135,7 +155,7 @@ func TestImportedAsIsTheImportOfThatNameElseThoseThatMayHaveIt(t *testing.T) {
 	const imports = "package g\n\nimport (\n\t\"z/yaml.v3\"\n\t\"a/go-yaml\"\n\tn \"b/other\"\n\t_ \"b/blank\"\n\t\"b/fmt\"\n"
 	for _, c := range []struct{ more, pkg, want string }{
 		{"", "n", `"b/other"`},
-		{"", "yaml", `"a/go-yaml" "z/yaml.v3"`},
+		{"", "yaml", `"a/go-yaml" "b/fmt" "z/yaml.v3"`},
 		{"", "zip", `"a/go-yaml" "b/fmt" "z/yaml.v3"`},
 		{"\tyaml \"c/d\"\n", "yaml", `"c/d"`},
 		{"", ".", ""},

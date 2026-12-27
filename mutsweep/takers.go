@@ -72,24 +72,19 @@ func takersOf(f *ast.File) (out []taker) {
 }
 
 // importedAs is the paths f may know as pkg, sorted: the import given that name, else
-// those without a name whose path holds it, else every one without a name, for a
-// package may be called otherwise than its path.
+// every one without a name, for a package may be called otherwise than its path, and
+// one whose path does hold the name proves nothing about the others.
 func importedAs(f *ast.File, pkg string) string {
-	var named, like, others []string
+	var named, unnamed []string
 	for _, i := range f.Imports {
 		switch {
 		case i.Name != nil && i.Name.Name == pkg:
 			named = append(named, i.Path.Value)
-		case i.Name == nil && strings.Contains(i.Path.Value, pkg):
-			like = append(like, i.Path.Value)
-		case i.Name == nil:
-			others = append(others, i.Path.Value)
+		case i.Name == nil && pkg != ".":
+			unnamed = append(unnamed, i.Path.Value)
 		}
 	}
-	if pkg == "." {
-		like, others = nil, nil
-	}
-	for _, paths := range [][]string{named, like, others} {
+	for _, paths := range [][]string{named, unnamed} {
 		if len(paths) > 0 {
 			slices.Sort(paths)
 			return strings.Join(paths, " ")
@@ -208,14 +203,14 @@ func (o *ownTypes) in(dir string) func(name string) bool {
 
 // takenAnew says which type of the head may have the lost method from another one since
 // the draft: it did not take methods from there then (newTakers). One the base has too
-// counts only when it had the method in the draft (held), and one of a test file never:
-// no guard is swept there, so nothing lost was called from one. recvs are the receivers,
-// which lost it: a type that takes from them alone has it no more. on is that of
-// stillNamed.
+// counts only when it had the method in the draft (held) or has no name to tell that by,
+// and one of a test file never: no guard is swept there, so nothing lost was called from
+// one. recvs are the receivers, which lost it: a type that takes from them alone has it
+// no more. on is that of stillNamed.
 func (t *trees) takenAnew(own *ownTypes, news []arrival, lost funcRef, recvs []string, held []typeAt, on []bool) (string, error) {
 	for _, a := range news {
 		dir := path.Dir(a.file)
-		if a.from == "" || a.inBase && !slices.Contains(held, typeAt{dir, a.name}) || strings.HasSuffix(a.file, "_test.go") {
+		if a.from == "" || a.inBase && a.name != "" && !slices.Contains(held, typeAt{dir, a.name}) || strings.HasSuffix(a.file, "_test.go") {
 			continue
 		}
 		if !a.dot && dir == path.Dir(lost.file) && slices.Contains(recvs, a.from) {

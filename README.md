@@ -1004,7 +1004,10 @@ are no part of it.
     * a type takes methods from a type it did not take them from in the draft, or
       on a platform it was not built on then
       (`W of w.go may now take One from X`). One the base has just so counts only
-      when it had the method in the draft, and one in a `_test.go` file never.
+      when it had the method in the draft, or is a struct written in place, which
+      has no name to tell that by. One in a `_test.go` file never counts. A
+      package may be called otherwise than its path, so for a type of an import
+      without a name, a change to any such import of the file counts.
 
     Whether the other type does have such a method is not looked up: any may but
     the basic ones, and those of another package when the method is not exported.
@@ -1012,7 +1015,9 @@ are no part of it.
     already named the function in that directory. A file that shares no platform
     with the lost function never counts; those platforms are read from the file
     that held it in the draft's own tree, whatever name it had then.
-  * Not looked at: what another module calls or declares.
+  * Not looked at: what another module calls or declares; and a value replaced
+    where it is used by one of another type (`var _ sub.Oner = T{}` made
+    `sub.U{}`), for the caller then names other code openly.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.
   A file or build constraint that cannot be read or parsed is not an absence. The price is
