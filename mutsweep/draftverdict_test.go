@@ -317,7 +317,7 @@ func TestADraftGuardDeletedWithoutAReplacementIsRefused(t *testing.T) {
 			ciCommit(t, work, "n.go", fn(kept))
 			dvSweep(t, work, "n.go", fn(kept), caught)
 			ciClean(t, "n.go", fn(kept))
-			ciWant(t, judged(t, work), gone)
+			ciWant(t, judged(t, work), gone+"  (its sweep does not excuse it: "+noNewGuard+")")
 			if _, _, why := hookOn(t, work, "gitpush"); !strings.Contains(why, "refusal removed") {
 				t.Errorf("the hook does not refuse:\n%s", why)
 			}

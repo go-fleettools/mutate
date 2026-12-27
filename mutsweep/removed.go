@@ -288,8 +288,8 @@ type removal struct {
 	// removal that is a body edited in place (bodyedit.go); zero for any other.
 	edit editSite
 	// kept says why a draft guard a sweep found caught is still a removal: what
-	// stood in the way of calling its function gone. It is said, and it answers
-	// nothing.
+	// stood in the way of calling its function gone, or the replacement that is
+	// missing. It is said, and it answers nothing.
 	kept string
 }
 

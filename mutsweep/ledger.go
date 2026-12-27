@@ -2068,7 +2068,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			a, read := excused[at]
 			if !read {
 				a.ok, a.why = t.headGone(reads, rev, moves, g.fn)
-				a.ok = a.ok || headSwept(head, graph, moves, g.fn, holds) && headReplaces(head, held, graph, moves, g.fn, id, plain)
+				if !a.ok && headSwept(head, graph, moves, g.fn, holds) {
+					var missing string
+					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, plain)
+					if a.why == "" {
+						a.why = missing
+					}
+				}
 				excused[at] = a
 			}
 			g.why = a.why

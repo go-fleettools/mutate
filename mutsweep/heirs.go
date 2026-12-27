@@ -318,12 +318,12 @@ func (t *trees) absentUnder(reads *headRead, names []string) bool {
 func (t *trees) standing(reads *headRead, names []string) (s survival) {
 	for _, name := range names {
 		file, in, _ := strings.Cut(name, "\x00")
-		h := t.headFile(reads, file)
-		if h.unread {
+		f := t.headFile(reads, file)
+		if f.unread {
 			s.unread = file + " could not be read"
 			return s
 		}
-		if h.fns[in] != nil {
+		if f.fns[in] != nil {
 			s.inPlace = true
 			s.sameName = append(s.sameName, refOf(file, in))
 		}

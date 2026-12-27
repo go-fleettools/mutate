@@ -182,8 +182,9 @@ func TestTwinReplacementNeedsAPlainlyCaughtGuard(t *testing.T) {
 		"caught": {func(*record, guard) {}, nil},
 		"caught by PANIC": {func(r *record, at guard) {
 			r.Needed = []entry{{Line: at.line, Cond: at.cond, Verdict: caughtByPanic}}
-		}, []string{hrLost}},
-		"a doubtful exit status": {func(r *record, _ guard) { r.Caught = []int{71} }, []string{hrLost}},
+		}, []string{hrLost + "  (its sweep does not excuse it: " + newGuardNotCaught + ")"}},
+		"a doubtful exit status": {func(r *record, _ guard) { r.Caught = []int{71} },
+			[]string{hrLost + "  (its sweep does not excuse it: " + newGuardNotCaught + ")"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := ciRepo(t)

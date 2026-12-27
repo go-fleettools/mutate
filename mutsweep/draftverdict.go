@@ -106,31 +106,63 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 // more of id than the head does. A guard that stood beside the lost one replaces
 // nothing, so deleting a draft guard and adding none is a removal. Only the
 // copies plain accepts count: a replacement is a guard a sweep plainly caught.
-func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string, plain func(place) bool) bool {
+// why says what is missing when nothing replaces it: the guard, or its verdict.
+func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string, plain func(place) bool) (why string, ok bool) {
 	var had []state
 	for _, st := range held {
 		if len(st[fn][id]) > len(head[fn][id]) {
 			had = append(had, st)
 		}
 	}
-	for _, name := range headNames(graph, moves, fn) {
+	names := headNames(graph, moves, fn)
+	for _, name := range names {
 		for other, copies := range head[name] {
-			n := 0
-			for _, st := range had {
-				n = max(n, len(st[fn][other]))
-			}
-			var places []place
+			n := mostOf(had, fn, other)
+			caughtCopies := 0
 			for _, p := range copies {
 				if plain(p) {
-					places = append(places, p)
+					caughtCopies++
 				}
 			}
+			if caughtCopies > n {
+				return "", true
+			}
+		}
+	}
+	why = noNewGuard
+	if gainsGuard(head, had, names, fn) {
+		why = newGuardNotCaught
+	}
+	return why, false
+}
+
+// What headReplaces says is missing.
+const (
+	noNewGuard        = "the function stays and no new guard stands in its place"
+	newGuardNotCaught = "a new guard stands in its place, and no sweep plainly caught it"
+)
+
+// gainsGuard says whether the head's functions names hold a guard, caught or not,
+// of which they have more copies than fn had in any tree of had.
+func gainsGuard(head state, had []state, names []string, fn string) bool {
+	for _, name := range names {
+		for other, places := range head[name] {
+			n := mostOf(had, fn, other)
 			if len(places) > n {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// mostOf is the most copies of the guard id that fn has in one tree of had.
+func mostOf(had []state, fn, id string) int {
+	n := 0
+	for _, st := range had {
+		n = max(n, len(st[fn][id]))
+	}
+	return n
 }
 
 // headSwept says whether every guard of the head's function fn (or of the functions

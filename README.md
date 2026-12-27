@@ -955,7 +955,8 @@ are no part of it.
   one of them, plainly **caught** (caught by PANIC is not enough), replaces it:
   a guard that was in none of the trees that held the removed one. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
-  in its place keeps it removed. A `caught` recorded under an exit status a
+  in its place keeps it removed; when the head's guards are swept, the refusal
+  says which is missing, the new guard or a sweep that plainly caught it. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked
