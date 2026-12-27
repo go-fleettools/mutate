@@ -994,6 +994,15 @@ are no part of it.
     the next item asks: a call left on it reaches a function that gained nothing
     (`k.go still names One`). A function moved to another file of its package
     left no name.
+  * What a function holds is told by function, the literals written in it
+    included: a guard lost in one `RunE` of a function and gained in another of
+    the same function is replaced.
+  * A guard in a function literal at **package level** (`var One = func…`, a table
+    of commands) is never excused, neither as replaced nor as gone. Those literals
+    are all filed under the file's `(package level)`, so nothing says which of them
+    a new guard is in, nor what name to look for once it is gone. Give the function
+    a name (`func one…`, `var One = one`) before it holds a guard you may still
+    change.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
