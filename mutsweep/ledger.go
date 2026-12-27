@@ -2050,6 +2050,10 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				g.why = "it was in a function literal at package level, which has no name to tell what replaced it, or that it is gone"
 				return false
 			}
+			if slices.ContainsFunc(aliases(moves, g.fn), manyShare) {
+				g.why = "a file may hold several functions of that name, and nothing tells which of them lost it"
+				return false
+			}
 			id := g.cond + "\x00" + g.body
 			var unswept []string
 			var was []place // the copies of every version of it
@@ -2094,6 +2098,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						}
 						if left := t.leftNames(reads, revs, moves, g.fn, head[g.fn]); left != "" {
 							a.ok, a.why = false, left
+						} else if other := t.anotherTook(reads, revs, moves, g.fn); other != "" {
+							a.ok, a.why = false, other
 						}
 					}
 				}

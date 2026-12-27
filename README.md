@@ -1003,6 +1003,21 @@ are no part of it.
     a new guard is in, nor what name to look for once it is gone. Give the function
     a name (`func one…`, `var One = one`) before it holds a guard you may still
     change.
+  * Nor is one in an **`init`**, or in a function or method named `_`: a file may
+    hold several, all under one name, and nothing says which of them lost the
+    guard. Give the function a name and call it from `init`.
+  * A name can be **given again**: the function renamed without its guard, and a
+    new one, guarded, put under the first name. So where the head holds a function
+    that neither the draft's tree nor the base had, the new guard stands for the
+    lost one only if those who called the lost function still do. Every declaration
+    outside tests that named it must be in the head as it was (same text, comments
+    aside, same package, same builds; it may have changed file), and there must be
+    one. Otherwise the refusal names the function the lost one `may live on as`. A
+    new declaration of the same bare name elsewhere, under another receiver say,
+    keeps the guard removed whoever the callers are, unless it is the same
+    function for the builds the first one is not in.
+  * What is not judged: callers sent to a function that already existed, and
+    callers that are themselves no longer called.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
