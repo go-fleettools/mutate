@@ -94,7 +94,7 @@ func TestTheNamesAFunctionLeftAreAskedOfEveryTree(t *testing.T) {
 	ciCommit(t, work, "n.go", "package g\n\nfunc One() int { return 1 }\n")
 	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
 	ciCommit(t, work, "n.go", "package g\n\nfunc Two() int { return 1 }\n")
-	moves := [][2]string{{"n.go\x00One", "n.go\x00Two"}}
+	moves := [][2]string{{"n.go\x00Two", "n.go\x00One"}} // the later name first
 	at := map[string][]place{"id": {{file: "n.go", fn: "Two"}}}
 	ask := func(h *headRead, rev string) string {
 		return (&trees{root: work}).leftNames(h, []string{rev}, moves, "n.go\x00One", at)
