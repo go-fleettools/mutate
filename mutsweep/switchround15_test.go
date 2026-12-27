@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -416,6 +418,13 @@ func TestG(t *testing.T) {
 			t.Setenv(recordsEnv, t.TempDir())
 			work := removalRepo(t, map[string]string{"g.go": "package g\n\nfunc Stub() {}\n"}, head)
 			var out, errOut strings.Builder
+			// The sweep's report does not hold what the red suite printed, which is what
+			// was read: a failure here says nothing without it.
+			defer func() {
+				if t.Failed() {
+					t.Logf("the zero in place of the default, run alone:\n%s", zeroProbeOutput(t, bin, work, head["g.go"]))
+				}
+			}()
 			if c := run([]string{"-dir", work, "-mutate-bin", bin, "--", "go", "test", "./..."}, &out, &errOut); c == 0 {
 				t.Fatalf("the sweep accepted a default only a panic holds:\n%s\n%s", out.String(), errOut.String())
 			}
@@ -426,6 +435,60 @@ func TestG(t *testing.T) {
 				t.Fatalf("the hook exited %d, want a refusal:\n%s", code, why)
 			}
 		})
+	}
+}
+
+// zeroProbeOutput is what the suite of work prints with the zero in place of each default
+// of g.go that may be one: the mutation the sweep judges first, and the output it reads.
+func zeroProbeOutput(t *testing.T, bin, work, src string) string {
+	t.Helper()
+	gs, err := guardsIn(work, "g.go", []byte(src), false)
+	if err != nil {
+		return "guardsIn: " + err.Error()
+	}
+	var b strings.Builder
+	for _, g := range gs {
+		fmt.Fprintf(&b, "%s: from %q to %q, may be zero: from %q to %q\n", g.cond, g.from, g.to, g.maybeFrom, g.maybeTo)
+		if g.maybeTo == "" {
+			continue
+		}
+		c := exec.Command(bin, "-echo", "-file", "g.go", "-from", g.maybeFrom, "-to", g.maybeTo, "--", "go", "test", "./...")
+		c.Dir = work
+		out, err := c.CombinedOutput()
+		v, _ := classify(out, false)
+		fmt.Fprintf(&b, "exit: %v, read as %s\n%s\n", err, v, out)
+	}
+	return b.String()
+}
+
+// The diagnostic above is only read on a red run, so it is held here on a green one: it
+// names the default, runs its zero and shows the panic.
+func TestTheZeroProbeOutputShowsThePanic(t *testing.T) {
+	head := map[string]string{"g.go": `package g
+
+func mk() func() int { return func() int { return 1 } }
+
+func F(k int) func() int {
+	h := mk()
+	switch k {
+	case 1:
+		return nil
+	default:
+		return h
+	}
+}
+`, "g_test.go": `package g
+
+import "testing"
+
+func TestF(t *testing.T) { _ = F(3)() }
+`}
+	work := removalRepo(t, map[string]string{"g.go": "package g\n\nfunc Stub() {}\n"}, head)
+	got := zeroProbeOutput(t, buildMutate(t), work, head["g.go"])
+	for _, want := range []string{"!(k == 1)", "read as " + string(caughtByPanic), "panic: ", "goroutine "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
 	}
 }
 
