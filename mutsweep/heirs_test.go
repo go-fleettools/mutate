@@ -146,6 +146,13 @@ func TestHeadGoneTellsItsReasonsApart(t *testing.T) {
 	if s := at(); s.unread == "" || s.gone() {
 		t.Errorf("unreadable: %+v", s)
 	}
+	// The function's own file unread is the reason given, and nothing is listed
+	// beside it: what is new elsewhere is not looked for.
+	ciPut(t, work, "m.go", moved)
+	ciPut(t, work, "n.go", "package g\n\nfunc {\n")
+	if s := at(); s.unread != "n.go could not be read" || len(s.sameName)+len(s.renamed) != 0 || s.gone() {
+		t.Errorf("its own file unreadable: %+v", s)
+	}
 }
 
 // What git cannot answer is not an absence.
