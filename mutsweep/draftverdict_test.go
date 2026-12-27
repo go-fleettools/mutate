@@ -170,6 +170,33 @@ func TestAHeadNoSweepHoldsDoesNotReplaceACaughtDraft(t *testing.T) {
 	ciWant(t, judged(t, work), "n.go:One  if with == nil")
 }
 
+// A caught replacement is not enough: EVERY guard of the head's function must be
+// held by a sweep, its neighbours included.
+func TestACaughtDraftReplacementBesideAnUnheldGuardDoesNotExcuse(t *testing.T) {
+	head := ciOne("if with != nil && *with < 0 {\n\t\treturn none\n\t}\n\tif with != nil && *with > 9 {\n\t\treturn none\n\t}")
+	const neighbour = 11
+	for name, tc := range map[string]struct {
+		needed []entry
+		want   []string
+	}{
+		"both held":              {nil, nil},
+		"the neighbour survived": {[]entry{{Line: neighbour, Verdict: survived}}, []string{"n.go:One  if with == nil"}},
+		"the neighbour hung":     {[]entry{{Line: neighbour, Verdict: hung}}, []string{"n.go:One  if with == nil"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			ciCommit(t, work, "n.go", dvA)
+			dvSweep(t, work, "n.go", dvA, caught)
+			ciCommit(t, work, "n.go", head)
+			dvSweep(t, work, "n.go", head, caught)
+			if err := storeRecord(record{SHA256: contentKey([]byte(head)), File: "n.go", Guards: 2, At: time.Now(), Needed: tc.needed}); err != nil {
+				t.Fatal(err)
+			}
+			ciWant(t, judged(t, work), tc.want...)
+		})
+	}
+}
+
 // A function the head keeps, now without any guard, replaces nothing.
 func TestAFunctionLeftWithoutGuardsDoesNotReplaceACaughtDraft(t *testing.T) {
 	work := ciRepo(t)
