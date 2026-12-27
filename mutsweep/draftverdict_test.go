@@ -126,6 +126,67 @@ func TestTwoCaughtDraftFormsOfAGuardTheHeadReplacesRemoveNothing(t *testing.T) {
 	}
 }
 
+// A draft function an earlier commit of the push renamed, or whose file it moved, is
+// judged as one that kept its name: its guard replaced is no removal, its guard dropped
+// is one. The head is read under the function's first name, and never under a name it
+// took from another one, whose guards replace nothing here.
+func TestADraftGuardOfARenamedFunctionIsReplacedAsAnyOther(t *testing.T) {
+	const (
+		isNil = "if with == nil {\n\t\treturn errors.New(\"nil\")\n\t}"
+		isNeg = "if with != nil && *with < 0 {\n\t\treturn errors.New(\"neg\")\n\t}"
+		isBig = "if with != nil && *with > 9 {\n\t\treturn errors.New(\"big\")\n\t}"
+		none  = "_ = errors.New"
+	)
+	src := func(namesAndBodies ...string) string {
+		s := "package g\n\nimport \"errors\"\n"
+		for i := 0; i < len(namesAndBodies); i += 2 {
+			s += "\nfunc " + namesAndBodies[i] + "(with *int) error {\n\t" + namesAndBodies[i+1] + "\n\treturn nil\n}\n"
+		}
+		return s
+	}
+	type commit struct{ file, src string }
+	for name, tc := range map[string]struct {
+		commits []commit
+		said    string // "" for an excused removal
+	}{
+		"renamed, then replaced":    {[]commit{{"n.go", src("One", isNil)}, {"n.go", src("Two", isNil)}, {"n.go", src("Two", isNeg)}}, ""},
+		"renamed, then dropped":     {[]commit{{"n.go", src("One", isNil)}, {"n.go", src("Two", isNil)}, {"n.go", src("Two", none)}}, "n.go:One"},
+		"file moved, then replaced": {[]commit{{"n.go", src("One", isNil)}, {"m.go", src("One", isNil)}, {"m.go", src("One", isNeg)}}, ""},
+		"file moved, then dropped":  {[]commit{{"n.go", src("One", isNil)}, {"m.go", src("One", isNil)}, {"m.go", src("One", none)}}, "n.go:One"},
+		"under a name another left": {[]commit{
+			{"n.go", src("One", isNil+"\n\t"+isBig, "Two", isNeg)},
+			{"n.go", src("One", isNil+"\n\t"+isBig, "Three", isNeg)},
+			{"n.go", src("Two", isNil+"\n\t"+isBig, "Three", isNeg)},
+			{"n.go", src("Two", isBig, "Three", isNeg)},
+		}, "n.go:One"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			for i, c := range tc.commits {
+				if i > 0 && c.file != tc.commits[i-1].file {
+					gitIn(t, work, "rm", "-q", tc.commits[i-1].file)
+				}
+				ciCommit(t, work, c.file, c.src)
+				if strings.Contains(c.src, "\tif ") {
+					dvSweep(t, work, c.file, c.src, caught)
+					ciClean(t, c.file, c.src)
+				}
+			}
+			got := removedOf(judged(t, work))
+			if tc.said == "" {
+				if len(got) != 0 {
+					t.Errorf("removed %q, want none", got)
+				}
+				return
+			}
+			lost := func(s string) bool { return strings.HasPrefix(s, tc.said+"  if with == nil") }
+			if !slices.ContainsFunc(got, lost) {
+				t.Errorf("removed %q, want the one of %s among them", got, tc.said)
+			}
+		})
+	}
+}
+
 // The hole: a survivor added, then deleted, then the head swept afterwards.
 func TestADraftSurvivorTheHeadReplacesIsStillRemoved(t *testing.T) {
 	for name, v := range map[string]verdict{"a survivor": survived, "a hang": hung, "no verdict": ""} {

@@ -2074,9 +2074,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						break
 					}
 				}
-				if !a.ok && headSwept(head, graph, moves, g.fn, holds) {
+				if !a.ok && headSwept(head, g.fn, holds) {
 					var missing string
-					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, was, plain)
+					missing, a.ok = headReplaces(head, held, g.fn, id, was, plain)
 					if a.why == "" {
 						a.why = missing
 					}

@@ -133,34 +133,35 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 // function runs without it in that build.
 // why says what is missing when nothing replaces it: the guard, its platforms, or
 // its verdict.
-func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, fn, id string, was []place, plain func(place) bool) (why string, ok bool) {
-	names := headNames(graph, moves, fn)
-	head := builtWhere(all, append([]string{fn}, names...), was)
+//
+// The head is read under fn, as the trees of held are: follow files what a function
+// holds under its first name in every one of them. The name the head itself gives it
+// holds nothing there, or is another function's.
+func headReplaces(all state, held []state, fn, id string, was []place, plain func(place) bool) (why string, ok bool) {
+	head := builtWhere(all, fn, was)
 	var had []state
 	for _, st := range held {
 		if len(st[fn][id]) > len(head[fn][id]) {
 			had = append(had, st)
 		}
 	}
-	for _, name := range names {
-		for other, copies := range head[name] {
-			n := mostOf(had, fn, other)
-			caughtCopies := 0
-			for _, p := range copies {
-				if plain(p) {
-					caughtCopies++
-				}
+	for other, copies := range head[fn] {
+		n := mostOf(had, fn, other)
+		caughtCopies := 0
+		for _, p := range copies {
+			if plain(p) {
+				caughtCopies++
 			}
-			if caughtCopies > n {
-				return "", true
-			}
+		}
+		if caughtCopies > n {
+			return "", true
 		}
 	}
 	why = noNewGuard
-	if gainsGuard(all, had, names, fn) {
+	if gainsGuard(all, had, fn) {
 		why = newGuardNarrower
 	}
-	if gainsGuard(head, had, names, fn) {
+	if gainsGuard(head, had, fn) {
 		why = newGuardNotCaught
 	}
 	return why, false
@@ -181,21 +182,17 @@ func (p place) builtWherever(q place) bool {
 	return covers(p.on, q.on)
 }
 
-// builtWhere is the guards of head's functions names that are built wherever each of was
-// was.
-func builtWhere(head state, names []string, was []place) state {
-	out := state{}
-	for _, name := range names {
-		out[name] = map[string][]place{}
-		for id, copies := range head[name] {
-			for _, p := range copies {
-				if !slices.ContainsFunc(was, func(q place) bool { return !p.builtWherever(q) }) {
-					out[name][id] = append(out[name][id], p)
-				}
+// builtWhere is the guards of head's function fn that are built wherever each of was was.
+func builtWhere(head state, fn string, was []place) state {
+	out := map[string][]place{}
+	for id, copies := range head[fn] {
+		for _, p := range copies {
+			if !slices.ContainsFunc(was, func(q place) bool { return !p.builtWherever(q) }) {
+				out[id] = append(out[id], p)
 			}
 		}
 	}
-	return out
+	return state{fn: out}
 }
 
 // What headReplaces says is missing.
@@ -205,15 +202,13 @@ const (
 	newGuardNotCaught = "a new guard stands in its place, and no sweep plainly caught it"
 )
 
-// gainsGuard says whether the head's functions names hold a guard, caught or not,
-// of which they have more copies than fn had in any tree of had.
-func gainsGuard(head state, had []state, names []string, fn string) bool {
-	for _, name := range names {
-		for other, places := range head[name] {
-			n := mostOf(had, fn, other)
-			if len(places) > n {
-				return true
-			}
+// gainsGuard says whether the head's function fn holds a guard, caught or not, of
+// which it has more copies than in any tree of had.
+func gainsGuard(head state, had []state, fn string) bool {
+	for other, places := range head[fn] {
+		n := mostOf(had, fn, other)
+		if len(places) > n {
+			return true
 		}
 	}
 	return false
@@ -228,19 +223,18 @@ func mostOf(had []state, fn, id string) int {
 	return n
 }
 
-// headSwept says whether every guard of the head's function fn (or of the functions
-// follow tied to it) is held by a sweep of the head's own bytes. A function that
-// holds no guard is not held: a draft guard dropped from it is not replaced.
-func headSwept(head state, graph *callGraph, moves [][2]string, fn string, holds func(place) bool) bool {
+// headSwept says whether every guard of the head's function fn (its first name, under
+// which follow files the guards of the functions it tied to it) is held by a sweep of
+// the head's own bytes. A function that holds no guard is not held: a draft guard
+// dropped from it is not replaced.
+func headSwept(head state, fn string, holds func(place) bool) bool {
 	n := 0
-	for _, name := range headNames(graph, moves, fn) {
-		for _, places := range head[name] {
-			for _, p := range places {
-				if !holds(p) {
-					return false
-				}
-				n++
+	for _, places := range head[fn] {
+		for _, p := range places {
+			if !holds(p) {
+				return false
 			}
+			n++
 		}
 	}
 	return n > 0
