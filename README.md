@@ -406,7 +406,13 @@ hand:
   is not a measurement. The control is `review3/framepanic`, whose panic *value*
   prints an assertion-looking line: its `panic:` is at column 0 on the line
   before, so it is still a panic.
-- **A panic** is a line holding `panic:` followed, at any distance, by the
+- **A crash of the runtime is a panic too**, whichever words announce it:
+  `fatal error: …` (a stack overflow, a map written by two goroutines, and on
+  Windows a nil dereference whose exception does not fit in the goroutine's
+  stack) or `PC=0x…`. No assertion speaks there either. Such a red used to be
+  certified `caught`: a guard held only by a stack overflow now reports
+  `caught by PANIC`.
+- **A panic** is a line holding one of those words or `panic:` followed, at any distance, by the
   runtime's `goroutine N [state]:` header; a message of twenty lines, or a 100 KB
   line that test2json delivers in fragments (joined per test before matching), is
   still one. A passing test that prints `panic:` and a stack, or an assertion
