@@ -414,6 +414,23 @@ func TestHeadGoneEveryStepOfTheNameScanAnswers(t *testing.T) {
 	}
 }
 
+// The package of the receiver is read before any other: a file of it that does not parse
+// is what the scan says, not what a file read earlier in the whole tree would answer.
+func TestHeadGoneAPackageThatDoesNotParseIsSaidFirst(t *testing.T) {
+	work := removalRepo(t, map[string]string{
+		"a/w.go": "package a\n\ntype W struct {\n\tg.T\n\tU\n}\n",
+		"bad.go": "package g\n\ntype T struct {\n",
+	}, map[string]string{"n.go": hrEmpty})
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, err := (&trees{root: work}).stillNamed(newHeadRead("HEAD", base), []string{"n.go\x00T.One"}, nil)
+	if why != "" || err == nil || !strings.Contains(err.Error(), "bad.go could not be parsed") {
+		t.Errorf("says %q, error %v", why, err)
+	}
+}
+
 // A file the scan has no budget to read, or cannot read, stops it, whatever bytes came
 // with the error.
 func TestHeadGoneAFileTheNameScanCannotReadStopsIt(t *testing.T) {
