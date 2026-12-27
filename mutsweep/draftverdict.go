@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
+	"path"
 	"slices"
 	"strings"
 )
@@ -165,6 +166,55 @@ func headReplaces(all state, held []state, fn, id string, was []place, plain fun
 		why = newGuardNotCaught
 	}
 	return why, false
+}
+
+// leftNames says what of the head still gives a meaning to a name the lost function fn
+// left behind ("" when nothing does). A guard the head's function gained replaces the
+// lost one for those who reach that function: a caller of a name it no longer goes by
+// reaches another, which gained nothing. The names are those moves gave the function,
+// but for the one the head holds it under (at, its guards there): the same function of
+// the same package, whatever its file. Each is asked of every tree of revs, the versions
+// of the lost guard, as headGone asks it of a function that is gone (stillNamed).
+func (t *trees) leftNames(h *headRead, revs []string, moves [][2]string, fn string, at map[string][]place) (why string) {
+	names := aliases(moves, fn)
+	left := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		for _, copies := range at {
+			for _, p := range copies {
+				if !samePackageFunc(name, p.file+"\x00"+p.fn) {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	for _, rev := range revs {
+		if len(left) == 0 {
+			break
+		}
+		// Reads what is new in the head since rev, which stillNamed asks for.
+		if s := t.funcGone(h, rev, moves, fn); s.unread != "" {
+			return s.unread
+		}
+		on, err := t.heldOn(rev, names)
+		if err == nil {
+			why, err = t.stillNamed(h, rev, left, on)
+		}
+		if err != nil {
+			return err.Error()
+		}
+		if why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// samePackageFunc says whether two names ("file\x00key") are one function's to those
+// who call it: the same key in the same directory, both in test files or neither (the
+// test files of a directory may be another package).
+func samePackageFunc(a, b string) bool {
+	test := func(name string) bool { return strings.HasSuffix(fileOf(name), "_test.go") }
+	return nameOf(a) == nameOf(b) && path.Dir(fileOf(a)) == path.Dir(fileOf(b)) && test(a) == test(b)
 }
 
 // builtWherever says whether every build that compiles q's file compiles p's. A build

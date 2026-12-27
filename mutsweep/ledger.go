@@ -2080,6 +2080,15 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					if a.why == "" {
 						a.why = missing
 					}
+					if a.ok {
+						var revs []string
+						for _, i := range g.versions {
+							revs = append(revs, shas[i])
+						}
+						if left := t.leftNames(reads, revs, moves, g.fn, head[g.fn]); left != "" {
+							a.ok, a.why = false, left
+						}
+					}
 				}
 				excused[at] = a
 			}
