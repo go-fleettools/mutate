@@ -65,6 +65,17 @@ func TestBuiltOnAConstraintThatDoesNotParseIsNotListed(t *testing.T) {
 	}
 }
 
+// Three unswept versions are all named, a fourth is counted. It stands before the tests
+// that name fewer, which would only panic.
+func TestADraftRefusalNamesThreeUnsweptVersions(t *testing.T) {
+	if got := someOf([]string{"a", "b", "c"}); got != "a, b, c" {
+		t.Errorf("three: %q", got)
+	}
+	if got := someOf([]string{"a", "b", "c", "d"}); got != "a, b, c and 1 more" {
+		t.Errorf("four: %q", got)
+	}
+}
+
 // A replacement of a draft guard is plainly caught whatever survived in another
 // function of its file: only its own line spoils it.
 func TestADraftReplacementIsSpoiledBySurvivorsOfItsOwnLineOnly(t *testing.T) {

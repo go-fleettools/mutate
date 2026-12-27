@@ -271,3 +271,46 @@ func TestHeadGoneANameScanCutShortIsNotAnAbsence(t *testing.T) {
 		}
 	}
 }
+
+// A file the tree does not hold has no known platforms: an empty file would be built
+// everywhere.
+func TestPlatformsOfAFileNotInTheTreeAreNotKnown(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", dvA)
+	tr := &trees{root: work}
+	if on, err := tr.platformsAt("HEAD", "n.go\x00One"); err != nil || on == nil {
+		t.Fatalf("n.go: %v, %v", on, err)
+	}
+	if on, err := tr.platformsAt("HEAD", "absent.go\x00One"); err != nil || on != nil {
+		t.Errorf("absent.go: %v, %v", on, err)
+	}
+}
+
+// Nor when what follows was already answered for an earlier version: the platforms of
+// this one were not read, and platforms not known are not those of another version.
+func TestHeadGonePlatformsNotReadIsNotAnAbsence(t *testing.T) {
+	const tagged = "//go:build mine\n\n"
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", tagged+dvA)
+	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	ciCommit(t, work, "n.go", tagged+hrEmpty)
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHeadRead("HEAD", base)
+	if s := (&trees{root: work}).funcGone(h, rev, nil, "n.go\x00One"); !s.gone() {
+		t.Fatalf("first: %+v", s)
+	}
+	tr := &trees{root: work}
+	if s := tr.funcGone(h, rev, nil, "n.go\x00One"); !s.gone() || tr.work == 0 {
+		t.Fatalf("again, in %d reads: %+v", tr.work, s)
+	}
+	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
+	for budget := range tr.work {
+		maxWork = budget
+		if s := (&trees{root: work}).funcGone(h, rev, nil, "n.go\x00One"); s.gone() || s.unread == "" {
+			t.Errorf("%d reads of %d: %+v", budget, tr.work, s)
+		}
+	}
+}
