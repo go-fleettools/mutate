@@ -315,7 +315,8 @@ func TestHeadGoneAFunctionBuiltOnMorePlatformsIsNotExcused(t *testing.T) {
 func TestCodeDeclsCountsNoConstantNorType(t *testing.T) {
 	src := "package g\n\nimport \"unsafe\"\n\ntype T struct{}\n\n" +
 		"const c = unsafe.Sizeof(func() {})\n\nvar v = func() {}\n"
-	got, plain, err := codeDecls("m.go", []byte(src))
+	plain := map[string]int{}
+	got, err := codeDecls("m.go", []byte(src), plain)
 	if want := map[string]int{"v": 1}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("counted %v (%v), want %v", got, err, want)
 	}

@@ -15,11 +15,11 @@ import (
 
 // codeDecls counts what a file declares that can hold code: its functions, by
 // funcKey, and its package variables whose value holds a function literal, by
-// name. plain counts its other package-level names.
-func codeDecls(name string, src []byte) (code, plain map[string]int, err error) {
+// name. It adds the other package-level names to plain (plainDecls).
+func codeDecls(name string, src []byte, plain map[string]int) (map[string]int, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	out := map[string]int{}
 	for _, d := range f.Decls {
@@ -41,13 +41,13 @@ func codeDecls(name string, src []byte) (code, plain map[string]int, err error) 
 			}
 		}
 	}
-	return out, plainDecls(f, out), nil
+	plainDecls(f, out, plain)
+	return out, nil
 }
 
-// plainDecls counts the package-level constants, types and variables of f that code
-// does not hold.
-func plainDecls(f *ast.File, code map[string]int) map[string]int {
-	out := map[string]int{}
+// plainDecls counts in out the package-level constants, types and variables of f
+// that code does not hold.
+func plainDecls(f *ast.File, code, out map[string]int) {
 	for _, d := range f.Decls {
 		g, _ := d.(*ast.GenDecl)
 		if g == nil {
@@ -68,7 +68,6 @@ func plainDecls(f *ast.File, code map[string]int) map[string]int {
 			}
 		}
 	}
-	return out
 }
 
 func holdsFuncLit(e ast.Expr) bool {
@@ -193,8 +192,8 @@ func (t *trees) baseBlobs(base string, changed []changedGo) (map[string]string, 
 // builtDecls is one version of a file: what it declares and the platforms that
 // build it (builtOn). The zero value is a file that is not there.
 type builtDecls struct {
-	decls, plain map[string]int // codeDecls
-	on           []bool
+	code, plain map[string]int // codeDecls
+	on          []bool
 }
 
 // readDecls reads one version of the file name; of says which one in an error.
@@ -202,11 +201,12 @@ func readDecls(name, of string, src []byte) (builtDecls, error) {
 	if _, read := constraintsOf(src); !read {
 		return builtDecls{}, fmt.Errorf("a build constraint of %s%s could not be read", name, of)
 	}
-	decls, plain, err := codeDecls(name, src)
+	plain := map[string]int{}
+	code, err := codeDecls(name, src, plain)
 	if err != nil {
 		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
 	}
-	return builtDecls{decls, plain, builtOn(name, src)}, nil
+	return builtDecls{code, plain, builtOn(name, src)}, nil
 }
 
 // blobDecls is readDecls of the blob id at the path name, read once for all the
@@ -295,7 +295,7 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 				}
 			}
 		}
-		note(now.decls, draft.decls, from.decls, false)
+		note(now.code, draft.code, from.code, false)
 		note(now.plain, draft.plain, from.plain, true)
 	}
 	return out, nil
