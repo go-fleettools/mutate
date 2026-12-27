@@ -217,6 +217,8 @@ func TestHeadGoneATypeThatEmbedsTheReceiverMayTakeItFromAnother(t *testing.T) {
 			"w.go embeds V beside another type that may give One"},
 		"through an alias": {map[string]string{"w.go": head + "type W struct{ V; X }\n" + uses, "v.go": "package g\n\ntype V = T\n"},
 			"w.go embeds V beside another type that may give One"},
+		"through an alias in parentheses": {map[string]string{"w.go": head + "type W struct{ V; X }\n" + uses, "v.go": "package g\n\ntype V = (T)\n"},
+			"w.go embeds V beside another type that may give One"},
 		"in a type with no name": {map[string]string{"w.go": head + "var W = struct{ T; X }{}\n\nvar _ sub.Oner = W\n"}, "w.go embeds T beside another type that may give One"},
 		"alone":                  {map[string]string{"w.go": head + "type W struct{ T }\n\nvar _ sub.U\n"}, ""},
 		"beside a plain field":   {map[string]string{"w.go": head + "type W struct{ T; x X }\n"}, ""},
@@ -457,6 +459,9 @@ func TestDraftLostFromAHeadWhoseCallsCannotBeReadIsUnread(t *testing.T) {
 // A file the tree does not hold has no known platforms: an empty file would be built
 // everywhere.
 func TestPlatformsOfAFileNotInTheTreeAreNotKnown(t *testing.T) {
+	if onlyPlatforms(nil) {
+		t.Error("an expression of no known kind asks only for platforms")
+	}
 	work := ciRepo(t)
 	ciCommit(t, work, "n.go", dvA)
 	tr := &trees{root: work}
