@@ -106,15 +106,20 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 // more of id than the head does. A guard that stood beside the lost one replaces
 // nothing, so deleting a draft guard and adding none is a removal. Only the
 // copies plain accepts count: a replacement is a guard a sweep plainly caught.
-// why says what is missing when nothing replaces it: the guard, or its verdict.
-func headReplaces(head state, held []state, graph *callGraph, moves [][2]string, fn, id string, plain func(place) bool) (why string, ok bool) {
+// on is the platforms that built the lost guard: a copy of the head that one of them
+// does not build is not counted, neither as the replacement nor as the lost guard
+// still there, for the function runs without it on that platform.
+// why says what is missing when nothing replaces it: the guard, its platforms, or
+// its verdict.
+func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, fn, id string, on []bool, plain func(place) bool) (why string, ok bool) {
+	names := headNames(graph, moves, fn)
+	head := builtWhere(all, append([]string{fn}, names...), on)
 	var had []state
 	for _, st := range held {
 		if len(st[fn][id]) > len(head[fn][id]) {
 			had = append(had, st)
 		}
 	}
-	names := headNames(graph, moves, fn)
 	for _, name := range names {
 		for other, copies := range head[name] {
 			n := mostOf(had, fn, other)
@@ -130,15 +135,35 @@ func headReplaces(head state, held []state, graph *callGraph, moves [][2]string,
 		}
 	}
 	why = noNewGuard
+	if gainsGuard(all, had, names, fn) {
+		why = newGuardNarrower
+	}
 	if gainsGuard(head, had, names, fn) {
 		why = newGuardNotCaught
 	}
 	return why, false
 }
 
+// builtWhere is the guards of head's functions names that every platform of on builds.
+func builtWhere(head state, names []string, on []bool) state {
+	out := state{}
+	for _, name := range names {
+		out[name] = map[string][]place{}
+		for id, copies := range head[name] {
+			for _, p := range copies {
+				if covers(p.on, on) {
+					out[name][id] = append(out[name][id], p)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // What headReplaces says is missing.
 const (
 	noNewGuard        = "the function stays and no new guard stands in its place"
+	newGuardNarrower  = "a new guard stands in its place, and is built on fewer platforms"
 	newGuardNotCaught = "a new guard stands in its place, and no sweep plainly caught it"
 )
 

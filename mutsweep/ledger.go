@@ -651,18 +651,19 @@ var maxLook = 200000
 type trees struct {
 	root    string
 	files   []string
-	parsed  map[string]state    // blob id, NUL, path
-	work    int                 // the git processes started
-	tip     string              // the commit of the remote's default branch
-	parents map[string][]string // of each commit the head, the base and tip do not reach
-	kept    map[string][]string // of each commit of base..HEAD
-	loose   []string            // the dropped commits (droppedCommits)
-	from    map[string]string   // commit, or the edges of a kept one -> its start
-	ups     map[string][]state  // start, NUL, file -> what upstream held there since
-	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
-	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
-	tipsOK  bool                // tips was read
-	owns    map[string]state    // dropped commit -> its tree (pushedGone reads each once)
+	parsed  map[string]state      // blob id, NUL, path
+	work    int                   // the git processes started
+	tip     string                // the commit of the remote's default branch
+	parents map[string][]string   // of each commit the head, the base and tip do not reach
+	kept    map[string][]string   // of each commit of base..HEAD
+	loose   []string              // the dropped commits (droppedCommits)
+	from    map[string]string     // commit, or the edges of a kept one -> its start
+	ups     map[string][]state    // start, NUL, file -> what upstream held there since
+	ahead   map[string]bool       // start -> upstream's base is ahead of it (cached)
+	tips    []*remoteTip          // this branch's own remote-tracking tips (see remoteTips)
+	tipsOK  bool                  // tips was read
+	owns    map[string]state      // dropped commit -> its tree (pushedGone reads each once)
+	decls   map[string]builtDecls // blob id, NUL, path (blobDecls)
 }
 
 // remoteTip is a commit a remote-tracking ref of the branch under push pointed at
@@ -1229,6 +1230,23 @@ func (t *trees) git(args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
 	}
 	return gitOut(t.root, args...)
+}
+
+// count counts one more read against maxWork.
+func (t *trees) count() error {
+	t.work++
+	if t.work > maxWork {
+		return fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	return nil
+}
+
+// blobs is gitBlobs, counted against maxWork.
+func (t *trees) blobs(ids []string) ([][]byte, error) {
+	if err := t.count(); err != nil {
+		return nil, err
+	}
+	return gitBlobs(t.root, ids)
 }
 
 // at is the state of the tree of rev.
@@ -2053,7 +2071,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				if !read {
 					// The record of these very bytes may have turned suspect since
 					// the ledger was written.
-					if blob, err := gitOut(root, "show", "--end-of-options", rev+":"+file); err == nil && !distrusted(blob) {
+					if blob, err := t.git("show", "--end-of-options", rev+":"+file); err == nil && !distrusted(blob) {
 						sum = sourceSum(file, blob)
 					}
 					sums[at] = sum
@@ -2070,7 +2088,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				a.ok, a.why = t.headGone(reads, rev, moves, g.fn)
 				if !a.ok && headSwept(head, graph, moves, g.fn, holds) {
 					var missing string
-					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, plain)
+					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, g.at.on, plain)
 					if a.why == "" {
 						a.why = missing
 					}

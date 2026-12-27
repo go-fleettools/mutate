@@ -953,10 +953,13 @@ are no part of it.
   own, in those very bytes, and either its function is gone from the head or a
   sweep of the head's own bytes holds every guard the function still has and
   one of them, plainly **caught** (caught by PANIC is not enough), replaces it:
-  a guard that was in none of the trees that held the removed one. No verdict,
+  a guard that was in none of the trees that held the removed one, and that is
+  built on every platform the removed one was. One such guard may replace
+  several removed ones: two guards merged into one are no removal. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
   in its place keeps it removed; when the head's guards are swept, the refusal
-  says which is missing, the new guard or a sweep that plainly caught it. A `caught` recorded under an exit status a
+  says which is missing, the new guard, a platform it is not built on, or a
+  sweep that plainly caught it. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked
@@ -972,10 +975,11 @@ are no part of it.
   * The replacement is judged by a sweep of the head's own bytes.
 * A function is **gone** only when nothing the head declares could be it. A
   moved or renamed function has not disappeared, so the head must hold no
-  function of the same name (any file, any receiver) and no function, or
-  variable holding a function literal, that neither the draft's tree nor the
-  base had, `init` included; a declaration of that name that already stood
-  beside it in the draft's tree does not count. A new declaration in a
+  function of the same name (any file, any receiver), no other package-level
+  declaration of that name (`var One = two`, a type, a constant), and no
+  function, or variable holding a function literal, that neither the draft's
+  tree nor the base had, `init` included; a declaration of that name that
+  already stood beside it in the draft's tree does not count. A new declaration in a
   `_test.go` file does not count either when the lost function was not in one.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.

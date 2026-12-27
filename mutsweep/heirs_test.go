@@ -106,7 +106,7 @@ func TestHeadGoneReadsTheWorkTreeForHeirs(t *testing.T) {
 
 // Code of a test file may move to any test file.
 func TestHeadGoneCountsTestFilesForALostTestFunction(t *testing.T) {
-	news := []arrival{{"x_test.go", "helper", false}}
+	news := []arrival{{file: "x_test.go", name: "helper"}}
 	if same, renamed := heirs([]string{"n.go\x00One"}, news); len(same)+len(renamed) != 0 {
 		t.Errorf("a lost package function: %v, %v", same, renamed)
 	}
@@ -315,9 +315,12 @@ func TestHeadGoneAFunctionBuiltOnMorePlatformsIsNotExcused(t *testing.T) {
 func TestCodeDeclsCountsNoConstantNorType(t *testing.T) {
 	src := "package g\n\nimport \"unsafe\"\n\ntype T struct{}\n\n" +
 		"const c = unsafe.Sizeof(func() {})\n\nvar v = func() {}\n"
-	got, err := codeDecls("m.go", []byte(src))
+	got, plain, err := codeDecls("m.go", []byte(src))
 	if want := map[string]int{"v": 1}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("counted %v (%v), want %v", got, err, want)
+	}
+	if want := map[string]int{"T": 1, "c": 1}; !maps.Equal(plain, want) {
+		t.Errorf("plain names %v, want %v", plain, want)
 	}
 }
 
@@ -385,6 +388,7 @@ func TestHeadGoneArrivalsNotReadSaysWhatWasNot(t *testing.T) {
 	}
 	repo := func(t *testing.T) string {
 		work := ciRepo(t)
+		ciCommit(t, work, "m.go", "package g\n")
 		ciPut(t, work, "m.go", two)
 		return work
 	}

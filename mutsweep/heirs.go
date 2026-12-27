@@ -15,11 +15,11 @@ import (
 
 // codeDecls counts what a file declares that can hold code: its functions, by
 // funcKey, and its package variables whose value holds a function literal, by
-// name.
-func codeDecls(name string, src []byte) (map[string]int, error) {
+// name. plain counts its other package-level names.
+func codeDecls(name string, src []byte) (code, plain map[string]int, err error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := map[string]int{}
 	for _, d := range f.Decls {
@@ -41,7 +41,34 @@ func codeDecls(name string, src []byte) (map[string]int, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, plainDecls(f, out), nil
+}
+
+// plainDecls counts the package-level constants, types and variables of f that code
+// does not hold.
+func plainDecls(f *ast.File, code map[string]int) map[string]int {
+	out := map[string]int{}
+	for _, d := range f.Decls {
+		g, _ := d.(*ast.GenDecl)
+		if g == nil {
+			continue
+		}
+		for _, spec := range g.Specs {
+			var names []*ast.Ident
+			switch s := spec.(type) {
+			case *ast.ValueSpec:
+				names = s.Names
+			case *ast.TypeSpec:
+				names = []*ast.Ident{s.Name}
+			}
+			for _, n := range names {
+				if code[n.Name] == 0 {
+					out[n.Name]++
+				}
+			}
+		}
+	}
+	return out
 }
 
 func holdsFuncLit(e ast.Expr) bool {
@@ -63,10 +90,11 @@ type headFile struct {
 
 // arrival is a declaration the head has and a draft's tree did not have in that
 // file, or did not build on every platform the head builds it on; inBase when the
-// base had it there, on those platforms.
+// base had it there, on those platforms. A plain one holds no code (plainDecls).
 type arrival struct {
 	file, name string
 	inBase     bool
+	plain      bool
 }
 
 type arrivalsRead struct {
@@ -165,8 +193,8 @@ func (t *trees) baseBlobs(base string, changed []changedGo) (map[string]string, 
 // builtDecls is one version of a file: what it declares and the platforms that
 // build it (builtOn). The zero value is a file that is not there.
 type builtDecls struct {
-	decls map[string]int
-	on    []bool
+	decls, plain map[string]int // codeDecls
+	on           []bool
 }
 
 // readDecls reads one version of the file name; of says which one in an error.
@@ -174,11 +202,29 @@ func readDecls(name, of string, src []byte) (builtDecls, error) {
 	if _, read := constraintsOf(src); !read {
 		return builtDecls{}, fmt.Errorf("a build constraint of %s%s could not be read", name, of)
 	}
-	decls, err := codeDecls(name, src)
+	decls, plain, err := codeDecls(name, src)
 	if err != nil {
 		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
 	}
-	return builtDecls{decls, builtOn(name, src)}, nil
+	return builtDecls{decls, plain, builtOn(name, src)}, nil
+}
+
+// blobDecls is readDecls of the blob id at the path name, read once for all the
+// drafts that ask.
+func (t *trees) blobDecls(name, of, id string, src []byte) (builtDecls, error) {
+	k := id + "\x00" + name
+	d, read := t.decls[k]
+	if !read {
+		var err error
+		if d, err = readDecls(name, of, src); err != nil {
+			return builtDecls{}, err
+		}
+		if t.decls == nil {
+			t.decls = map[string]builtDecls{}
+		}
+		t.decls[k] = d
+	}
+	return d, nil
 }
 
 // arrivals lists what the head declares and the tree of rev did not, or declares
@@ -196,52 +242,61 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the base could not be read: %w", err)
 	}
+	content := map[string][]byte{}
 	var ids []string
 	for _, c := range changed {
 		for _, id := range []string{c.draft, c.head, inBase[c.file]} {
-			if id != "" {
+			_, asked := content[id]
+			_, read := t.decls[id+"\x00"+c.file]
+			if id != "" && !asked && !read {
+				content[id] = nil
 				ids = append(ids, id)
 			}
 		}
 	}
-	blobs, err := gitBlobs(t.root, ids)
-	if err != nil {
-		return nil, fmt.Errorf("a file changed since the draft could not be read: %w", err)
-	}
-	content := map[string][]byte{}
-	for i, id := range ids {
-		content[id] = blobs[i]
+	if len(ids) > 0 {
+		blobs, err := t.blobs(ids)
+		if err != nil {
+			return nil, fmt.Errorf("a file changed since the draft could not be read: %w", err)
+		}
+		for i, id := range ids {
+			content[id] = blobs[i]
+		}
 	}
 	var out []arrival
 	for _, c := range changed {
-		src := content[c.head]
+		var now, draft, from builtDecls
 		if ref == "" {
-			if src, err = (source{root: t.root}).read(c.file); err != nil {
+			src, err := source{root: t.root}.read(c.file)
+			if err != nil {
 				return nil, fmt.Errorf("%s could not be read: %w", c.file, err)
 			}
-		}
-		now, err := readDecls(c.file, "", src)
-		if err != nil {
+			if now, err = readDecls(c.file, "", src); err != nil {
+				return nil, err
+			}
+		} else if now, err = t.blobDecls(c.file, "", c.head, content[c.head]); err != nil {
 			return nil, err
 		}
-		var draft, from builtDecls
 		if c.draft != "" {
-			if draft, err = readDecls(c.file, " of the draft", content[c.draft]); err != nil {
+			if draft, err = t.blobDecls(c.file, " of the draft", c.draft, content[c.draft]); err != nil {
 				return nil, err
 			}
 		}
 		if id := inBase[c.file]; id != "" {
-			if from, err = readDecls(c.file, " of the base", content[id]); err != nil {
+			if from, err = t.blobDecls(c.file, " of the base", id, content[id]); err != nil {
 				return nil, err
 			}
 		}
-		wider := !covers(draft.on, now.on)
-		for _, name := range slices.Sorted(maps.Keys(now.decls)) {
-			if now.decls[name] > draft.decls[name] || wider {
-				held := now.decls[name] <= from.decls[name] && covers(from.on, now.on)
-				out = append(out, arrival{c.file, name, held})
+		wider, inBaseToo := !covers(draft.on, now.on), covers(from.on, now.on)
+		note := func(now, draft, base map[string]int, plain bool) {
+			for _, name := range slices.Sorted(maps.Keys(now)) {
+				if now[name] > draft[name] || wider {
+					out = append(out, arrival{c.file, name, now[name] <= base[name] && inBaseToo, plain})
+				}
 			}
 		}
+		note(now.decls, draft.decls, from.decls, false)
+		note(now.plain, draft.plain, from.plain, true)
 	}
 	return out, nil
 }
@@ -286,9 +341,13 @@ func (s survival) gone() bool { return len(s.sameName) == 0 && len(s.renamed) ==
 func (t *trees) headFile(reads *headRead, file string) headFile {
 	h, read := reads.files[file]
 	if !read {
-		src, err := source{root: t.root, ref: reads.ref}.read(file)
+		src, err := []byte(nil), t.count()
+		if err == nil {
+			src, err = source{root: t.root, ref: reads.ref}.read(file)
+		}
 		if err != nil {
-			h.unread = !t.missingAt(reads.ref, file)
+			// Asking whether it is absent is one more read.
+			h.unread = t.count() != nil || !t.missingAt(reads.ref, file)
 		} else {
 			h.fns, err = funcsOf(path.Dir(file), path.Base(file), src)
 			h.unread = err != nil
@@ -363,8 +422,9 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 
 // heirs are the arrivals that could be the lost function, known by names
 // ("file\x00key"): those of its bare name, and the others the base did not have
-// either. A new declaration of a _test.go file is no rename of code that was in
-// the package, for the go tool never builds that file into it.
+// either, but for the plain ones, which hold no code to be a renamed function's. A
+// new declaration of a _test.go file is no rename of code that was in the package,
+// for the go tool never builds that file into it.
 func heirs(names []string, news []arrival) (sameName, renamed []funcRef) {
 	bare := map[string]bool{}
 	lostInTest := false
@@ -377,7 +437,7 @@ func heirs(names []string, news []arrival) (sameName, renamed []funcRef) {
 		switch {
 		case bare[bareName(a.name)]:
 			sameName = append(sameName, refOf(a.file, a.name))
-		case !a.inBase && (lostInTest || !strings.HasSuffix(a.file, "_test.go")):
+		case !a.plain && !a.inBase && (lostInTest || !strings.HasSuffix(a.file, "_test.go")):
 			renamed = append(renamed, refOf(a.file, a.name))
 		}
 	}
