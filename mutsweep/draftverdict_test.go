@@ -480,6 +480,7 @@ func dvReplaced(t *testing.T, draft, head string, sweeps func(work string)) []st
 // removed, whatever was found of another copy of the same text.
 func TestAnUnaskedTwinDoesNotShareItsSiblingsCaughtVerdict(t *testing.T) {
 	const gone = "n.go:One  if with == nil"
+	const unswept = "  (its sweep does not excuse it: no sweep plainly caught it as committed in "
 	const guardText = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
 	const edited = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
 	// The same text in two functions of one file.
@@ -493,16 +494,25 @@ func TestAnUnaskedTwinDoesNotShareItsSiblingsCaughtVerdict(t *testing.T) {
 		asked       []result
 		want        []string
 	}{
-		// The report names a function's lost text once, however many copies went.
-		"only the first twin asked":    {dvTwin, dvB, []result{dvAt(6, caught)}, []string{gone}},
-		"only the second twin asked":   {dvTwin, dvB, []result{dvAt(9, caught)}, []string{gone}},
+		// The report names a function's lost text once, however many copies went. It
+		// gives a reason only for a guard some sweep caught.
+		"only the first twin asked":    {dvTwin, dvB, []result{dvAt(6, caught)}, []string{gone + unswept}},
+		"only the second twin asked":   {dvTwin, dvB, []result{dvAt(9, caught)}, []string{gone + unswept}},
 		"the other function not asked": {twoFns, twoHeads, []result{dvAt(6, caught)}, []string{"n.go:Two  if with == nil"}},
 		"each function asked":          {twoFns, twoHeads, []result{dvAt(6, caught), dvAt(13, caught)}, nil},
 		"one line, a survivor before a caught": {oneLine, dvB,
 			[]result{dvAt(6, survived), dvAt(6, caught)}, []string{gone}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := dvReplaced(t, tc.draft, tc.head, func(work string) { dvAsk(t, work, tc.draft, tc.asked...) })
+			var got []string
+			for _, line := range dvReplaced(t, tc.draft, tc.head, func(work string) { dvAsk(t, work, tc.draft, tc.asked...) }) {
+				// The commit's name changes from run to run.
+				lost, _, found := strings.Cut(line, unswept)
+				if found {
+					lost += unswept
+				}
+				got = append(got, lost)
+			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("removed %q, want %q", got, tc.want)
 			}
