@@ -435,7 +435,7 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 	if !s.gone() {
 		return s
 	}
-	on, err := t.platformsAt(old, fn)
+	on, err := t.heldOn(old, names)
 	if err != nil {
 		s.unread = err.Error()
 		return s
@@ -451,6 +451,28 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 	}
 	s.named = n.why
 	return s
+}
+
+// heldOn is the platforms the tree rev builds a function on, known by names
+// ("file\x00key"): those of every file that holds it there under one of them, for a
+// file it had left by then, or had not reached, says nothing of where it was built. It
+// is nil, not known, when platformsAt does not know those of one, or none holds it.
+func (t *trees) heldOn(rev string, names []string) (on []bool, err error) {
+	reads := newHeadRead(rev, "")
+	for _, name := range names {
+		if t.absentUnder(reads, []string{name}) {
+			continue
+		}
+		at, err := t.platformsAt(rev, name)
+		if err != nil {
+			return nil, err
+		}
+		if at == nil {
+			return nil, nil
+		}
+		on = builtByEither(on, at)
+	}
+	return on, nil
 }
 
 // platformsAt is platformsOf for the file of fn ("file\x00key") in the tree rev; nil
@@ -542,8 +564,119 @@ func (t *trees) stillNamed(h *headRead, names []string, on []bool) (string, erro
 		if at != "" {
 			return "the function may live on: " + lost.recv + " of " + at + " may take " + lost.name + " from another type", nil
 		}
+		at, err = t.embeddedBeside(h.ref, dir, lost, on)
+		if err != nil {
+			return "", err
+		}
+		if at != "" {
+			return "the function may live on: " + at + " beside another type that may give " + lost.name, nil
+		}
 	}
 	return "", nil
+}
+
+// embeddedBeside says which file of ref has a struct that embeds the receiver of lost,
+// a method of the package in dir, beside another type that may have a method of that
+// name: the struct had the method from the receiver, and has it from the other type
+// now, though nothing names it. A type that embeds the receiver alone, or is another
+// name for it, is looked for in its turn. Types are told by name: one of another
+// package that has the same name counts, where it is written pkg.Name.
+func (t *trees) embeddedBeside(ref, dir string, lost funcRef, on []bool) (string, error) {
+	type named struct{ dir, name string }
+	from := []named{{dir, lost.recv}}
+	for i := 0; i < len(from); i++ {
+		of, in := from[i], ""
+		// fileWhere asks for a file's name, then for its syntax.
+		every := func(file string) bool {
+			in = path.Dir(file)
+			return true
+		}
+		at, err := t.fileWhere(ref, of.name, on, every, func(f *ast.File) bool {
+			carriers, beside := embedsOf(f, of.name, in == of.dir, lost.name)
+			for _, name := range carriers {
+				if n := (named{in, name}); !slices.Contains(from, n) {
+					from = append(from, n)
+				}
+			}
+			return beside
+		})
+		if err != nil {
+			return "", err
+		}
+		if at != "" {
+			return at + " embeds " + of.name, nil
+		}
+	}
+	return "", nil
+}
+
+// embedsOf lists the types of f that have the methods of the type name by embedding it
+// or by being it, and says whether a struct of f embeds it beside a type that may have
+// a method called method. The bare name is that type in its own package, which own
+// says f is of, and under a dot import.
+func embedsOf(f *ast.File, name string, own bool, method string) (carriers []string, beside bool) {
+	for _, i := range f.Imports {
+		own = own || i.Name != nil && i.Name.Name == "."
+	}
+	is := func(e ast.Expr) bool {
+		switch e := bareType(e).(type) {
+		case *ast.Ident:
+			return own && e.Name == name
+		case *ast.SelectorExpr:
+			return e.Sel.Name == name
+		}
+		return false
+	}
+	embeds := func(e ast.Expr) bool {
+		s, _ := e.(*ast.StructType)
+		return s != nil && slices.ContainsFunc(s.Fields.List, func(f *ast.Field) bool { return len(f.Names) == 0 && is(f.Type) })
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.TypeSpec:
+			if e := bareType(n.Type); is(e) || embeds(e) {
+				carriers = append(carriers, n.Name.Name)
+			}
+		case *ast.StructType:
+			beside = beside || embeds(n) && slices.ContainsFunc(n.Fields.List, func(f *ast.Field) bool {
+				return len(f.Names) == 0 && !is(f.Type) && mayGive(f.Type, method, true)
+			})
+		}
+		return true
+	})
+	return carriers, beside
+}
+
+// bareType is e without what does not change whose methods it has: parentheses, a
+// pointer, and the arguments of a generic type.
+func bareType(e ast.Expr) ast.Expr {
+	for {
+		switch x := e.(type) {
+		case *ast.ParenExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.IndexListExpr:
+			e = x.X
+		default:
+			return e
+		}
+	}
+}
+
+// mayGive says whether a type that embeds e, or is defined from it, may have a method
+// called method from it. What a type has is not looked up: any named one may, but for
+// the basic types, and those of another package when foreign is false.
+func mayGive(e ast.Expr, method string, foreign bool) bool {
+	switch e := bareType(e).(type) {
+	case *ast.Ident:
+		return types.Universe.Lookup(e.Name) == nil || e.Name == "error" && method == "Error"
+	case *ast.SelectorExpr:
+		return foreign
+	}
+	return false
 }
 
 // fileNaming is the first .go file of ref that in accepts, built on a platform of on,
@@ -628,20 +761,7 @@ func apart(a, b []bool) bool {
 // What a type of another package has is not looked up; a name that is not exported
 // is never had from there.
 func promotes(f *ast.File, recv, name string) bool {
-	from := func(e ast.Expr) bool {
-		if star, ok := e.(*ast.StarExpr); ok {
-			e = star.X
-		}
-		switch e := ast.Unparen(e).(type) {
-		case *ast.Ident:
-			return types.Universe.Lookup(e.Name) == nil
-		case *ast.SelectorExpr:
-			return ast.IsExported(name)
-		case *ast.IndexExpr, *ast.IndexListExpr:
-			return true
-		}
-		return false
-	}
+	from := func(e ast.Expr) bool { return mayGive(e, name, ast.IsExported(name)) }
 	embeds := func(l *ast.FieldList) bool {
 		return slices.ContainsFunc(l.List, func(f *ast.Field) bool { return len(f.Names) == 0 && from(f.Type) })
 	}

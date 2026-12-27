@@ -993,9 +993,16 @@ are no part of it.
     function (a dot import, a method promoted from an embedded type), so a file
     this push changed that still names it, comments aside, keeps the guard
     removed (`m.go still names One`). So does a lost method whose receiver takes
-    methods from elsewhere: an embedded type, or an alias. A file the push left
-    alone counts only when the base already named the function in that
-    directory, and a file that shares no platform with the lost one never does.
+    methods from elsewhere: an embedded type, or an alias. And so does one whose
+    receiver is embedded, directly or through other types, in a struct of the
+    head beside another type that may have a method of that name: the other
+    type's is the one now reached (`w.go embeds T beside another type that may
+    give One`). Whether it does have one is not looked up: any type may but the
+    basic ones, so embed the receiver alone, or sweep a replacement.
+  * A file the push left alone counts for a name it holds only when the base
+    already named the function in that directory. A file that shares no platform
+    with the lost function never counts; those platforms are read from the file
+    that held it in the draft's own tree, whatever name it had then.
   * Not looked at: what another module calls or declares.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.

@@ -27,6 +27,12 @@ func evCommit(t *testing.T, work string, files map[string]string) {
 // is "".
 func evWant(t *testing.T, work, said string) {
 	t.Helper()
+	evWantOf(t, work, hrLost, said)
+}
+
+// evWantOf is evWant for another lost function.
+func evWantOf(t *testing.T, work, lost, said string) {
+	t.Helper()
 	got := removedOf(judged(t, work))
 	if said == "" {
 		if len(got) != 0 {
@@ -35,9 +41,9 @@ func evWant(t *testing.T, work, said string) {
 		return
 	}
 	if len(got) == 0 || !slices.ContainsFunc(got, func(r string) bool {
-		return strings.HasPrefix(r, hrLost) && strings.Contains(r, said)
+		return strings.HasPrefix(r, lost) && strings.Contains(r, said)
 	}) {
-		t.Errorf("removed %q, want %q saying %q", got, hrLost, said)
+		t.Errorf("removed %q, want %q saying %q", got, lost, said)
 	}
 }
 
@@ -58,9 +64,9 @@ func TestDraftReplacementCoversThePlatformsOfEveryVersion(t *testing.T) {
 		head   map[string]string
 		said   string
 	}{
-		"narrow, then wide": {[]map[string]string{narrow, widened}, split, " "},
-		"wide, then narrow": {[]map[string]string{wide, narrow}, split, " "},
-		"wide":              {[]map[string]string{wide}, split, " "},
+		"narrow, then wide": {[]map[string]string{narrow, widened}, split, newGuardNarrower},
+		"wide, then narrow": {[]map[string]string{wide, narrow}, split, newGuardNarrower},
+		"wide":              {[]map[string]string{wide}, split, newGuardNarrower},
 		"narrow":            {[]map[string]string{narrow}, map[string]string{"n.go": evLinux + dvB}, ""},
 		"replaced as wide":  {[]map[string]string{narrow, widened}, map[string]string{"n.go": dvB}, ""},
 	} {
@@ -127,10 +133,11 @@ func TestDraftAChainDoesNotHideAVersionThatSurvived(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		first verdict
-		said  string
+		want  []string
 	}{
-		"survived": {survived, " "},
-		"caught":   {caught, ""},
+		// No sweep ever caught it: there is no excuse to give the reason of.
+		"survived": {survived, []string{hrLost}},
+		"caught":   {caught, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := ciRepo(t)
@@ -141,7 +148,9 @@ func TestDraftAChainDoesNotHideAVersionThatSurvived(t *testing.T) {
 			ciCommit(t, work, "n.go", dvB)
 			dvSweep(t, work, "n.go", dvB, caught)
 			ciClean(t, "n.go", dvB)
-			evWant(t, work, tc.said)
+			if got := removedOf(judged(t, work)); !slices.Equal(got, tc.want) {
+				t.Errorf("removed %q, want %q", got, tc.want)
+			}
 		})
 	}
 }
@@ -159,18 +168,18 @@ func TestHeadGoneTheNameStillReachesAnother(t *testing.T) {
 	for name, tc := range map[string]struct {
 		base, draft map[string]string
 		head        map[string]string
-		refused     bool
+		lost, said  string
 	}{
-		"T embeds U":              {nil, map[string]string{"u.go": u, "t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty, "t.go": "package g\n\ntype T struct{ U }\n"}, true},
-		"T becomes U":             {nil, map[string]string{"u.go": u, "t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty, "t.go": "package g\n\ntype T = U\n"}, true},
-		"T embedded U all along":  {nil, map[string]string{"u.go": u, "t.go": "package g\n\ntype T struct{ *U }\n", "n.go": method}, map[string]string{"n.go": hrEmpty}, true},
-		"T has no other":          {nil, map[string]string{"t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty}, false},
-		"a dot import":            {map[string]string{"sub/s.go": sub}, map[string]string{"n.go": dvA}, map[string]string{"n.go": "package g\n\nimport . \"g/sub\"\n\nvar _ = One(nil)\n"}, true},
-		"a call left":             {nil, map[string]string{"n.go": dvA}, map[string]string{"n.go": hrEmpty, "m.go": calls}, true},
-		"a call it is not beside": {nil, map[string]string{"n.go": evLinux + dvA}, map[string]string{"n.go": hrEmpty, "m.go": evOther + calls}, false},
-		"a call a tag may add":    {nil, map[string]string{"n.go": evLinux + dvA}, map[string]string{"n.go": hrEmpty, "m.go": "//go:build !linux || extra\n\n" + calls}, true},
-		"as the base has it":      {map[string]string{"sub/s.go": sub}, map[string]string{"n.go": dvA}, map[string]string{"n.go": hrEmpty}, false},
-		"in a comment":            {nil, map[string]string{"n.go": dvA}, map[string]string{"n.go": "package g\n\n// One is gone.\n"}, false},
+		"T embeds U":              {nil, map[string]string{"u.go": u, "t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty, "t.go": "package g\n\ntype T struct{ U }\n"}, "n.go:T.One", "still names One"},
+		"T becomes U":             {nil, map[string]string{"u.go": u, "t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty, "t.go": "package g\n\ntype T = U\n"}, "n.go:T.One", "still names One"},
+		"T embedded U all along":  {nil, map[string]string{"u.go": u, "t.go": "package g\n\ntype T struct{ *U }\n", "n.go": method}, map[string]string{"n.go": hrEmpty}, "n.go:T.One", "still names One"},
+		"T has no other":          {nil, map[string]string{"t.go": plain, "n.go": method}, map[string]string{"n.go": hrEmpty}, "", ""},
+		"a dot import":            {map[string]string{"sub/s.go": sub}, map[string]string{"n.go": dvA}, map[string]string{"n.go": "package g\n\nimport . \"g/sub\"\n\nvar _ = One(nil)\n"}, "n.go:One", "n.go still names One"},
+		"a call left":             {nil, map[string]string{"n.go": dvA}, map[string]string{"n.go": hrEmpty, "m.go": calls}, "n.go:One", "m.go still names One"},
+		"a call it is not beside": {nil, map[string]string{"n.go": evLinux + dvA}, map[string]string{"n.go": hrEmpty, "m.go": evOther + calls}, "", ""},
+		"a call a tag may add":    {nil, map[string]string{"n.go": evLinux + dvA}, map[string]string{"n.go": hrEmpty, "m.go": "//go:build !linux || extra\n\n" + calls}, "n.go:One", "m.go still names One"},
+		"as the base has it":      {map[string]string{"sub/s.go": sub}, map[string]string{"n.go": dvA}, map[string]string{"n.go": hrEmpty}, "", ""},
+		"in a comment":            {nil, map[string]string{"n.go": dvA}, map[string]string{"n.go": "package g\n\n// One is gone.\n"}, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var work string
@@ -182,10 +191,96 @@ func TestHeadGoneTheNameStillReachesAnother(t *testing.T) {
 			}
 			dvSweep(t, work, "n.go", tc.draft["n.go"], caught)
 			evCommit(t, work, tc.head)
-			got := removedOf(judged(t, work))
-			if (len(got) != 0) != tc.refused {
-				t.Errorf("removed %q, want refused %v", got, tc.refused)
+			evWantOf(t, work, tc.lost, tc.said)
+		})
+	}
+}
+
+// A type that embeds the lost method's receiver had the method from it, and may have it
+// from another type once it is deleted, though no file of the head names the method.
+func TestHeadGoneATypeThatEmbedsTheReceiverMayTakeItFromAnother(t *testing.T) {
+	const (
+		sub  = "package sub\n\ntype Oner interface{ One(*int) error }\n\ntype U struct{}\n\nfunc (U) One(with *int) error { return nil }\n"
+		head = "package g\n\nimport \"g/sub\"\n\ntype T struct{}\n\ntype X struct{ sub.U }\n\n"
+		uses = "\nvar _ sub.Oner = W{}\n"
+	)
+	method := strings.Replace(dvA, "func One(", "func (T) One(", 1)
+	pkg := strings.Replace(method, "package g\n", "package p\n", 1)
+	for name, tc := range map[string]struct {
+		files map[string]string
+		said  string
+	}{
+		"beside another":       {map[string]string{"w.go": head + "type W struct{ T; X }\n" + uses}, "w.go embeds T beside another type that may give One"},
+		"by pointer":           {map[string]string{"w.go": head + "type W struct{ *T; *X }\n" + uses}, "w.go embeds T beside another type that may give One"},
+		"beside its package's": {map[string]string{"w.go": head + "type W struct{ T; in }\n\ntype in struct{ X }\n" + uses}, "w.go embeds T beside another type that may give One"},
+		"two types out": {map[string]string{"w.go": head + "type W struct{ V; X }\n" + uses, "v.go": "package g\n\ntype V struct{ T }\n"},
+			"w.go embeds V beside another type that may give One"},
+		"through an alias": {map[string]string{"w.go": head + "type W struct{ V; X }\n" + uses, "v.go": "package g\n\ntype V = T\n"},
+			"w.go embeds V beside another type that may give One"},
+		"in a type with no name": {map[string]string{"w.go": head + "var W = struct{ T; X }{}\n\nvar _ sub.Oner = W\n"}, "w.go embeds T beside another type that may give One"},
+		"alone":                  {map[string]string{"w.go": head + "type W struct{ T }\n\nvar _ sub.U\n"}, ""},
+		"beside a plain field":   {map[string]string{"w.go": head + "type W struct{ T; x X }\n"}, ""},
+		"beside a basic type":    {map[string]string{"w.go": head + "type W struct{ T; int }\n"}, ""},
+		"not where it was built": {map[string]string{"t.go": "package g\n\ntype T struct{}\n", "n.go": evLinux + method, "w.go": evOther + strings.Replace(head, "type T struct{}\n", "", 1) + "type W struct{ T; X }\n"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			draft := map[string]string{"n.go": method}
+			for file, src := range tc.files {
+				draft[file] = src
 			}
+			work := removalRepo(t, map[string]string{"sub/s.go": sub}, draft)
+			dvSweep(t, work, "n.go", draft["n.go"], caught)
+			evCommit(t, work, map[string]string{"n.go": hrEmpty})
+			evWantOf(t, work, "n.go:T.One", tc.said)
+		})
+	}
+	for name, tc := range map[string]struct{ file, src, said string }{
+		"in another package": {"w.go", "package g\n\nimport (\n\t\"g/p\"\n\t\"g/sub\"\n)\n\ntype W struct {\n\tp.T\n\tsub.U\n}\n",
+			"w.go embeds T beside another type that may give One"},
+		"in another package, dot imported": {"w.go", "package g\n\nimport (\n\t. \"g/p\"\n\t\"g/sub\"\n)\n\ntype W struct {\n\tT\n\tsub.U\n}\n",
+			"w.go embeds T beside another type that may give One"},
+		"another package's own T": {"w.go", "package g\n\nimport \"g/sub\"\n\ntype T struct{}\n\ntype W struct {\n\tT\n\tsub.U\n}\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{"sub/s.go": sub}, map[string]string{
+				"p/n.go": pkg, "p/t.go": "package p\n\ntype T struct{}\n", tc.file: tc.src,
+			})
+			dvSweep(t, work, "p/n.go", pkg, caught)
+			evCommit(t, work, map[string]string{"p/n.go": "package p\n"})
+			evWantOf(t, work, "p/n.go:T.One", tc.said)
+		})
+	}
+}
+
+// The platforms of a version are those of the file that held the function in it, not
+// those of the file it was first in.
+func TestHeadGoneAMovedFunctionIsJudgedWhereItWas(t *testing.T) {
+	const (
+		sub   = "package sub\n\nfunc One(with *int) error { return nil }\n"
+		win   = "//go:build windows\n\n"
+		calls = "var _ = One(nil)\n"
+	)
+	for name, tc := range map[string]struct {
+		left, on string
+		moved    string
+		said     string
+	}{
+		"to a wider file":                 {evLinux + hrEmpty, win, dvA, "m.go still names One"},
+		"to a wider file, the first gone": {"", win, dvA, "m.go still names One"},
+		"to a wider file, called by all":  {evLinux + hrEmpty, "", dvA, "m.go still names One"},
+		"to one as narrow":                {evLinux + hrEmpty, win, evLinux + dvA, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := removalRepo(t, map[string]string{"sub/s.go": sub}, map[string]string{"n.go": evLinux + dvA})
+			dvSweep(t, work, "n.go", evLinux+dvA, caught)
+			own := calls
+			if tc.said == "" {
+				own = ""
+			}
+			evCommit(t, work, map[string]string{"n.go": tc.left, "b.go": tc.moved, "m.go": tc.on + "package g\n\n" + own})
+			dvSweep(t, work, "b.go", tc.moved, caught)
+			evCommit(t, work, map[string]string{"b.go": hrEmpty, "m.go": tc.on + "package g\n\nimport . \"g/sub\"\n\n" + calls})
+			evWant(t, work, tc.said)
 		})
 	}
 }
@@ -203,7 +298,10 @@ func TestPromotesReadsWhereATypeTakesItsMethodsFrom(t *testing.T) {
 		{"type T struct{ U[int, string] }", "One", true},
 		{"type T struct{ p.U }", "One", true},
 		{"type T struct{ p.U }", "one", false},
+		{"type T struct{ p.U[int] }", "One", true},
 		{"type T struct{ error }", "One", false},
+		{"type T struct{ error }", "Error", true},
+		{"type T error", "Error", true},
 		{"type T = U", "One", true},
 		{"type T U", "One", true},
 		{"type T (U)", "One", true},
@@ -251,25 +349,33 @@ func TestPlatformsAreKnownOnlyWhenNoTagIsLeftOpen(t *testing.T) {
 
 // What the name scan cannot read or has no budget for is no absence.
 func TestHeadGoneANameScanCutShortIsNotAnAbsence(t *testing.T) {
-	work := ciRepo(t)
-	ciCommit(t, work, "n.go", dvA)
-	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
-	ciCommit(t, work, "n.go", hrEmpty)
-	_, base, err := baseOf(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := &trees{root: work}
-	if s := tr.funcGone(newHeadRead("HEAD", base), rev, nil, "n.go\x00One"); !s.gone() {
-		t.Fatalf("whole: %+v", s)
-	}
-	used := tr.work
-	t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
-	for budget := range used {
-		maxWork = budget
-		if s := (&trees{root: work}).funcGone(newHeadRead("HEAD", base), rev, nil, "n.go\x00One"); s.gone() || s.unread == "" {
-			t.Errorf("%d reads of %d: %+v", budget, used, s)
-		}
+	const typed = "package g\n\ntype T struct{}\n\ntype W struct{ T }\n\ntype X struct{ W }\n"
+	for name, tc := range map[string]struct{ held, left, fn string }{
+		"a function": {dvA, hrEmpty, "One"},
+		"a method":   {typed + "\nfunc (T) One() {}\n", typed, "T.One"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			ciCommit(t, work, "n.go", tc.held)
+			rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+			ciCommit(t, work, "n.go", tc.left)
+			_, base, err := baseOf(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := &trees{root: work}
+			if s := tr.funcGone(newHeadRead("HEAD", base), rev, nil, "n.go\x00"+tc.fn); !s.gone() {
+				t.Fatalf("whole: %+v", s)
+			}
+			used := tr.work
+			t.Cleanup(func(old int) func() { return func() { maxWork = old } }(maxWork))
+			for budget := range used {
+				maxWork = budget
+				if s := (&trees{root: work}).funcGone(newHeadRead("HEAD", base), rev, nil, "n.go\x00"+tc.fn); s.gone() || s.unread == "" {
+					t.Errorf("%d reads of %d: %+v", budget, used, s)
+				}
+			}
+		})
 	}
 }
 
@@ -286,6 +392,8 @@ func TestHeadGoneEveryStepOfTheNameScanAnswers(t *testing.T) {
 		"the head is not there":     {"t.go", "package g\n\ntype T struct{}\n", "absent", "T.One", "", "the head could not be read: "},
 		"the type embeds another":   {"t.go", "package g\n\nimport \"sync\"\n\ntype T struct{ sync.Mutex }\n", "HEAD", "T.Lock", "T of t.go may take Lock", ""},
 		"the type embeds, not this": {"t.go", "package g\n\nimport \"sync\"\n\ntype V struct{ sync.Mutex }\n\ntype T struct{}\n", "HEAD", "T.Lock", "", ""},
+		"another embeds the type":   {"t.go", "package g\n\ntype T struct{}\n\ntype W struct {\n\tT\n\tU\n}\n", "HEAD", "T.One", "t.go embeds T beside another type that may give One", ""},
+		"what may, does not parse":  {"h/bad.go", "package h\n\ntype W struct {\n\tg.T\n", "HEAD", "T.One", "", "h/bad.go could not be parsed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := removalRepo(t, map[string]string{tc.file: tc.src}, map[string]string{"n.go": hrEmpty})
@@ -357,6 +465,19 @@ func TestPlatformsOfAFileNotInTheTreeAreNotKnown(t *testing.T) {
 	}
 	if on, err := tr.platformsAt("HEAD", "absent.go\x00One"); err != nil || on != nil {
 		t.Errorf("absent.go: %v, %v", on, err)
+	}
+	if on, err := tr.heldOn("HEAD", []string{"absent.go\x00One", "n.go\x00One"}); err != nil || on == nil {
+		t.Errorf("n.go, once absent.go: %v, %v", on, err)
+	}
+	if on, err := tr.heldOn("HEAD", []string{"absent.go\x00One"}); err != nil || on != nil {
+		t.Errorf("held by none: %v, %v", on, err)
+	}
+	// Held by two files, it is built where either is: not known for one, not known.
+	ciCommit(t, work, "mine.go", "//go:build mine\n\n"+dvA)
+	for _, names := range [][]string{{"n.go\x00One", "mine.go\x00One"}, {"mine.go\x00One", "n.go\x00One"}} {
+		if on, err := tr.heldOn("HEAD", names); err != nil || on != nil {
+			t.Errorf("%q: %v, %v", names, on, err)
+		}
 	}
 }
 
