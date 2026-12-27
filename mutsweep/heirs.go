@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"path"
 	"slices"
@@ -107,10 +109,18 @@ type headRead struct {
 	ref, base string // ref "" is the working tree
 	files     map[string]headFile
 	news      map[string]arrivalsRead // by the draft's commit
+	named     map[string]namedRead    // by the lost function's names
+	changed   map[string]bool         // the files not as the base has them; nil until read
+}
+
+// namedRead is what stillNamed said.
+type namedRead struct {
+	why string
+	err error
 }
 
 func newHeadRead(ref, base string) *headRead {
-	return &headRead{ref: ref, base: base, files: map[string]headFile{}, news: map[string]arrivalsRead{}}
+	return &headRead{ref: ref, base: base, files: map[string]headFile{}, news: map[string]arrivalsRead{}, named: map[string]namedRead{}}
 }
 
 // changedGo is one .go file of the head that differs from a draft's tree. A blob
@@ -333,9 +343,14 @@ type survival struct {
 	unread string
 	// inPlace: one of sameName is under a name the function had.
 	inPlace bool
+	// named says what of the head still gives its name a meaning, though nothing
+	// above declares it anew (stillNamed). Asked only when all the above is empty.
+	named string
 }
 
-func (s survival) gone() bool { return len(s.sameName) == 0 && len(s.renamed) == 0 && s.unread == "" }
+func (s survival) gone() bool {
+	return len(s.sameName) == 0 && len(s.renamed) == 0 && s.unread == "" && s.named == ""
+}
 
 // headFile reads one file of the head, once.
 func (t *trees) headFile(reads *headRead, file string) headFile {
@@ -417,7 +432,236 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 		}
 	}
 	s.renamed = renamed
+	if !s.gone() {
+		return s
+	}
+	on, err := t.platformsAt(old, fn)
+	if err != nil {
+		s.unread = err.Error()
+		return s
+	}
+	key := fmt.Sprint(strings.Join(names, "\x01"), on)
+	n, read := h.named[key]
+	if !read {
+		n.why, n.err = t.stillNamed(h, names, on)
+		h.named[key] = n
+	}
+	if n.err != nil {
+		s.unread = n.err.Error()
+	}
+	s.named = n.why
 	return s
+}
+
+// platformsAt is platformsOf for the file of fn ("file\x00key") in the tree rev; nil
+// when that tree has no such file.
+func (t *trees) platformsAt(rev, fn string) ([]bool, error) {
+	file, _, _ := strings.Cut(fn, "\x00")
+	if err := t.count(); err != nil {
+		return nil, err
+	}
+	src, err := source{root: t.root, ref: rev}.read(file)
+	if err != nil {
+		return nil, nil
+	}
+	return platformsOf(file, src), nil
+}
+
+// platformsOf is builtOn for a file whose constraints speak of platforms alone. It is
+// nil, not known, for one that holds a tag a build may be given (-tags), or a
+// constraint that does not parse: where such a file is built is not in its text.
+func platformsOf(file string, src []byte) []bool {
+	exprs, read := constraintsOf(src)
+	for _, x := range exprs {
+		read = read && onlyPlatforms(x)
+	}
+	if !read {
+		return nil
+	}
+	return builtOn(file, src)
+}
+
+// onlyPlatforms says whether every tag of x is one builtOn decides.
+func onlyPlatforms(x constraint.Expr) bool {
+	switch x := x.(type) {
+	case *constraint.NotExpr:
+		return onlyPlatforms(x.X)
+	case *constraint.AndExpr:
+		return onlyPlatforms(x.X) && onlyPlatforms(x.Y)
+	case *constraint.OrExpr:
+		return onlyPlatforms(x.X) && onlyPlatforms(x.Y)
+	case *constraint.TagExpr:
+		return x.Tag == "unix" || x.Tag == "cgo" || slices.Contains(buildOS, x.Tag) || slices.Contains(buildArch, x.Tag)
+	}
+	return false
+}
+
+// stillNamed says which file of the head may still reach a function of the lost
+// one's name, though the head declares none anew: through a call, a declaration that
+// already stood beside it, a dot import, or a receiver type that takes methods from
+// another (promotes). names are the lost function's ("file\x00key"). It is "" when
+// there is none.
+//
+// A file the push left as the base has it counts only when the base's own package
+// named the function: otherwise what it names is what it named before the push. One
+// built on no platform of on never counts: the function was not there to be named.
+func (t *trees) stillNamed(h *headRead, names []string, on []bool) (string, error) {
+	for _, name := range names {
+		file, key, _ := strings.Cut(name, "\x00")
+		dir, lost := path.Dir(file), refOf(file, key)
+		known, err := t.fileNaming(h.base, lost.name, nil, func(f string) bool { return path.Dir(f) == dir })
+		if err != nil {
+			return "", err
+		}
+		if known == "" && h.changed == nil {
+			list, err := t.changedSince(h.base, h.ref)
+			if err != nil {
+				return "", fmt.Errorf("the head could not be read: %w", err)
+			}
+			h.changed = map[string]bool{}
+			for _, c := range list {
+				h.changed[c.file] = true
+			}
+		}
+		at, err := t.fileNaming(h.ref, lost.name, on, func(f string) bool { return known != "" || h.changed[f] })
+		if err != nil {
+			return "", err
+		}
+		if at != "" {
+			return "the function may live on: " + at + " still names " + lost.name, nil
+		}
+		if lost.recv == "" {
+			continue
+		}
+		at, err = t.fileWhere(h.ref, lost.recv, on, func(f string) bool { return path.Dir(f) == dir }, func(f *ast.File) bool {
+			return promotes(f, lost.recv, lost.name)
+		})
+		if err != nil {
+			return "", err
+		}
+		if at != "" {
+			return "the function may live on: " + lost.recv + " of " + at + " may take " + lost.name + " from another type", nil
+		}
+	}
+	return "", nil
+}
+
+// fileNaming is the first .go file of ref that in accepts, built on a platform of on,
+// that holds name as an identifier, or "".
+func (t *trees) fileNaming(ref, name string, on []bool, in func(file string) bool) (string, error) {
+	return t.fileWhere(ref, name, on, in, func(f *ast.File) bool {
+		found := false
+		ast.Inspect(f, func(n ast.Node) bool {
+			id, _ := n.(*ast.Ident)
+			found = found || id != nil && id != f.Name && id.Name == name
+			return !found
+		})
+		return found
+	})
+}
+
+// fileWhere is the first .go file of ref ("" is the working tree) that in accepts,
+// whose text holds the word, that a platform of on builds and whose syntax is accepts,
+// or "". A nil on, or a file whose own platforms are not known, asks nothing of them.
+// A file that cannot be read or parsed is an error, never a file passed over.
+func (t *trees) fileWhere(ref, word string, on []bool, in func(file string) bool, is func(*ast.File) bool) (string, error) {
+	args := []string{"grep", "-l", "-z", "-a", "-w", "-F", "--full-name", "--no-color", "--no-recurse-submodules"}
+	if ref == "" {
+		args = append(args, "--untracked")
+	}
+	args = append(args, "-e", word)
+	if ref != "" {
+		args = append(args, ref)
+	}
+	out, err := t.git(append(args, "--", "*.go")...)
+	if err != nil {
+		// git grep that finds nothing exits 1 and says nothing; one that could not
+		// read a file says so.
+		if strings.HasSuffix(err.Error(), ": exit status 1: ") {
+			return "", nil
+		}
+		return "", fmt.Errorf("the files that name %s could not be listed: %w", word, err)
+	}
+	for _, file := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if ref != "" {
+			file = strings.TrimPrefix(file, ref+":")
+		}
+		if !in(file) {
+			continue
+		}
+		if err := t.count(); err != nil {
+			return "", err
+		}
+		src, err := source{root: t.root, ref: ref}.read(file)
+		if err != nil {
+			return "", fmt.Errorf("%s could not be read: %w", file, err)
+		}
+		if apart(on, platformsOf(file, src)) {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		if err != nil {
+			return "", fmt.Errorf("%s could not be parsed", file)
+		}
+		if is(f) {
+			return file, nil
+		}
+	}
+	return "", nil
+}
+
+// apart says whether a and b, both known, have no platform in common.
+func apart(a, b []bool) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	for i := range a {
+		if a[i] && b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// promotes says whether f declares the type recv so that it may have a method name it
+// does not declare: an alias, a type defined from another, or one that embeds a type.
+// What a type of another package has is not looked up; a name that is not exported
+// is never had from there.
+func promotes(f *ast.File, recv, name string) bool {
+	from := func(e ast.Expr) bool {
+		if star, ok := e.(*ast.StarExpr); ok {
+			e = star.X
+		}
+		switch e := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			return types.Universe.Lookup(e.Name) == nil
+		case *ast.SelectorExpr:
+			return ast.IsExported(name)
+		case *ast.IndexExpr, *ast.IndexListExpr:
+			return true
+		}
+		return false
+	}
+	embeds := func(l *ast.FieldList) bool {
+		return slices.ContainsFunc(l.List, func(f *ast.Field) bool { return len(f.Names) == 0 && from(f.Type) })
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		s, _ := n.(*ast.TypeSpec)
+		if s == nil || s.Name.Name != recv {
+			return true
+		}
+		switch e := ast.Unparen(s.Type).(type) {
+		case *ast.StructType:
+			found = found || embeds(e.Fields)
+		case *ast.InterfaceType:
+			found = found || embeds(e.Methods)
+		default:
+			found = found || from(e)
+		}
+		return true
+	})
+	return found
 }
 
 // heirs are the arrivals that could be the lost function, known by names

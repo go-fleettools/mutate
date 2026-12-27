@@ -86,6 +86,24 @@ func everyCopyCaught(verdicts map[draftCopy]bool, copies []place, cond, body str
 	return true
 }
 
+// builtByEither is the platforms of a and those of b; nil is none.
+func builtByEither(a, b []bool) []bool {
+	out := make([]bool, max(len(a), len(b)))
+	copy(out, a)
+	for i, on := range b {
+		out[i] = out[i] || on
+	}
+	return out
+}
+
+// someOf names the first three of names and counts the rest.
+func someOf(names []string) string {
+	if len(names) <= 3 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:3], ", "), len(names)-3)
+}
+
 // headGone is funcGone for the draft excuse: whether the lost function is gone
 // and, when it is not where it was, what stands in the way.
 func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) (gone bool, why string) {
@@ -97,6 +115,8 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 		return false, ""
 	case s.unread != "":
 		return false, s.unread
+	case s.named != "":
+		return false, s.named
 	}
 	return false, mayLiveOn(append(s.sameName, s.renamed...))
 }
@@ -106,9 +126,10 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 // more of id than the head does. A guard that stood beside the lost one replaces
 // nothing, so deleting a draft guard and adding none is a removal. Only the
 // copies plain accepts count: a replacement is a guard a sweep plainly caught.
-// on is the platforms that built the lost guard: a copy of the head that one of them
-// does not build is not counted, neither as the replacement nor as the lost guard
-// still there, for the function runs without it on that platform.
+// on is every platform that built a version of the lost guard, whichever tree held it:
+// a copy of the head that one of them does not build is not counted, neither as the
+// replacement nor as the lost guard still there, for the function runs without it on
+// that platform.
 // why says what is missing when nothing replaces it: the guard, its platforms, or
 // its verdict.
 func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, fn, id string, on []bool, plain func(place) bool) (why string, ok bool) {

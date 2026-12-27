@@ -53,7 +53,7 @@ func TestHeadGoneAFunctionThatMayLiveOnIsNotExcused(t *testing.T) {
 		"new in a test file":    {nil, map[string]string{"n.go": hrEmpty, "x_test.go": fn("helper")}, ""},
 		"new out of a test":     {nil, map[string]string{"n.go": hrEmpty, "x.go": fn("helper")}, "may live on as x.go:helper"},
 		"its name in a test":    {nil, map[string]string{"n.go": hrEmpty, "x_test.go": fn("One")}, "may live on as x_test.go:One"},
-		"its name stood beside": {map[string]string{"m.go": "package g\n\ntype T struct{}\n\nfunc (T) One() {}\n"}, map[string]string{"n.go": hrEmpty}, ""},
+		"its name stood beside": {map[string]string{"m.go": "package g\n\ntype T struct{}\n\nfunc (T) One() {}\n"}, map[string]string{"n.go": hrEmpty}, "m.go still names One"},
 		"the base's, put back":  {map[string]string{"o.go": hrEmpty}, map[string]string{"n.go": hrEmpty, "o.go": ciBase}, ""},
 		"a file not parsed":     {nil, map[string]string{"n.go": hrEmpty, "m.go": "package g\n\nfunc {\n"}, "m.go could not be parsed"},
 		"more than are named": {nil, map[string]string{"n.go": "package g\n\nfunc A() {}\n\nfunc B() {}\n\nfunc C() {}\n\nfunc D() {}\n\nfunc E() {}\n"},

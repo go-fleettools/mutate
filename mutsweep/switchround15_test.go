@@ -485,10 +485,15 @@ func TestF(t *testing.T) { _ = F(3)() }
 `}
 	work := removalRepo(t, map[string]string{"g.go": "package g\n\nfunc Stub() {}\n"}, head)
 	got := zeroProbeOutput(t, buildMutate(t), work, head["g.go"])
-	for _, want := range []string{"!(k == 1)", "read as " + string(caughtByPanic), "panic: ", "goroutine "} {
+	for _, want := range []string{"!(k == 1)", "read as " + string(caughtByPanic), "goroutine "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
 		}
+	}
+	// Some Windows runners throw "exception dispatched below goroutine stack bottom"
+	// where the others panic (runtime/signal_windows.go, sigtrampgo).
+	if !strings.Contains(got, "panic: ") && !strings.Contains(got, "fatal error: ") {
+		t.Errorf("no crash in:\n%s", got)
 	}
 }
 

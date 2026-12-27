@@ -955,12 +955,13 @@ are no part of it.
   guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
 * A guard the default branch **never held** is judged by its sweep: it is no
-  removal when every copy of it that the push held was **caught**, each on its
-  own, in those very bytes, and either its function is gone from the head or a
-  sweep of the head's own bytes holds every guard the function still has and
-  one of them, plainly **caught** (caught by PANIC is not enough), replaces it:
-  a guard that was in none of the trees that held the removed one, and that is
-  built on every platform the removed one was. One such guard may replace
+  removal when every copy of it, in **every version** the push held, was
+  **caught**, each on its own, in those very bytes, and either its function is
+  gone from the head or a sweep of the head's own bytes holds every guard the
+  function still has and one of them, plainly **caught** (caught by PANIC is not
+  enough), replaces it: a guard that was in none of the trees that held the
+  removed one, and that is built on every platform any of those versions was
+  built on. One such guard may replace
   several removed ones: two guards merged into one are no removal. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
   in its place keeps it removed; when the head's guards are swept, the refusal
@@ -970,23 +971,32 @@ are no part of it.
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked
   about it, in any bytes; one no sweep ever saw is not in the ledger.
-  * The draft guard is judged by a sweep of its file as it stood in the draft
-    commit: the oldest commit of the push that held the most copies of it, or
-    one an amend or rebase dropped when that one held more. A sweep of the head
-    answers for it only if the file's tokens are the same there (white space
-    aside, comments included). Otherwise check that commit out and sweep it
-    there; any working tree of the clone will do, detached or on a branch.
+  * The draft guard is judged by a sweep of its file as it stood in **every**
+    commit of the push that held it and that the head has lost it from, those an
+    amend or a rebase dropped included: one version that survived, hung or was
+    never swept keeps it removed, whatever the others say. The refusal names the
+    commits still to sweep. One sweep answers for every commit where the file's
+    tokens are the same (white space aside, comments included), the head among
+    them. Otherwise check the commit out and sweep it there; any working tree of
+    the clone will do, detached or on a branch.
   * A ledger entry written by an earlier mutsweep carries no sum of those
     tokens, so it is no verdict: sweep those drafts again with this version.
   * The replacement is judged by a sweep of the head's own bytes.
-* A function is **gone** only when nothing the head declares could be it. A
-  moved or renamed function has not disappeared, so the head must hold no
-  function of the same name (any file, any receiver), no other package-level
-  declaration of that name (`var One = two`, a type, a constant), and no
-  function, or variable holding a function literal, that neither the draft's
-  tree nor the base had, `init` included; a declaration of that name that
-  already stood beside it in the draft's tree does not count. A new declaration in a
+* A function is **gone** only when nothing in the head could be it, or be
+  reached by its name. A moved or renamed function has not disappeared, so the
+  head must hold no function of the same name (any file, any receiver), no other
+  package-level declaration of that name (`var One = two`, a type, a constant),
+  and no function, or variable holding a function literal, that neither the
+  draft's tree nor the base had, `init` included. A new declaration in a
   `_test.go` file does not count either when the lost function was not in one.
+  * Its **name** must be gone too. A call left behind may now reach another
+    function (a dot import, a method promoted from an embedded type), so a file
+    this push changed that still names it, comments aside, keeps the guard
+    removed (`m.go still names One`). So does a lost method whose receiver takes
+    methods from elsewhere: an embedded type, or an alias. A file the push left
+    alone counts only when the base already named the function in that
+    directory, and a file that shares no platform with the lost one never does.
+  * Not looked at: what another module calls or declares.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.
   A file or build constraint that cannot be read or parsed is not an absence. The price is
