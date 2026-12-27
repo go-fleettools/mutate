@@ -357,7 +357,14 @@ func TestUncoveredAsksTheFilesThatTakeFromTheName(t *testing.T) {
 	for reads, said := range []string{"the files that name X could not", "a type no longer declared", "a type no longer declared"} {
 		tr := repo(t)
 		tkBudget(t, reads)
-		got, err := tr.uncovered("HEAD", at("X", true), nil)
+		got, err := func() (out []arrival, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%d reads: went on without the text of the files: %v", reads, p)
+				}
+			}()
+			return tr.uncovered("HEAD", at("X", true), nil)
+		}()
 		if err == nil || got != nil || !strings.Contains(err.Error(), said) {
 			t.Errorf("%d reads: %+v, %v", reads, got, err)
 		}
@@ -379,6 +386,14 @@ func TestSourcesAreTheTextOfEachFile(t *testing.T) {
 	read := tr.work
 	if got, err := tr.sources("HEAD", nil); err != nil || len(got) != 0 || tr.work != read {
 		t.Errorf("no file: %q, %v, in %d reads", got, err, tr.work-read)
+	}
+	// Files that could not be listed are an error by themselves, whatever a read of no blob
+	// would answer.
+	was := gitBlobs
+	t.Cleanup(func() { gitBlobs = was })
+	gitBlobs = func(_ string, ids []string) ([][]byte, error) { return make([][]byte, len(ids)), nil }
+	if got, err := tr.sources("no-such-tree", []string{"b.go"}); err == nil || got != nil {
+		t.Errorf("a tree that is not there: %q, %v", got, err)
 	}
 }
 
