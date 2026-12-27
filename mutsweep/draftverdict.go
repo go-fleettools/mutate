@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/scanner"
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -126,15 +127,15 @@ func (t *trees) headGone(h *headRead, rev string, moves [][2]string, fn string) 
 // more of id than the head does. A guard that stood beside the lost one replaces
 // nothing, so deleting a draft guard and adding none is a removal. Only the
 // copies plain accepts count: a replacement is a guard a sweep plainly caught.
-// on is every platform that built a version of the lost guard, whichever tree held it:
-// a copy of the head that one of them does not build is not counted, neither as the
-// replacement nor as the lost guard still there, for the function runs without it on
-// that platform.
+// was is the copies of every version of the lost guard, whichever tree held it: a copy
+// of the head that is not built wherever each of them was (builtWherever) is not
+// counted, neither as the replacement nor as the lost guard still there, for the
+// function runs without it in that build.
 // why says what is missing when nothing replaces it: the guard, its platforms, or
 // its verdict.
-func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, fn, id string, on []bool, plain func(place) bool) (why string, ok bool) {
+func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, fn, id string, was []place, plain func(place) bool) (why string, ok bool) {
 	names := headNames(graph, moves, fn)
-	head := builtWhere(all, append([]string{fn}, names...), on)
+	head := builtWhere(all, append([]string{fn}, names...), was)
 	var had []state
 	for _, st := range held {
 		if len(st[fn][id]) > len(head[fn][id]) {
@@ -165,14 +166,30 @@ func headReplaces(all state, held []state, graph *callGraph, moves [][2]string, 
 	return why, false
 }
 
-// builtWhere is the guards of head's functions names that every platform of on builds.
-func builtWhere(head state, names []string, on []bool) state {
+// builtWherever says whether every build that compiles q's file compiles p's. A build
+// may be given any tag the go command does not set itself, and which files that adds or
+// takes away is not in their platforms (`!foo` reads as built on them all). So a file
+// under such a tag is known to be built only where one under the same constraints is,
+// and only one that no platform leaves out is built wherever such a file is.
+func (p place) builtWherever(q place) bool {
+	switch {
+	case p.tags != "":
+		return p.tags == q.tags
+	case q.tags != "":
+		return !slices.Contains(p.on, false)
+	}
+	return covers(p.on, q.on)
+}
+
+// builtWhere is the guards of head's functions names that are built wherever each of was
+// was.
+func builtWhere(head state, names []string, was []place) state {
 	out := state{}
 	for _, name := range names {
 		out[name] = map[string][]place{}
 		for id, copies := range head[name] {
 			for _, p := range copies {
-				if covers(p.on, on) {
+				if !slices.ContainsFunc(was, func(q place) bool { return !p.builtWherever(q) }) {
 					out[name][id] = append(out[name][id], p)
 				}
 			}

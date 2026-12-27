@@ -474,6 +474,7 @@ type place struct {
 	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
 	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
 	ref      ref    // the guard itself: its body's shape is what sameBody compares (#119)
+	tags     string // the constraints of its file when a build may be given a tag of theirs (buildTags)
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -538,6 +539,10 @@ var (
 	buildArch = []string{"amd64", "arm64", "386", "arm", "riscv64", "ppc64", "ppc64le", "s390x", "mips", "mipsle", "mips64", "mips64le", "loong64", "wasm"}
 	unixOS    = []string{"linux", "darwin", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "android", "ios"}
 	impliedOS = map[string]string{"android": "linux", "ios": "darwin", "illumos": "solaris"}
+	// What else the go command takes for a system or an architecture in a file's name
+	// (internal/syslist), though it builds for none of them.
+	otherOS   = []string{"hurd", "nacl", "zos"}
+	otherArch = []string{"amd64p32", "armbe", "arm64be", "mips64p32", "mips64p32le", "ppc", "riscv", "s390", "sparc", "sparc64"}
 )
 
 // builtOn says which platforms (buildOS x buildArch x cgo or not, in that order)
@@ -550,17 +555,8 @@ func builtOn(f string, src []byte) []bool {
 	if strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
 		return nil
 	}
-	// The go command reads x_GOOS, x_GOARCH and x_GOOS_GOARCH; the name before the
-	// first underscore is never a constraint.
-	nameOS, nameArch := "", ""
-	parts := strings.Split(strings.TrimSuffix(base, ".go"), "_")[1:]
-	if n := len(parts); n > 0 && slices.Contains(buildArch, parts[n-1]) {
-		nameArch, parts = parts[n-1], parts[:n-1]
-	}
-	if n := len(parts); n > 0 && slices.Contains(buildOS, parts[n-1]) {
-		nameOS = parts[n-1]
-	}
 	exprs, _ := constraintsOf(src)
+	exprs = append(nameConstraints(f), exprs...)
 	var on []bool
 	some := false
 	for _, goos := range buildOS {
@@ -570,8 +566,7 @@ func builtOn(f string, src []byte) []bool {
 					return t == goos || t == arch || t == impliedOS[goos] || t == "gc" || strings.HasPrefix(t, "go1.") ||
 						(t == "cgo" && cgo) || (t == "unix" && slices.Contains(unixOS, goos))
 				}
-				ok := (nameOS == "" || tag(nameOS)) && (nameArch == "" || nameArch == arch) &&
-					!slices.ContainsFunc(exprs, func(x constraint.Expr) bool { return !x.Eval(tag) })
+				ok := !slices.ContainsFunc(exprs, func(x constraint.Expr) bool { return !x.Eval(tag) })
 				on = append(on, ok)
 				some = some || ok
 			}
@@ -581,6 +576,24 @@ func builtOn(f string, src []byte) []bool {
 		return nil
 	}
 	return on
+}
+
+// nameConstraints is the build constraints in the name of the file f, as the go command
+// reads them (go/build): x_GOOS, x_GOARCH and x_GOOS_GOARCH, up to the first dot and
+// without a last `_test`. What stands before the first underscore is never one.
+func nameConstraints(f string) (exprs []constraint.Expr) {
+	name, _, _ := strings.Cut(path.Base(f), ".")
+	parts := strings.Split(name, "_")[1:]
+	if n := len(parts); n > 0 && parts[n-1] == "test" {
+		parts = parts[:n-1]
+	}
+	for _, known := range [][]string{slices.Concat(buildArch, otherArch), slices.Concat(buildOS, otherOS)} {
+		if n := len(parts); n > 0 && slices.Contains(known, parts[n-1]) {
+			exprs = append(exprs, &constraint.TagExpr{Tag: parts[n-1]})
+			parts = parts[:n-1]
+		}
+	}
+	return exprs
 }
 
 // constraintsOf are the build constraints before the package clause; read is
@@ -626,11 +639,11 @@ func guardsOf(f string, src []byte) state {
 	}
 	fns, _ := funcsOf(path.Dir(f), path.Base(f), src)         // no function when the bytes do not parse
 	all, _ := guardsInUntyped(path.Dir(f), path.Base(f), src) // the bytes funcsOf just parsed
-	key := contentKey(src)
+	key, tags := contentKey(src), buildTags(f, src)
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r, tags})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -2053,15 +2066,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		excuses := func(g *lost) bool {
 			id := g.cond + "\x00" + g.body
 			var unswept []string
-			var on []bool // where any version of it was built
+			var was []place // the copies of every version of it
 			caughtIn := func(g lost, rev string) bool {
 				sumOf := func(file string) string { return sumAt(rev, file) }
 				if !everyCopyCaught(caughtDrafts, g.most[g.fn][g.cond+"\x00"+g.body], g.cond, g.body, sumOf) {
 					return false
 				}
-				for _, p := range g.most[g.fn][id] {
-					on = builtByEither(on, p.on)
-				}
+				was = append(was, g.most[g.fn][id]...)
 				return true
 			}
 			for _, i := range g.versions {
@@ -2086,7 +2097,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				}
 				if !a.ok && headSwept(head, graph, moves, g.fn, holds) {
 					var missing string
-					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, on, plain)
+					missing, a.ok = headReplaces(head, held, graph, moves, g.fn, id, was, plain)
 					if a.why == "" {
 						a.why = missing
 					}

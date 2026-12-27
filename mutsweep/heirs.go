@@ -221,10 +221,16 @@ func (d builtDecls) newOn(old builtDecls) bool {
 	return !covers(old.on, d.on) || d.tags != old.tags
 }
 
-// buildTags is the build constraints of src when one holds a tag that a build may be
-// given (-tags), else "".
-func buildTags(src []byte) string {
+// buildTags is the build constraints of the file name with these bytes, those of its name
+// among them, when one holds a tag that a build may be given (-tags), else "": two files
+// with the same are built in the same builds. A file its name hides from the go command
+// is in none, whatever its tags.
+func buildTags(name string, src []byte) string {
+	if base := path.Base(name); strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+		return ""
+	}
 	exprs, _ := constraintsOf(src)
+	exprs = append(nameConstraints(name), exprs...)
 	var all []string
 	custom := false
 	for _, x := range exprs {
@@ -246,7 +252,7 @@ func readDecls(name, of string, src []byte) (builtDecls, error) {
 	if err != nil {
 		return builtDecls{}, fmt.Errorf("%s%s could not be parsed", name, of)
 	}
-	return builtDecls{decls, plain, takes, builtOn(name, src), buildTags(src)}, nil
+	return builtDecls{decls, plain, takes, builtOn(name, src), buildTags(name, src)}, nil
 }
 
 // blobDecls is readDecls of the blob id at the path name, read once for all the

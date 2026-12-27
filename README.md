@@ -961,7 +961,11 @@ are no part of it.
   function still has and one of them, plainly **caught** (caught by PANIC is not
   enough), replaces it: a guard that was in none of the trees that held the
   removed one, and that is built on every platform any of those versions was
-  built on. One such guard may replace
+  built on. Which builds a custom tag (`-tags foo`, `amd64.v1`, a Go version)
+  leaves out is not in the text: a guard under such a tag replaces only one whose
+  file had the same build lines and the same platform in its name, and only a
+  guard built on every platform replaces one that was under such a tag. One such
+  guard may replace
   several removed ones: two guards merged into one are no removal. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
   in its place keeps it removed; when the head's guards are swept, the refusal
@@ -1037,9 +1041,11 @@ are no part of it.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.
   Which builds a custom tag (`-tags foo`) adds is not in the text: a declaration
-  counts as new as soon as the build lines of its file changed, when those of the
-  draft or of the head hold such a tag, and a name declared under such lines is
-  declared no more unless the head declares it under the same ones.
+  counts as new as soon as the build lines of its file changed, or the platform in
+  the file's name, when the lines of the draft or of the head hold such a tag, and
+  a name declared under such lines is declared no more unless the head declares it
+  under the same ones and the same platform in the file's name. A file name is
+  read as the go command reads it: up to its first dot, without a last `_test`.
   A file or build constraint that cannot be read or parsed is not an absence. The price is
   accepted, and fails closed: a push that deletes such a function and also adds
   any unrelated production function is refused, and the refusal names the

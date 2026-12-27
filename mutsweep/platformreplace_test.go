@@ -13,6 +13,10 @@ func TestADraftGuardIsNotReplacedOnFewerPlatforms(t *testing.T) {
 	const (
 		linux = "//go:build linux\n\n"
 		other = "//go:build !linux\n\n"
+		noFoo = "//go:build !foo\n\n"
+		foo   = "//go:build foo\n\n"
+		noV1  = "//go:build !amd64.v1\n\n"
+		v1    = "//go:build amd64.v1\n\n"
 	)
 	beside := ciOne("if with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n\tif with != nil && *with < 0 {\n\t\treturn none\n\t}")
 	for name, tc := range map[string]struct {
@@ -27,6 +31,12 @@ func TestADraftGuardIsNotReplacedOnFewerPlatforms(t *testing.T) {
 		"a new guard, as widely": {dvA, map[string]string{"n.go": dvB}, "n.go", ""},
 		"both, on fewer":         {linux + dvA, map[string]string{"n.go": linux + dvB}, "n.go", ""},
 		"a new guard, on more":   {linux + dvA, map[string]string{"n.go": dvB}, "n.go", ""},
+		// What a tag that a build may be given leaves out is on no list of platforms.
+		"a new guard, without a tag":         {dvA, map[string]string{"n.go": noFoo + dvB, "n_foo.go": foo + ciNone}, "n.go", newGuardNarrower},
+		"a new guard, without a level":       {dvA, map[string]string{"n.go": noV1 + dvB, "n_v1.go": v1 + ciNone}, "n.go", newGuardNarrower},
+		"both, without a tag":                {noFoo + dvA, map[string]string{"n.go": noFoo + dvB, "n_foo.go": foo + ciNone}, "n.go", ""},
+		"a new guard, no longer under a tag": {noFoo + dvA, map[string]string{"n.go": dvB}, "n.go", ""},
+		"a new guard, a system for a tag":    {"//go:build linux || !foo\n\n" + dvA, map[string]string{"n.go": linux + dvB, "n_other.go": other + ciNone}, "n.go", newGuardNarrower},
 	} {
 		t.Run(name, func(t *testing.T) {
 			work := ciRepo(t)

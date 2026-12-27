@@ -441,17 +441,60 @@ func TestDeclaredOnIsWhereSomeFileDeclaresIt(t *testing.T) {
 }
 
 func TestBuildTagsAreTheConstraintsWithATagOfTheirOwn(t *testing.T) {
-	for src, want := range map[string]string{
-		"package g\n": "",
-		"//go:build linux && !cgo\n\npackage g\n":       "",
-		"//go:build foo\n\npackage g\n":                 "foo",
-		"//go:build linux  &&  !foo\n\npackage g\n":     "linux && !foo",
-		"//go:build go1.24\n\npackage g\n":              "go1.24",
-		"// +build linux\n// +build foo\n\npackage g\n": "linux\nfoo",
+	const foo = "//go:build foo\n\npackage g\n"
+	for _, tc := range []struct{ file, src, want string }{
+		{"g/n.go", "package g\n", ""},
+		{"g/n_linux.go", "package g\n", ""},
+		{"g/n.go", "//go:build linux && !cgo\n\npackage g\n", ""},
+		{"g/n.go", foo, "foo"},
+		{"g/n.go", "//go:build linux  &&  !foo\n\npackage g\n", "linux && !foo"},
+		{"g/n.go", "//go:build go1.24\n\npackage g\n", "go1.24"},
+		{"g/n.go", "// +build linux\n// +build foo\n\npackage g\n", "linux\nfoo"},
+		{"g/n_linux.go", foo, "linux\nfoo"},
+		{"g/n_linux_arm64.go", foo, "arm64\nlinux\nfoo"},
+		{"g/_n.go", foo, ""},
+		{"g/.n.go", foo, ""},
 	} {
-		if got := buildTags([]byte(src)); got != want {
-			t.Errorf("%q: %q, want %q", src, got, want)
+		if got := buildTags(tc.file, []byte(tc.src)); got != tc.want {
+			t.Errorf("%s, %q: %q, want %q", tc.file, tc.src, got, tc.want)
 		}
+	}
+}
+
+// A type declared under a tag of its own is another one where the name of its file says
+// another system: what takes its methods from the name may take the lost one from
+// elsewhere there.
+func TestTheNameOfAFileUnderATagSaysWhereItIsBuilt(t *testing.T) {
+	const (
+		lost = "package g\n\nfunc (e T) Error() string {\n\tif e.p == nil {\n\t\treturn \"no value\"\n\t}\n\treturn \"\"\n}\n"
+		decl = "//go:build foo\n\npackage g\n\ntype error struct{ T }\n"
+	)
+	for _, tc := range []struct{ was, is, said string }{
+		{"e_darwin.go", "e_linux.go", "W of w.go may now take Error from error"},
+		{"e_linux.go", "e_darwin.go", "W of w.go may now take Error from error"},
+		{"e_linux.go", "x_linux.go", ""},
+	} {
+		t.Run(tc.was+" to "+tc.is, func(t *testing.T) {
+			work := ciRepo(t)
+			ciPut(t, work, "t.go", "package g\n\ntype T struct{ p *int }\n")
+			ciPut(t, work, "w.go", "package g\n\ntype W struct{ error }\n")
+			ciPut(t, work, tc.was, decl)
+			ciCommit(t, work, "n.go", lost)
+			dvSweep(t, work, "n.go", lost, caught)
+			ciClean(t, "n.go", lost)
+			gitIn(t, work, "mv", tc.was, tc.is)
+			ciCommit(t, work, "n.go", hrEmpty)
+			got := removedOf(judged(t, work))
+			if tc.said == "" {
+				if len(got) != 0 {
+					t.Errorf("removed %q, want none", got)
+				}
+				return
+			}
+			if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, tc.said) }) {
+				t.Errorf("removed %q, want one saying %q", got, tc.said)
+			}
+		})
 	}
 }
 
