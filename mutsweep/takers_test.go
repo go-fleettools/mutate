@@ -225,7 +225,7 @@ func TestCarriersHaveTheMethodsInTurn(t *testing.T) {
 		"i/x.go": "package i\n\ntype X struct {\n\tQ\n",
 	})
 	got, err := tr.carriers("HEAD", []typeAt{{"g", "T"}})
-	want := []typeAt{{"g", "T"}, {"g", "W"}, {"g", "D"}, {"h", "V"},{"h", "U"}}
+	want := []typeAt{{"g", "T"}, {"g", "W"}, {"g", "D"}, {"h", "V"}, {"h", "U"}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("%q, %v, want %q", got, err, want)
 	}
