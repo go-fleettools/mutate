@@ -2043,6 +2043,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			return sum
 		}
 		excuses := func(g *lost) bool {
+			// The function literals of a file's package-level declarations are all filed
+			// under this one name: a guard one of them gained says nothing of the one that
+			// lost its own, and a name that is not theirs cannot be looked for in the head.
+			if slices.ContainsFunc(aliases(moves, g.fn), func(name string) bool { return nameOf(name) == packageLevel }) {
+				g.why = "it was in a function literal at package level, which has no name to tell what replaced it, or that it is gone"
+				return false
+			}
 			id := g.cond + "\x00" + g.body
 			var unswept []string
 			var was []place // the copies of every version of it
