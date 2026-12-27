@@ -988,6 +988,12 @@ are no part of it.
   * A ledger entry written by an earlier mutsweep carries no sum of those
     tokens, so it is no verdict: sweep those drafts again with this version.
   * The replacement is judged by a sweep of the head's own bytes.
+  * It answers only for those who reach the function that holds it. Where that
+    function was renamed, given to another receiver or moved to another package
+    since a draft that held the guard, the name it left must be gone as well, as
+    the next item asks: a call left on it reaches a function that gained nothing
+    (`k.go still names One`). A function moved to another file of its package
+    left no name.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
