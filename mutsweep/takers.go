@@ -3,10 +3,13 @@ package main
 import (
 	"cmp"
 	"go/ast"
+	"go/printer"
+	"go/token"
 	"go/types"
 	"path"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // taker is a type of a file that may have methods it does not declare: a struct that
@@ -16,13 +19,22 @@ type taker struct {
 	name string
 	from []string // "Name" or "pkg.Name", sorted
 	dot  bool     // the file has a dot import: a bare name may be of another package
-	key  string   // name and from, with the import paths that say which types those are
+	key  string   // all that says, in this file, whose methods those are (takersOf)
 }
 
-// takersOf lists the takers of f.
+// takersOf lists the takers of f. Two of one key have the same methods while the types
+// that other declarations of the package and other packages give them are the same, and
+// one of those that changes is a taker or a function declared anew itself:
+//   - one the package declares is alone of its name, and what it takes from is looked up
+//     in the package and the imports: its key is its name, its form (type W X has not the
+//     methods X declares, type W struct{ X } has), and the types with the import paths
+//     that say which they are;
+//   - one in a function, or written in place, has no name that tells it from others, and
+//     may take from a type of the function: its key has the text of the whole declaration
+//     of the package that holds it, without comments or layout.
 func takersOf(f *ast.File) (out []taker) {
 	dots := importedAs(f, ".")
-	add := func(name string, from []ast.Expr) {
+	add := func(name, form, in string, from []ast.Expr) {
 		tk := taker{name: name, dot: dots != ""}
 		var of []string
 		for _, e := range from {
@@ -39,7 +51,7 @@ func takersOf(f *ast.File) (out []taker) {
 		if len(tk.from) > 0 {
 			slices.Sort(tk.from)
 			slices.Sort(of)
-			tk.key = name + "\x00" + strings.Join(of, "\x00")
+			tk.key = name + "\x00" + form + "\x00" + strings.Join(of, "\x00") + in
 			out = append(out, tk)
 		}
 	}
@@ -52,23 +64,56 @@ func takersOf(f *ast.File) (out []taker) {
 		return from
 	}
 	named := map[*ast.StructType]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.TypeSpec:
-			if s, _ := ast.Unparen(n.Type).(*ast.StructType); s != nil {
-				named[s] = true
-				add(n.Name.Name, embedded(s))
-			} else {
-				add(n.Name.Name, []ast.Expr{n.Type})
+	for _, d := range declarations(f) {
+		text := sync.OnceValue(func() string { return "\x00" + textOf(d) })
+		ast.Inspect(d, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.TypeSpec:
+				in := ""
+				if ast.Node(n) != d {
+					in = text()
+				}
+				if s, _ := ast.Unparen(n.Type).(*ast.StructType); s != nil {
+					named[s] = true
+					add(n.Name.Name, "struct", in, embedded(s))
+				} else if n.Assign.IsValid() {
+					add(n.Name.Name, "=", in, []ast.Expr{n.Type})
+				} else {
+					add(n.Name.Name, "", in, []ast.Expr{n.Type})
+				}
+			case *ast.StructType:
+				if from := embedded(n); !named[n] && len(from) > 0 {
+					add("", "struct", text(), from)
+				}
 			}
-		case *ast.StructType:
-			if !named[n] {
-				add("", embedded(n))
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	return out
+}
+
+// declarations is what f declares, one by one: its functions, and each type, constant
+// and variable of its groups.
+func declarations(f *ast.File) (out []ast.Node) {
+	for _, d := range f.Decls {
+		g, _ := d.(*ast.GenDecl)
+		if g == nil {
+			out = append(out, d)
+			continue
+		}
+		for _, s := range g.Specs {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// textOf is n printed without its positions, so that a comment or a line break more
+// changes nothing.
+func textOf(n ast.Node) string {
+	var b strings.Builder
+	printer.Fprint(&b, token.NewFileSet(), n)
+	return b.String()
 }
 
 // importedAs is the paths f may know as pkg, sorted: the import given that name, else

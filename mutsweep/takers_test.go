@@ -87,7 +87,22 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 			files{"w.go": tkImp + tkX + "var W = struct{ X }{}\n"}, "", "a struct of w.go may now take One from X"},
 		"a pointer to a struct, as the base has it": {files{"w.go": tkImp + tkX + "type W = *struct{ X }\n"}, files{"w.go": tkImp + tkT + tkX + "type W = *struct{ T }\n\nvar _ sub.Oner = W(nil)\n"},
 			files{"w.go": tkImp + tkX + "type W = *struct{ X }\n"}, "", "a struct of w.go may now take One from X"},
+		"a struct with no name, another like it deleted": {nil, files{"w.go": tkImp + tkT + tkX + "var A = struct{ X }{}\n\nvar W = struct{ T }{}\n\nvar _ sub.Oner = W\n"},
+			files{"w.go": tkImp + tkX + "var W = struct{ X }{}\n\nvar _ sub.Oner = W\n"}, "", "a struct of w.go may now take One from X"},
+		"structs with no name that trade places": {nil, files{"w.go": tkImp + tkT + tkX + "var A = struct{ X }{}\n\nvar W = struct{ T }{}\n\nvar _ sub.Oner = W\n"},
+			files{"w.go": tkImp + tkT + tkX + "var W = struct{ X }{}\n\nvar A = struct{ T }{}\n\nvar _ sub.Oner = W\n"}, "", "a struct of w.go may now take One from X"},
+		"a type of a function, one of that name deleted in another": {nil, files{"w.go": tkImp + tkT + tkX + "func f() {\n\ttype W struct{ X }\n\t_ = W{}\n}\n\nfunc h() {\n\ttype W struct{ T }\n\tvar _ sub.Oner = W{}\n}\n"},
+			files{"w.go": tkImp + tkT + tkX + "func f() {}\n\nfunc h() {\n\ttype W struct{ X }\n\tvar _ sub.Oner = W{}\n}\n"}, "", wTakes + "X"},
+		"a type of a function that hid the package's deleted": {nil, files{"x.go": tkImp + tkX, "w.go": tkImp + tkT + "func h() {\n\ttype X struct{ T }\n\ttype W struct{ X }\n\tvar _ sub.Oner = W{}\n}\n"},
+			files{"w.go": tkImp + "func h() {\n\ttype W struct{ X }\n\tvar _ sub.Oner = W{}\n}\n"}, "", wTakes + "X"},
+		"a type of a function that hid the package's, in another": {nil, files{"x.go": tkImp + tkX, "w.go": tkImp + tkT + "func f() {\n\ttype X struct{ T }\n\ttype W struct{ X }\n\tvar _ sub.Oner = W{}\n}\n\nfunc h() {}\n"},
+			files{"w.go": tkImp + tkT + "func f() {\n\ttype X struct{ T }\n\t_ = X{}\n}\n\nfunc h() {\n\ttype W struct{ X }\n\tvar _ sub.Oner = W{}\n}\n"}, "", wTakes + "X"},
+		"embedding what it was defined from": {files{"a/t.go": "package a\n\n" + tkT, "b/x.go": "package b\n\nimport \"g/a\"\n\ntype X struct{ a.T }\n\nfunc (X) One(with *int) error { return nil }\n"},
+			files{"a/n.go": strings.Replace(method, "package g", "package a", 1), "w.go": tkImp + "import \"g/b\"\n\ntype W b.X\n" + tkUses},
+			files{"a/n.go": "", "w.go": tkImp + "import \"g/b\"\n\ntype W struct{ b.X }\n" + tkUses}, "a/n.go:T.One", wTakes + "b.X"},
 
+		"a struct with no name, unchanged in a file that is not": {nil, files{"t.go": "package g\n\n" + tkT, "w.go": tkImp + "var W = struct{ sub.U }{}\n\nfunc f() {\n\ttype V struct{ sub.U }\n\t_ = V{}\n}\n"},
+			files{"w.go": tkImp + "const n = 1\n\nfunc f() {\n\n\ttype V struct {\n\t\tsub.U // as it was\n\t}\n\t_ = V{}\n}\n\nvar W = struct {\n\tsub.U\n}{}\n"}, "", ""},
 		"embedded alone in a new type": {nil, files{"t.go": "package g\n\n" + tkT}, files{"v.go": "package g\n\ntype V struct{ T }\n"}, "", ""},
 		"defined from a basic type":    {nil, files{"t.go": "package g\n\n" + tkT}, files{"t.go": "package g\n\ntype T int\n"}, "", ""},
 		"an unchanged type":            {nil, files{"t.go": "package g\n\n" + tkT, "w.go": "package g\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n)\n\ntype W struct{ sync.Mutex }\n\nvar _ = fmt.Sprint\n"}, files{"w.go": "package g\n\nimport (\n\t_ \"embed\"\n\t\"sync\"\n\t\"fmt\"\n)\n\ntype W struct {\n\tn int\n\tsync.Mutex\n}\n\nvar _ = fmt.Sprint\n"}, "", ""},
@@ -133,12 +148,13 @@ func TestTakersOfListsWhatATypeTakesItsMethodsFrom(t *testing.T) {
 	}
 	got := list("package g\n\nimport (\n\t\"a/p\"\n\t. \"a/dot\"\n)\n\n" +
 		"type W struct{ *V; p.U; x X; B; G[int] }\n\ntype A = W\n\ntype D (p.U)\n\ntype S []W\n\ntype E struct{}\n\n" +
-		"type I interface{ J }\n\nvar v struct{ x struct{ W } }\n")
+		"type I interface{ J }\n\nvar (\n\tn int\n\tv struct{ x struct{ W } } // v\n)\n\nfunc f() { type L W }\n")
 	want := []taker{
-		{"W", []string{"B", "G", "V", "p.U"}, true, "W\x00B \"a/dot\"\x00G \"a/dot\"\x00V \"a/dot\"\x00p.U \"a/p\""},
-		{"A", []string{"W"}, true, "A\x00W \"a/dot\""},
-		{"D", []string{"p.U"}, true, "D\x00p.U \"a/p\""},
-		{"", []string{"W"}, true, "\x00W \"a/dot\""},
+		{"W", []string{"B", "G", "V", "p.U"}, true, "W\x00struct\x00B \"a/dot\"\x00G \"a/dot\"\x00V \"a/dot\"\x00p.U \"a/p\""},
+		{"A", []string{"W"}, true, "A\x00=\x00W \"a/dot\""},
+		{"D", []string{"p.U"}, true, "D\x00\x00p.U \"a/p\""},
+		{"", []string{"W"}, true, "\x00struct\x00W \"a/dot\"\x00v struct{ x struct{ W } }"},
+		{"L", []string{"W"}, true, "L\x00\x00W \"a/dot\"\x00func f() {\n\ttype L W\n}"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%#v, want %#v", got, want)
