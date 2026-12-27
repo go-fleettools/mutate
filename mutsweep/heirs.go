@@ -95,7 +95,8 @@ type headFile struct {
 // file, or did not build on every platform the head builds it on; inBase when the
 // base had it there, on those platforms. A plain one holds no code (plainDecls). One
 // with a from is no declaration but a type that takes methods from another as it did
-// not then (newTakers); dot is that of its taker.
+// not then (newTakers, uncovered); dot when that other may be of another package though
+// its name does not say so, or be predeclared.
 type arrival struct {
 	file, name string
 	inBase     bool
@@ -129,13 +130,14 @@ func newHeadRead(ref, base string) *headRead {
 	return &headRead{ref: ref, base: base, files: map[string]headFile{}, news: map[string]arrivalsRead{}, named: map[string]namedRead{}, own: map[typeAt]bool{}}
 }
 
-// changedGo is one .go file of the head that differs from a draft's tree. A blob
-// id is "" where there is none to read.
+// changedGo is one .go file that is not in the head as a draft's tree had it; gone
+// when the head has none. A blob id is "" where there is none to read.
 type changedGo struct {
 	file, draft, head string
+	gone              bool
 }
 
-// changedSince lists the .go files of the head that are not as they were in rev.
+// changedSince lists the .go files that the head has not as they were in rev.
 func (t *trees) changedSince(rev, ref string) ([]changedGo, error) {
 	args := []string{"diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--end-of-options", rev}
 	if ref != "" {
@@ -159,10 +161,7 @@ func (t *trees) changedSince(rev, ref string) ([]changedGo, error) {
 		if len(meta) != 5 {
 			return nil, fmt.Errorf("git diff said %q", fields[i])
 		}
-		if strings.Trim(meta[1], "0") == "" {
-			continue // the head has no such file
-		}
-		c := changedGo{file: fields[i+1], draft: blob(meta[2])}
+		c := changedGo{file: fields[i+1], draft: blob(meta[2]), gone: blob(meta[1]) == ""}
 		if ref != "" {
 			// The working tree is read from the disk: git has not hashed it.
 			c.head = blob(meta[3])
@@ -281,9 +280,12 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 		}
 	}
 	var out []arrival
+	was, is := declaredOn{}, declaredOn{}
 	for _, c := range changed {
 		var now, draft, from builtDecls
-		if ref == "" {
+		switch {
+		case c.gone:
+		case ref == "":
 			src, err := source{root: t.root}.read(c.file)
 			if err != nil {
 				return nil, fmt.Errorf("%s could not be read: %w", c.file, err)
@@ -291,8 +293,10 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 			if now, err = readDecls(c.file, "", src); err != nil {
 				return nil, err
 			}
-		} else if now, err = t.blobDecls(c.file, "", c.head, content[c.head]); err != nil {
-			return nil, err
+		default:
+			if now, err = t.blobDecls(c.file, "", c.head, content[c.head]); err != nil {
+				return nil, err
+			}
 		}
 		if c.draft != "" {
 			if draft, err = t.blobDecls(c.file, " of the draft", c.draft, content[c.draft]); err != nil {
@@ -315,8 +319,11 @@ func (t *trees) arrivals(rev, ref, base string) ([]arrival, error) {
 		note(now.decls, draft.decls, from.decls, false)
 		note(now.plain, draft.plain, from.plain, true)
 		out = append(out, newTakers(c.file, now.takes, draft.takes, from.takes, wider, inBaseToo)...)
+		was.add(c.file, draft)
+		is.add(c.file, now)
 	}
-	return out, nil
+	more, err := t.uncovered(ref, was, is)
+	return append(out, more...), err
 }
 
 // bareName is a funcKey without its receiver.

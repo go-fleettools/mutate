@@ -1009,10 +1009,15 @@ are no part of it.
       package may be called otherwise than its path, so for a type of an import
       without a name, a change to any such import of the file counts. A type
       declared in a function, or a struct written in place, is told by the whole
-      declaration around it: any change there but to comments and layout counts.
+      declaration around it: any change there but to comments and layout counts;
+    * a type takes methods from a name that the package declared in the draft and
+      declares no more, or on fewer platforms: the name is then the predeclared
+      `error`, or an exported one of a package the file imports with a dot. The
+      type counts though it is written as it was, and as the base has it.
 
     Whether the other type does have such a method is not looked up: any may but
-    the basic ones, and those of another package when the method is not exported.
+    the basic ones (`error` may for `Error` alone), and those of another package
+    when the method is not exported.
   * A file the push left alone counts for a name it holds only when the base
     already named the function in that directory. A file that shares no platform
     with the lost function never counts; those platforms are read from the file
@@ -1021,7 +1026,9 @@ are no part of it.
     in the place of one that had the method, whether where it is used
     (`var _ sub.Oner = T{}` made `sub.U{}`) or where a variable, a field or a
     result is declared (`o T` made `o sub.U`), and then a caller that did not
-    change calls other code; and two packages that trade the names in their
+    change calls other code; another type argument, of a function
+    (`sub.Do[T]()` made `sub.Do[sub.U]()`) or of a type, embedded or not
+    (`q.G[T]` made `q.G[sub.U]`), whose generic code then calls it; and two packages that trade the names in their
     `package` clauses under imports that give none.
   A declaration the head builds on more platforms than the draft's tree did (a
   build line or a file name suffix gone or widened) is new on those, and counts.

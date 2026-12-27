@@ -26,6 +26,11 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 		wTakes = "W of w.go may now take One from "
 		mod    = "module g\n\ngo 1.24\n"
 		lib    = "package lib\n\ntype U struct{}\n"
+		tkErr  = "package g\n\ntype error struct{ p *int }\n"
+		errM   = "package g\n\nfunc (e error) Error() string {\n\tif e.p == nil {\n\t\treturn \"no value\"\n\t}\n\treturn \"\"\n}\n"
+		errW   = "package g\n\ntype W struct{ error }\n"
+		dotX   = "package p\n\nimport \"g/sub\"\n\ntype X struct{ sub.U }\n\ntype Z struct{}\n"
+		dotW   = "package g\n\nimport . \"g/p\"\n\nvar _ Z\n\ntype W struct{ X }\n"
 	)
 	method := strings.Replace(dvA, "func One(", "func (T) One(", 1)
 	small := strings.Replace(dvA, "func One(", "func (T) one(", 1)
@@ -100,6 +105,23 @@ func TestHeadGoneATypeMayTakeTheMethodFromWhereItDidNot(t *testing.T) {
 		"embedding what it was defined from": {files{"a/t.go": "package a\n\n" + tkT, "b/x.go": "package b\n\nimport \"g/a\"\n\ntype X struct{ a.T }\n\nfunc (X) One(with *int) error { return nil }\n"},
 			files{"a/n.go": strings.Replace(method, "package g", "package a", 1), "w.go": tkImp + "import \"g/b\"\n\ntype W b.X\n" + tkUses},
 			files{"a/n.go": "", "w.go": tkImp + "import \"g/b\"\n\ntype W struct{ b.X }\n" + tkUses}, "a/n.go:T.One", wTakes + "b.X"},
+		"a type named error, deleted with its method": {nil, files{"t.go": tkErr, "n.go": errM, "w.go": errW},
+			files{"t.go": ""}, "n.go:error.Error", "W of w.go may now take Error from error"},
+		"a type named error, now built on one platform": {nil, files{"t.go": tkErr, "n.go": errM, "w.go": errW},
+			files{"t.go": evLinux + tkErr}, "n.go:error.Error", "W of w.go may now take Error from error"},
+		"a type named error that embedded the receiver": {nil, files{"t.go": "package g\n\n" + tkT, "e.go": "package g\n\ntype error struct{ T }\n", "n.go": strings.Replace(errM, "(e error)", "(e T)", 1), "w.go": errW},
+			files{"t.go": "", "e.go": ""}, "n.go:T.Error", "W of w.go may now take Error from error"},
+		"types that hid those of an import with a dot": {files{"p/x.go": dotX}, files{"p/x.go": "package p\n", "x.go": "package g\n\ntype A struct{}\n\n" + tkT + "type X struct{ T }\n", "w.go": dotW},
+			files{"p/x.go": dotX, "x.go": ""}, "", wTakes + "X"},
+
+		"a type that hid another, now in another file": {files{"p/x.go": "package p\n\ntype Z struct{}\n"}, files{"x.go": "package g\n\n" + tkT + "type X struct{}\n", "w.go": dotW},
+			files{"x.go": "", "y.go": "package g\n\ntype X struct{}\n"}, "", ""},
+		"a type nothing takes from, deleted": {files{"p/x.go": "package p\n\ntype Z struct{}\n"}, files{"x.go": "package g\n\n" + tkT + "type X struct{}\n", "w.go": "package g\n\nimport . \"g/p\"\n\ntype W struct{ Z } // no X\n"},
+			files{"x.go": ""}, "", ""},
+		"a type deleted, another package's of its name": {nil, files{"x.go": "package g\n\n" + tkT + "type X struct{}\n\ntype error struct{}\n", "h/w.go": "package h\n\ntype X struct{}\n\ntype W struct {\n\tX\n\terror\n}\n"},
+			files{"x.go": ""}, "", ""},
+		"a type named error deleted, another method lost": {nil, files{"t.go": "package g\n\n" + tkT, "e.go": tkErr, "w.go": errW},
+			files{"e.go": ""}, "", ""},
 
 		"a struct with no name, unchanged in a file that is not": {nil, files{"t.go": "package g\n\n" + tkT, "w.go": tkImp + "var W = struct{ sub.U }{}\n\nfunc f() {\n\ttype V struct{ sub.U }\n\t_ = V{}\n}\n"},
 			files{"w.go": tkImp + "const n = 1\n\nfunc f() {\n\n\ttype V struct {\n\t\tsub.U // as it was\n\t}\n\t_ = V{}\n}\n\nvar W = struct {\n\tsub.U\n}{}\n"}, "", ""},
@@ -297,6 +319,81 @@ func TestOwnTypesAreThePackagesOwn(t *testing.T) {
 		t.Errorf("asked again after an error, in %d reads", tr.work-read)
 	}
 	tkUnparsed(t, "i/x.go", own.err)
+}
+
+// A name is uncovered where no changed file declares it any more, and what could not be
+// read of the files that take from it is an error, never a shorter list.
+func TestUncoveredAsksTheFilesThatTakeFromTheName(t *testing.T) {
+	const w = "package g\n\nimport . \"g/p\"\n\ntype W struct{ X }\n"
+	repo := func(t *testing.T) *trees {
+		tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{
+			"g/w.go":      w,
+			"g/w_test.go": w,
+			"h/x.go":      "package h\n\nimport . \"g/p\"\n\ntype V struct {\n\tY\n",
+		})
+		return tr
+	}
+	at := func(name string, on ...bool) declaredOn { return declaredOn{{"g", name}: on} }
+	want := []arrival{{file: "g/w.go", name: "W", from: "X", dot: true}}
+	for name, tc := range map[string]struct {
+		was, is declaredOn
+		want    []arrival
+	}{
+		"gone":                {at("X", true, true), nil, want},
+		"gone somewhere":      {at("X", true, true), at("X", true, false), want},
+		"there":               {at("X", true, false), at("X", true, true), nil},
+		"not exported":        {at("x", true), nil, nil},
+		"of several packages": {declaredOn{{"g", "X"}: {true}, {"h", "X"}: {true}}, nil, want},
+	} {
+		for _, ref := range []string{"HEAD", ""} {
+			if got, err := repo(t).uncovered(ref, tc.was, tc.is); err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("%s in %q: %+v, %v, want %+v", name, ref, got, err, tc.want)
+			}
+		}
+	}
+	_, err := repo(t).uncovered("HEAD", at("Y", true), nil)
+	tkUnparsed(t, "h/x.go", err)
+	// The reads are, in turn, the search, the listing of the files and their text.
+	for reads, said := range []string{"the files that name X could not", "a type no longer declared", "a type no longer declared"} {
+		tr := repo(t)
+		tkBudget(t, reads)
+		got, err := tr.uncovered("HEAD", at("X", true), nil)
+		if err == nil || got != nil || !strings.Contains(err.Error(), said) {
+			t.Errorf("%d reads: %+v, %v", reads, got, err)
+		}
+	}
+}
+
+func TestSourcesAreTheTextOfEachFile(t *testing.T) {
+	tr, _ := tkSteps(t, map[string]string{"n.go": hrEmpty}, map[string]string{"a.go": "package a\n", "b.go": "package b\n"})
+	ciPut(t, tr.root, "b.go", "package c\n")
+	for ref, want := range map[string]string{"HEAD": "package b\n", "": "package c\n"} {
+		got, err := tr.sources(ref, []string{"b.go", "a.go"})
+		if err != nil || len(got) != 2 || string(got[0]) != want || string(got[1]) != "package a\n" {
+			t.Errorf("%q: %q, %v", ref, got, err)
+		}
+	}
+	if got, err := tr.sources("", []string{"none.go"}); err == nil || got != nil {
+		t.Errorf("a file that is not there: %q, %v", got, err)
+	}
+	read := tr.work
+	if got, err := tr.sources("HEAD", nil); err != nil || len(got) != 0 || tr.work != read {
+		t.Errorf("no file: %q, %v, in %d reads", got, err, tr.work-read)
+	}
+}
+
+func TestDeclaredOnIsWhereSomeFileDeclaresIt(t *testing.T) {
+	o := declaredOn{}
+	x := map[string]int{"X": 1}
+	o.add("g/a.go", builtDecls{plain: x, on: []bool{true, false, false}})
+	o.add("g/b.go", builtDecls{plain: x, on: []bool{false, true, false}})
+	o.add("h/b.go", builtDecls{plain: x, on: []bool{false, true, false}})
+	o.add("g/none.go", builtDecls{plain: map[string]int{"N": 1}})
+	o.add("g/a_test.go", builtDecls{plain: x, on: []bool{true, true, true}})
+	want := declaredOn{{"g", "X"}: {true, true, false}, {"h", "X"}: {false, true, false}}
+	if !reflect.DeepEqual(o, want) {
+		t.Errorf("%v, want %v", o, want)
+	}
 }
 
 func TestTakenAnewSaysWhatStoppedIt(t *testing.T) {

@@ -2,7 +2,9 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/printer"
 	"go/token"
 	"go/types"
@@ -23,8 +25,9 @@ type taker struct {
 }
 
 // takersOf lists the takers of f. Two of one key have the same methods while the types
-// that other declarations of the package and other packages give them are the same, and
-// one of those that changes is a taker or a function declared anew itself:
+// that other declarations of the package and other packages give them are the same. One of
+// those that changes is a taker or a function declared anew itself; one that goes away
+// uncovers what else has its name (uncovered). Of the two sorts of takers:
 //   - one the package declares is alone of its name, and what it takes from is looked up
 //     in the package and the imports: its key is its name, its form (type W X has not the
 //     methods X declares, type W struct{ X } has), and the types with the import paths
@@ -167,6 +170,106 @@ func newTakers(file string, now, draft, from []taker, wider, inBaseToo bool) (ou
 
 // typeAt is a type of the package in dir.
 type typeAt struct{ dir, name string }
+
+// declaredOn is the platforms on which some files declare a name that holds no code.
+type declaredOn map[typeAt][]bool
+
+func (o declaredOn) add(file string, d builtDecls) {
+	if d.on != nil && !strings.HasSuffix(file, "_test.go") {
+		for name := range d.plain {
+			k := typeAt{path.Dir(file), name}
+			o[k] = builtByEither(o[k], d.on)
+		}
+	}
+}
+
+// uncovered lists the takers of ref that may take from another type than they did though
+// they are written as they were: a name that the package declared in the draft's version of
+// the changed files (was), and does not on some platform in the head's (is), is that of a
+// predeclared type again, or of one of a package imported with a dot. Of the predeclared
+// ones error alone has a method. An exported name is asked of every file with a dot import,
+// for it may be the package so imported that declared it.
+func (t *trees) uncovered(ref string, was, is declaredOn) (out []arrival, err error) {
+	var names, files []string
+	dirs := map[string]bool{} // the packages that declared error
+	for k, on := range was {
+		if covers(is[k], on) {
+			continue
+		}
+		if k.name == "error" {
+			dirs[k.dir] = true
+		} else if ast.IsExported(k.name) && !slices.Contains(names, k.name) {
+			names = append(names, k.name)
+		}
+	}
+	slices.Sort(names)
+	lists := slices.Collect(slices.Chunk(names, lsChunk))
+	if len(dirs) > 0 {
+		lists = append(lists, []string{"error"})
+	}
+	for _, words := range lists {
+		// git reads a pattern of several lines as one pattern a line. No file is read here:
+		// they are all read at once below.
+		_, err := t.fileWhere(ref, strings.Join(words, "\n"), nil, func(file string) bool {
+			if (words[0] != "error" || dirs[path.Dir(file)]) && !strings.HasSuffix(file, "_test.go") && !slices.Contains(files, file) {
+				files = append(files, file)
+			}
+			return false
+		}, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	srcs, err := t.sources(ref, files)
+	if err != nil {
+		return nil, fmt.Errorf("the files that name a type no longer declared could not be read: %w", err)
+	}
+	for i, file := range files {
+		own := dirs[path.Dir(file)]
+		if f, err := parser.ParseFile(token.NewFileSet(), file, srcs[i], parser.ImportsOnly); err == nil && importedAs(f, ".") == "" && !own {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, srcs[i], parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("%s could not be parsed", file)
+		}
+		for _, tk := range takersOf(f) {
+			for _, of := range tk.from {
+				if own && of == "error" || tk.dot && slices.Contains(names, of) {
+					out = append(out, arrival{file: file, name: tk.name, from: of, dot: true})
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// sources is the text of each of the files in ref ("" is the working tree).
+func (t *trees) sources(ref string, files []string) ([][]byte, error) {
+	if ref == "" || len(files) == 0 {
+		out := make([][]byte, len(files))
+		for i, file := range files {
+			var err error
+			if out[i], err = (source{root: t.root}).read(file); err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+	list := make([]changedGo, len(files))
+	for i, file := range files {
+		list[i].file = file
+	}
+	at, err := t.baseBlobs(ref, list)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(files))
+	for i, file := range files {
+		ids[i] = at[file]
+	}
+	return t.blobs(ids)
+}
 
 // receivers is recv, and what the tree rev declares it an alias of in the package in
 // dir, in turn: a method declared on an alias is a method of the type it names.

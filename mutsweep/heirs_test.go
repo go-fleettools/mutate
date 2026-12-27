@@ -341,6 +341,21 @@ func TestChangedSinceACommitLeavesTheWorkTreeAlone(t *testing.T) {
 	}
 }
 
+// A file the head has no more is listed as gone, with what the draft had in it.
+func TestChangedSinceListsWhatIsGone(t *testing.T) {
+	work := ciRepo(t)
+	ciCommit(t, work, "m.go", "package g\n")
+	rev := strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))
+	held := strings.TrimSpace(gitIn(t, work, "rev-parse", rev+":m.go"))
+	evCommit(t, work, map[string]string{"m.go": "", "n.go": "package g\n\nfunc One() {}\n"})
+	for _, ref := range []string{"HEAD", ""} {
+		got, err := (&trees{root: work}).changedSince(rev, ref)
+		if err != nil || !slices.Contains(got, changedGo{file: "m.go", draft: held, gone: true}) {
+			t.Errorf("changed %+v (%v), want m.go gone, as %s in the draft", got, err, held)
+		}
+	}
+}
+
 // A git answer that cannot be read is unread, never a head with nothing new.
 func TestChangedSinceAnAnswerNotReadIsAnError(t *testing.T) {
 	t.Run("a line of another shape", func(t *testing.T) {
