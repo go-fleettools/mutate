@@ -2098,6 +2098,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						}
 						if left := t.leftNames(reads, revs, moves, g.fn, head[g.fn]); left != "" {
 							a.ok, a.why = false, left
+						} else if other := t.anotherTook(reads, revs, moves, g.fn); other != "" {
+							a.ok, a.why = false, other
 						}
 					}
 				}

@@ -988,7 +988,7 @@ are no part of it.
   * A ledger entry written by an earlier mutsweep carries no sum of those
     tokens, so it is no verdict: sweep those drafts again with this version.
   * The replacement is judged by a sweep of the head's own bytes.
-  * It answers only for those who reach the function that holds it. Where that
+  * It answers under the name of the function that holds it. Where that
     function was renamed, given to another receiver or moved to another package
     since a draft that held the guard, the name it left must be gone as well, as
     the next item asks: a call left on it reaches a function that gained nothing
@@ -1012,6 +1012,18 @@ are no part of it.
     name holds a guard some sweep caught. It does not say who calls that function,
     nor whether its code was written there or came from another: who calls what is
     for the review to read.
+  * One precaution is added for a draft guard, and it does not establish which
+    function is which. When the head has a function that neither the draft's tree
+    nor the base had, the lost guard stays removed unless the callers were left as
+    they were: every declaration outside tests that named the function is in the
+    head with the same text, comments aside, in the same package and the same
+    builds (its file may have changed), and there is at least one. The refusal
+    names the function it `may live on as`. A new declaration of the same name
+    elsewhere keeps the guard removed too, unless it is the same function for the
+    builds the first is not in. This refuses some honest work: a guard edited in
+    `main`, or in an exported function nothing in the module calls, in a push that
+    also adds a helper. Callers sent to a function that already existed are not
+    noticed.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
