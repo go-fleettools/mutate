@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -13,10 +14,11 @@ import (
 const fakeGitEnv = "MUTSWEEP_TEST_FAKE_GIT_OUT"
 
 // runFakeGit is the fake git: it drains stdin, prints out, and exits 0, a git that
-// answers success but says less (or something else) than was asked.
+// answers success but says less (or something else) than was asked. A variable
+// cannot hold a NUL, so out spells it `\0`.
 func runFakeGit(out string) {
 	io.Copy(io.Discard, os.Stdin)
-	os.Stdout.WriteString(out)
+	os.Stdout.WriteString(strings.ReplaceAll(out, `\0`, "\x00"))
 	os.Exit(0)
 }
 

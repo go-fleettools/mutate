@@ -406,7 +406,13 @@ hand:
   is not a measurement. The control is `review3/framepanic`, whose panic *value*
   prints an assertion-looking line: its `panic:` is at column 0 on the line
   before, so it is still a panic.
-- **A panic** is a line holding `panic:` followed, at any distance, by the
+- **A crash of the runtime is a panic too**, whichever words announce it:
+  `fatal error: …` (a stack overflow, a map written by two goroutines, and on
+  Windows a nil dereference whose exception does not fit in the goroutine's
+  stack) or `PC=0x…`. No assertion speaks there either. Such a red used to be
+  certified `caught`: a guard held only by a stack overflow now reports
+  `caught by PANIC`.
+- **A panic** is a line holding one of those words or `panic:` followed, at any distance, by the
   runtime's `goroutine N [state]:` header; a message of twenty lines, or a 100 KB
   line that test2json delivers in fragments (joined per test before matching), is
   still one. A passing test that prints `panic:` and a stack, or an assertion
@@ -948,6 +954,140 @@ are no part of it.
   extended, a condition tightened, and swept again), or, when the push edited a
   guard of the base and took the edit back, by that base guard. Anything else is
   `refusal removed`.
+* A guard the default branch **never held** is judged by its sweep: it is no
+  removal when every copy of it, in **every version** the push held, was
+  **caught**, each on its own, in those very bytes, and either its function is
+  gone from the head or a sweep of the head's own bytes holds every guard the
+  function still has and one of them, plainly **caught** (caught by PANIC is not
+  enough), replaces it: a guard that was in none of the trees that held the
+  removed one, and that is built on every platform any of those versions was
+  built on. Where a file is built is read from its name and its text as the go
+  command reads them, and a file that imports `"C"` is built with cgo only. Which
+  builds a custom tag (`-tags foo`, `amd64.v1`, a Go version)
+  leaves out is not in the text: a guard under such a tag replaces only one whose
+  file had the same build lines and the same platform in its name, and only a
+  guard built on every platform replaces one that was under such a tag. One such
+  guard may replace
+  several removed ones: two guards merged into one are no removal. No verdict,
+  any other verdict, or a guard deleted from a surviving function with nothing
+  in its place keeps it removed; when the head's guards are swept, the refusal
+  says which is missing, the new guard, a platform it is not built on, or a
+  sweep that plainly caught it. A `caught` recorded under an exit status a
+  runner uses for something else (64-78, or 126 and above), or by a newer
+  mutsweep, counts as no verdict.
+* **Which bytes to sweep.** A guard only counts here once some sweep has asked
+  about it, in any bytes; one no sweep ever saw is not in the ledger.
+  * The draft guard is judged by a sweep of its file as it stood in **every**
+    commit of the push that held it and that the head has lost it from, those an
+    amend or a rebase dropped included: one version that survived, hung or was
+    never swept keeps it removed, whatever the others say. The refusal names the
+    commits still to sweep. One sweep answers for every commit where the file's
+    tokens are the same (white space aside, comments included), the head among
+    them. Otherwise check the commit out and sweep it there; any working tree of
+    the clone will do, detached or on a branch.
+  * A ledger entry written by an earlier mutsweep carries no sum of those
+    tokens, so it is no verdict: sweep those drafts again with this version.
+  * The replacement is judged by a sweep of the head's own bytes.
+  * It answers under the name of the function that holds it. Where that
+    function was renamed, given to another receiver or moved to another package
+    since a draft that held the guard, the name it left must be gone as well, as
+    the next item asks: a call left on it reaches a function that gained nothing
+    (`k.go still names One`). A function moved to another file of its package
+    left no name.
+  * What a function holds is told by function, the literals written in it
+    included: a guard lost in one `RunE` of a function and gained in another of
+    the same function is replaced.
+  * A guard in a function literal at **package level** (`var One = func…`, a table
+    of commands) is never excused, neither as replaced nor as gone. Those literals
+    are all filed under the file's `(package level)`, so nothing says which of them
+    a new guard is in, nor what name to look for once it is gone. Give the function
+    a name (`func one…`, `var One = one`) before it holds a guard you may still
+    change.
+  * Nor is one in an **`init`**, or in a function or method named `_`: a file may
+    hold several, all under one name, and nothing says which of them lost the
+    guard. Give the function a name and call it from `init`.
+  * A function is known by its **name**: its package, its file (or the one it moved
+    to), its receiver and its identifier. That is how the gate knows a function
+    everywhere, a published guard's included. It says that the function of that
+    name holds a guard some sweep caught. It does not say who calls that function,
+    nor whether its code was written there or came from another: who calls what is
+    for the review to read.
+  * One precaution is added for a draft guard, and it does not establish which
+    function is which. When the head has a function that neither the draft's tree
+    nor the base had, the lost guard stays removed unless the callers were left as
+    they were: every declaration outside tests that named the function is in the
+    head with the same text, comments aside, in the same package and the same
+    builds (its file may have changed), and there is at least one. The refusal
+    names the function it `may live on as`. A new declaration of the same name
+    elsewhere keeps the guard removed too, unless it is the same function for the
+    builds the first is not in. This refuses some honest work: a guard edited in
+    `main`, or in an exported function nothing in the module calls, in a push that
+    also adds a helper. Callers sent to a function that already existed are not
+    noticed.
+* A function is **gone** only when nothing in the head could be it, or be
+  reached by its name. A moved or renamed function has not disappeared, so the
+  head must hold no function of the same name (any file, any receiver), no other
+  package-level declaration of that name (`var One = two`, a type, a constant),
+  and no function, or variable holding a function literal, that neither the
+  draft's tree nor the base had, `init` included. A new declaration in a
+  `_test.go` file does not count either when the lost function was not in one.
+  * Its **name** must be gone too. A call left behind may now reach another
+    function (a dot import, a method promoted from an embedded type), so a file
+    this push changed that still names it, comments aside, keeps the guard
+    removed (`m.go still names One`).
+  * A lost **method** can also be reached now as another type's, though nothing
+    names it. The guard stays removed when, in the head:
+    * its receiver, or the type the draft made the receiver an alias of, takes
+      methods from elsewhere: an embedded type, an alias
+      (`T of t.go may take One from another type`);
+    * a type that had the method in the draft, because it embeds the receiver
+      directly or through other types, or is another name for it, embeds it beside
+      another type (`w.go embeds T beside another type that may give One`);
+    * a type takes methods from a type it did not take them from in the draft, or
+      on a platform it was not built on then
+      (`W of w.go may now take One from X`). One the base has just so counts only
+      when it had the method in the draft, or is a struct written in place, which
+      has no name to tell that by. One in a `_test.go` file never counts. A
+      package may be called otherwise than its path, so for a type of an import
+      without a name, a change to any such import of the file counts. A type
+      declared in a function, or a struct written in place, is told by the whole
+      declaration around it: any change there but to comments and layout counts;
+    * a type takes methods from a name that the package declared in the draft and
+      declares no more, or on fewer platforms: the name is then the predeclared
+      `error`, or an exported one of a package the file imports with a dot. The
+      type counts though it is written as it was, and as the base has it.
+
+    Whether the other type does have such a method is not looked up: any may but
+    the basic ones (`error` may for `Error` alone), and those of another package
+    when the method is not exported.
+  * A file the push left alone counts for a name it holds only when the base
+    already named the function in that directory. A file that shares no platform
+    with the lost function never counts; those platforms are read from the file
+    that held it in the draft's own tree, whatever name it had then.
+  * Not looked at: what another module calls or declares; a value of another type
+    in the place of one that had the method, whether where it is used
+    (`var _ sub.Oner = T{}` made `sub.U{}`) or where a variable, a field or a
+    result is declared (`o T` made `o sub.U`), and then a caller that did not
+    change calls other code; another type argument, of a function
+    (`sub.Do[T]()` made `sub.Do[sub.U]()`) or of a type, embedded or not
+    (`q.G[T]` made `q.G[sub.U]`), whose generic code then calls it; two packages
+    that trade the names in their `package` clauses under imports that give none;
+    and a value of a type whose name the package declares no more: where a dot
+    import gives that name another type, `X{}` or `X{}.One(nil)` in a file that did
+    not change is of that other type. Only the types that take methods from `X` are
+    looked at.
+  A declaration the head builds on more platforms than the draft's tree did (a
+  build line or a file name suffix gone or widened) is new on those, and counts.
+  Which builds a custom tag (`-tags foo`) adds is not in the text: a declaration
+  counts as new as soon as the build lines of its file changed, or the platform in
+  the file's name, when the lines of the draft or of the head hold such a tag, and
+  a name declared under such lines is declared no more unless the head declares it
+  under the same ones and the same platform in the file's name. A file name is
+  read as the go command reads it: up to its first dot, without a last `_test`.
+  A file or build constraint that cannot be read or parsed is not an absence. The price is
+  accepted, and fails closed: a push that deletes such a function and also adds
+  any unrelated production function is refused, and the refusal names the
+  candidates (`the function may live on as ...`).
 * A guard **moved into a helper** is such a gained guard: it answers once the
   helper's file is swept as committed, and not before. Until then the refusal
   names it and the sweep it lacks, instead of calling it a changed return value:
