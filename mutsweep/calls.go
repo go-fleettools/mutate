@@ -208,6 +208,7 @@ func checked(pkgName string, fset *token.FileSet, files []*ast.File, info *types
 type walker struct {
 	info  *types.Info
 	visit func(*ast.CallExpr)
+	root  ast.Node // the code liveCalls was asked about, where a variable is looked for
 }
 
 // liveCalls calls visit for each call of n that can run. Not live, so not visited,
@@ -219,14 +220,18 @@ type walker struct {
 //   - one after a statement that ends the flow of its block (a terminating
 //     statement, https://go.dev/ref/spec#Terminating_statements, or break, continue,
 //     goto, fallthrough);
-//   - one in a `go` statement, which is not run where it is written, and one in a
-//     function literal, unless the literal is called where it is written.
+//   - one in a `go` statement that does not start a function literal, and one in a
+//     function literal, unless the literal is called, started or deferred where it
+//     is written, or ESCAPES: passed as an argument, returned, put in a composite
+//     or a field (cobra's RunE), or kept in a variable that is later called,
+//     passed, returned or stored. A discarded literal, or one in a variable nothing
+//     hands on, is dead code.
 //
 // When it is not shown, the call is live: honest code calls its helpers under
 // conditions of its input. The doubt that matters is the other way, and a call
 // that is not run but read as live is a refusal that is dropped.
 func liveCalls(info *types.Info, n ast.Node, visit func(*ast.CallExpr)) {
-	w := walker{info, visit}
+	w := walker{info, visit, n}
 	w.walk(n)
 }
 
@@ -236,13 +241,40 @@ func (w walker) walk(n ast.Node) {
 	}
 	ast.Inspect(n, func(n ast.Node) bool {
 		switch x := n.(type) {
-		case *ast.FuncLit, *ast.GoStmt:
+		case *ast.FuncLit:
+			return false // live only where a parent below says it escapes
+		case *ast.GoStmt:
+			if lit, ok := ast.Unparen(x.Call.Fun).(*ast.FuncLit); ok {
+				w.walk(lit.Body) // started where it is written
+			}
 			return false
 		case *ast.CallExpr:
 			w.visit(x)
 			if lit, ok := ast.Unparen(x.Fun).(*ast.FuncLit); ok {
 				w.walk(lit.Body)
 			}
+			for _, a := range x.Args {
+				w.escaped(a)
+			}
+		case *ast.CompositeLit:
+			for _, e := range x.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					e = kv.Value
+				}
+				w.escaped(e)
+			}
+		case *ast.ReturnStmt:
+			for _, r := range x.Results {
+				w.escaped(r)
+			}
+		case *ast.AssignStmt:
+			w.assigned(x.Lhs, x.Rhs)
+		case *ast.ValueSpec:
+			names := make([]ast.Expr, len(x.Names))
+			for i, id := range x.Names {
+				names[i] = id
+			}
+			w.assigned(names, x.Values)
 		case *ast.BinaryExpr:
 			if (x.Op == token.LAND && w.isFalse(x.X)) || (x.Op == token.LOR && w.isTrue(x.X)) {
 				w.walk(x.X)
@@ -310,6 +342,102 @@ func (w walker) walk(n ast.Node) {
 		}
 		return true
 	})
+}
+
+// escaped walks the body of e when e is a function literal that is handed on
+// where it is written (an argument, a returned value, a field of a composite).
+func (w walker) escaped(e ast.Expr) {
+	if lit, ok := ast.Unparen(e).(*ast.FuncLit); ok {
+		w.walk(lit.Body)
+	}
+}
+
+// assigned walks the body of each function literal of rhs that escapes: one
+// stored in a field, an element or a map (not a name), or in a variable that is
+// used afterwards as a callee, an argument, a returned value or a field. A
+// literal that is discarded, or kept in a variable nothing hands on, is dead.
+// When the analysis cannot tell (no object for the name), it is not live.
+func (w walker) assigned(lhs, rhs []ast.Expr) {
+	if len(lhs) != len(rhs) {
+		return
+	}
+	for i, r := range rhs {
+		lit, ok := ast.Unparen(r).(*ast.FuncLit)
+		if !ok {
+			continue
+		}
+		switch l := ast.Unparen(lhs[i]).(type) {
+		case *ast.SelectorExpr, *ast.IndexExpr:
+			w.walk(lit.Body)
+		case *ast.Ident:
+			if l.Name != "_" && w.handedOn(l) {
+				w.walk(lit.Body)
+			}
+		}
+	}
+}
+
+// objOf names the variable id stands for: by the type information when there is
+// some, else by the resolution the parser did. nil when neither tells.
+func (w walker) objOf(id *ast.Ident) any {
+	if w.info != nil {
+		if o := w.info.ObjectOf(id); o != nil {
+			return o
+		}
+		return nil
+	}
+	if id.Obj != nil { //nolint:staticcheck // the parser's own resolution is all there is without types
+		return id.Obj //nolint:staticcheck
+	}
+	return nil
+}
+
+// handedOn says the variable v is, somewhere in the walked code, called, passed
+// as an argument, returned, or stored in a composite or a field.
+func (w walker) handedOn(v *ast.Ident) bool {
+	want := w.objOf(v)
+	if want == nil || w.root == nil {
+		return false
+	}
+	is := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && id != v && w.objOf(id) == want
+	}
+	found := false
+	ast.Inspect(w.root, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			found = is(x.Fun)
+			for _, a := range x.Args {
+				found = found || is(a)
+			}
+		case *ast.ReturnStmt:
+			for _, r := range x.Results {
+				found = found || is(r)
+			}
+		case *ast.CompositeLit:
+			for _, e := range x.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					e = kv.Value
+				}
+				found = found || is(e)
+			}
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for i, r := range x.Rhs {
+					switch ast.Unparen(x.Lhs[i]).(type) {
+					case *ast.SelectorExpr, *ast.IndexExpr:
+						found = found || is(r)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return found
 }
 
 // list walks the statements of a block up to the one that ends its flow.
