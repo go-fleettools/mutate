@@ -48,6 +48,56 @@ func TestACrashAfterATestsFrameIsThePackages(t *testing.T) {
 	}
 }
 
+// ⛔ The runtime writes `panic:` wherever the output is, so an indented line left
+// open just before indents the crash. It is no more that passed test's for that:
+// the goroutine header under it is still at column 0.
+func TestAnIndentedCrashAfterAFrameIsThePackages(t *testing.T) {
+	for _, program := range []string{"indented", "indentedtab", "indentedmain"} {
+		for _, file := range []string{"plain.txt", "v.txt", "json.txt"} {
+			both(t, program, file, caughtByPanic)
+		}
+	}
+}
+
+// The control: an indented dump printed there has an indented header, so it is
+// no crash, and the assertion next to it stands.
+func TestAnIndentedDumpAfterAFrameIsNotACrash(t *testing.T) {
+	for _, file := range []string{"plain.txt", "v.txt", "json.txt"} {
+		both(t, "dumped", file, caught)
+	}
+}
+
+// What makes a line come "after a frame": a SKIP as much as a PASS, a subtest's
+// indented frame, only the frame of the test the line is filed under, and a last
+// line with no newline as much as any.
+func TestWhichLinesComeAfterAFrame(t *testing.T) {
+	const header = "goroutine 7 [running]:\n"
+	run := func(test, output string) string {
+		return ev("run", "w", test, "") + ev("output", "w", test, output)
+	}
+	for name, c := range map[string]struct {
+		events string
+		want   verdict
+	}{
+		"a skip frame": {run("TestA", "--- SKIP: TestA (0.00s)\n") +
+			ev("output", "w", "TestA", "panic: x\n") + ev("output", "w", "TestA", header) +
+			ev("skip", "w", "TestA", ""), caughtByPanic},
+		"a subtest's indented frame": {run("TestP/sub", "    --- PASS: TestP/sub (0.00s)\n") +
+			ev("output", "w", "TestP/sub", "panic: x\n") + ev("output", "w", "TestP/sub", header) +
+			ev("pass", "w", "TestP/sub", ""), caughtByPanic},
+		"another test's frame, printed": {run("TestA", "--- PASS: TestOther (0.00s)\n") +
+			ev("output", "w", "TestA", "panic: x\n") + ev("output", "w", "TestA", header) +
+			ev("pass", "w", "TestA", ""), caught},
+		"a last line with no newline": {run("TestA", "--- PASS: TestA (0.00s)\n") +
+			ev("output", "w", "TestA", "panic: x") + ev("pass", "w", "TestA", "") +
+			run("TestB", "goroutine 7 [running]:"), caughtByPanic},
+	} {
+		if v, _ := classify([]byte(c.events), false); v != c.want {
+			t.Errorf("%s: %q, want %q", name, v, c.want)
+		}
+	}
+}
+
 // The control: what a test prints BEFORE it passes is not a panic of the suite.
 func TestWhatAPassingTestPrintsIsStillNotAPanic(t *testing.T) {
 	for _, file := range []string{"v.txt", "json.txt", "v2.txt", "json2.txt"} {

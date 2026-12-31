@@ -252,9 +252,12 @@ func opensCrash(text string) bool {
 //
 // ⛔ A crash printed AFTER a test's PASS or SKIP frame did not end the binary
 // from inside that test's run, although it is filed under it: a goroutine of a
-// test still running, or TestMain, printed it. Unless it is indented, as a
-// test's own log is, it belongs to the package. Ambiguity resolves to PANIC: a
-// still running test that prints a panic there is read as a crash too.
+// test still running, or TestMain, printed it, so it belongs to the package.
+// The column of the `panic:` line says nothing here: the runtime writes it after
+// whatever partial line is open. The column of the header does, and traceFollows
+// asks for 0, so a dump a test logged, indented, is still not a crash. Ambiguity
+// resolves to PANIC: a still running test that prints a panic and a stack at
+// column 0 there is read as a crash too.
 //
 // It returns the tests whose lines are not assertions (the test the panic is
 // filed under and all its ancestors, since test2json files a subtest's panic
@@ -263,7 +266,7 @@ func opensCrash(text string) bool {
 func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]bool, killed map[string]bool, found bool) {
 	tainted, killed = map[testKey]bool{}, map[string]bool{}
 	for i, l := range lines {
-		if l.after && strings.TrimLeft(l.text, " \t") == l.text {
+		if l.after {
 			l.test = ""
 		}
 		if !saysCrash(l.text) || passed[testKey{l.pkg, l.test}] {

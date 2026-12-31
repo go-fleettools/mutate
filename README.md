@@ -434,9 +434,11 @@ hand:
   Both readings file it under that test, which did not end the binary: a
   goroutine of a test still running printed it, or `TestMain` did, or the test
   is running again (`-count`, `-cpu`) and its PASS is the earlier run's. Before
-  this rule such a panic read `caught` with no assertion at all. Only unindented
-  lines move, so a test's own `t.Log` does not. As for any panic no test can be
-  blamed for, that package's assertions then no longer count, except those the
+  this rule such a panic read `caught` with no assertion at all. The `panic:`
+  line may be indented, since the runtime writes it after whatever partial line
+  is open; the `goroutine N [` header under it must be at column 0, so a dump a
+  test's own `t.Log` indents is still not a crash. As for any panic no test can
+  be blamed for, that package's assertions then no longer count, except those the
   text shows were printed before an earlier crash. ⚠ A sweep made before this
   rule with `-v` or `-json` may hold `caught` verdicts that were panics.
 - **⛔ Events promised and none given is a PANIC.** When the command is `go test`
@@ -496,16 +498,24 @@ point of the tool. A PANIC from plain output carries the note *re-run with
   nothing says which test printed it (`stackdump`).
 - **A test that prints test2json lines** at the start of a line: a printed event
   that carries a panic is read as one, and a printed fragment of an event, or a
-  printed `start` with no end, reads as a stream that is not whole. So does a
-  plain line with `{"Time":"` anywhere in it that starts with `{` and is not an
-  event.
+  printed `start` with no end, reads as a stream that is not whole. So does any
+  unindented line that is not an event and holds `{"Time":"` anywhere, or starts
+  with `{"Action":"` or `{"ImportPath":"`.
 - **A test still running that prints `panic:` and a stack after another test's
   PASS frame** (`-v` or `-json` with parallel tests): nothing says which test
   printed it.
 
 #### Known false certificates (not yet closed)
 
-A stream damaged in one of these ways can still read `caught`:
+A crash can still read `caught` when:
+
+- the partial line it is written after looks like an assertion's position
+  (indented, then `a.go:1:`), which no crash line is taken from;
+- another test's PASS frame lands between the crash line and its goroutine
+  header;
+- a runner prefixes or indents plain text, so that no header is at column 0.
+
+So can a stream damaged in one of these ways:
 
 - a runner's own line inserted inside the first bytes of the event that carries
   `panic:` or `goroutine N`, so that neither half holds `{"Time":"`;

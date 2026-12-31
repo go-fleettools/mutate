@@ -1,0 +1,16 @@
+=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== CONT  TestA
+=== CONT  TestB
+--- PASS: TestA (0.02s)
+	step 1 panic: assignment to entry in nil map
+
+goroutine 33 [running]:
+w/indentedtab.TestB.func1()
+	w/indentedtab/w_test.go:21 +0x74
+created by w/indentedtab.TestB in goroutine 6
+	w/indentedtab/w_test.go:17 +0x28
+exit status 2
+FAIL	w/indentedtab	0.275s
