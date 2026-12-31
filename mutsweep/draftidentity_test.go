@@ -28,7 +28,7 @@ func TestADraftGuardIsReplacedOnlyInTheFunctionThatLostIt(t *testing.T) {
 	}
 	one := map[string]string{"n.go": top + fn("One", isNil), "c.go": calls}
 	reused := top + fn("Live", none) + fn("One", isNeg)
-	const shared, moved, changed = "several functions of that name", "may live on as ", "no caller left as it was"
+	const shared, moved, changed = "several functions of that name", "may live on as ", " is not in the head as it was"
 	for name, tc := range map[string]struct {
 		steps []map[string]string // the files of each commit, "" for one that is gone
 		why   string              // what the refusal says; "" when the guard is excused
@@ -73,20 +73,41 @@ func TestADraftGuardIsReplacedOnlyInTheFunctionThatLostIt(t *testing.T) {
 		}, changed},
 		"no caller": {[]map[string]string{
 			{"n.go": top + fn("One", isNil)}, {"n.go": reused},
-		}, changed},
+		}, moved + "n.go:Live" + callersChanged + noCaller},
 		"no caller but itself": {[]map[string]string{
 			{"n.go": top + fn("One", "_ = One\n\t"+isNil)}, {"n.go": top + fn("Live", none) + fn("One", "_ = One\n\t"+isNeg)},
-		}, changed},
+		}, noCaller},
+		"itself, and the callers as they were": {[]map[string]string{
+			{"n.go": top + fn("One", "_ = One\n\t"+isNil), "c.go": calls}, {"n.go": top + fn("Live", none) + fn("One", "_ = One\n\t"+isNeg)},
+		}, ""},
 		"no caller but a test": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "n_test.go": test}, {"n.go": reused},
-		}, changed},
+		}, noCaller},
 		"no caller, and another method of that name": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "u.go": "package g\n\ntype U struct{}\n\nfunc (U) One() {}\n"}, {"n.go": reused},
-		}, changed},
+		}, noCaller},
 		"one of two callers changed": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "c.go": calls, "d.go": "package g\n\nvar Also = One\n"},
 			{"n.go": reused, "c.go": live},
-		}, changed},
+		}, moved + "n.go:Live" + callersChanged + "c.go:Run" + changed},
+		"two callers changed, the first is named": {[]map[string]string{
+			{"n.go": top + fn("One", isNil), "c.go": calls, "b.go": "package g\n\nvar Also = One\n"},
+			{"n.go": reused, "c.go": live, "b.go": "package g\n\nvar Also = Live\n"},
+		}, callersChanged + "b.go" + changed},
+		"one of two callers of the same text changed": {[]map[string]string{
+			{"n.go": top + fn("One", isNil), "b.go": "package g\n\nvar _ = One\n", "c.go": "package g\n\nvar _ = One\n"},
+			{"n.go": reused, "b.go": "package g\n\n// Said.\nvar _ = One\n", "c.go": "package g\n\nvar _ = Live\n"},
+		}, callersChanged + "c.go" + changed},
+		"one of two callers of the same text in one file gone": {[]map[string]string{
+			{"n.go": top + fn("One", isNil), "c.go": "package g\n\nvar _ = One\nvar _ = One\n"},
+			{"n.go": reused, "c.go": "package g\n\nvar _ = One\n"},
+		}, callersChanged + "c.go" + changed},
+		"the caller left in another directory": {[]map[string]string{
+			one, {"n.go": reused, "c.go": live, "p/c.go": "package g\n\nimport . \"example.com/q\"\n\nfunc Run(with *int) error { return One(with) }\n"},
+		}, callersChanged + "c.go:Run" + changed},
+		"the caller left under another package name": {[]map[string]string{
+			one, {"n.go": "package h" + strings.TrimPrefix(reused, "package g"), "c.go": "package h" + strings.TrimPrefix(calls, "package g")},
+		}, callersChanged + "c.go:Run" + changed},
 		"one of two calls in one file changed": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "c.go": calls + "\nvar Also = One\n"},
 			{"n.go": reused, "c.go": live + "\nvar Also = One\n"},

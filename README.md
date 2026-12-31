@@ -1023,7 +1023,9 @@ are no part of it.
     builds the first is not in. This refuses some honest work: a guard edited in
     `main`, or in an exported function nothing in the module calls, in a push that
     also adds a helper. Callers sent to a function that already existed are not
-    noticed.
+    noticed. The callers are compared as text: what a name in them stands for
+    (another declaration of that name, an import, a variable holding a function)
+    is not followed.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
@@ -1145,7 +1147,9 @@ refs. The commits taken out of the push are read in bulk, whatever their number
 hundred of them and one for all their files. A read is bounded at 1000 git
 processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
 commits; over a bound the push is **unread**, never judged in part and never
-left to the hook's timeout. The ledger is not pruned.
+left to the hook's timeout. Comparing the callers of a lost draft guard reads
+the files that name its function, so a push that changes some hundreds of them
+can reach the first bound. The ledger is not pruned.
 
 The host kills a hook at thirty seconds, and a killed hook ALLOWS the push. So the
 hook judges under a budget of 25 seconds and, past it, **refuses** (exit 2, "stopped,
