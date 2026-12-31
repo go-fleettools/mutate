@@ -224,9 +224,10 @@ func TestOnlyWithAllSitesRepairsAFullRecordOfTheDefaultCount(t *testing.T) {
 	if err := storeRecord(record{SHA256: contentKey(src), File: "x.go", Guards: 1}); err != nil {
 		t.Fatal(err)
 	}
+	write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
 	bin := buildMutate(t)
 	var out, errOut bytes.Buffer
-	args := []string{"-dir", dir, "-sites", "all", "-only", "x.go:5,x.go:36", "-mutate-bin", bin, "--", "true"}
+	args := []string{"-dir", dir, "-sites", "all", "-only", "x.go:5,x.go:36", "-mutate-bin", bin, "--", "go", "test", "./..."}
 	run(args, &out, &errOut)
 	rec, ok, err := lookupRecord(contentKey(src))
 	if err != nil || !ok {

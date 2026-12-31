@@ -64,7 +64,7 @@ func TestAnOldMutateIsRefusedBeforeAnythingRuns(t *testing.T) {
 	write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
 	write(t, dir, "x.go", "package x\n\nfunc F(n int) int {\n\tif n < 0 {\n\t\treturn 0\n\t}\n\treturn n\n}\n")
 	var out, errOut strings.Builder
-	code := run([]string{"-dir", dir, "-mutate-bin", old, "--", "true"}, &out, &errOut)
+	code := run([]string{"-dir", dir, "-mutate-bin", old, "--", "go", "test", "./..."}, &out, &errOut)
 	if code != 2 {
 		t.Fatalf("exit %d, want 2:\n%s%s", code, out.String(), errOut.String())
 	}

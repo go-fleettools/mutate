@@ -251,8 +251,18 @@ func TestAnUnreadSweepDoesNotClearTheGate(t *testing.T) {
 	t.Setenv(recordsEnv, t.TempDir())
 	work := newPushRepo(t)
 	var out, errOut bytes.Buffer
-	cmd := append([]string{"-dir", work, "-mutate-bin", buildMutate(t), "--"}, fakeSuite(t, 72)...)
-	if c := run(cmd, &out, &errOut); c != 5 {
+	// Through sweep, not run: run refuses a command that is not `go test` or
+	// `offload test` before it sweeps (recover.go, readCommand), and the fake
+	// suite is neither.
+	cfg, cmd, code := parse(append([]string{"-dir", work, "-mutate-bin", buildMutate(t), "--"}, fakeSuite(t, 72)...), &errOut)
+	if code != 0 {
+		t.Fatalf("parse: exit %d: %s", code, errOut.String())
+	}
+	guards, _, _, err := collectGen(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := sweep(cfg, guards, cmd, &out, &errOut); c != 5 {
 		t.Fatalf("an unread sweep exited %d, want 5:\n%s", c, errOut.String())
 	}
 	if code, _, why := hookOn(t, work, "gitpush"); code != 2 {

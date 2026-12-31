@@ -19,7 +19,7 @@ import (
 func noPanic(t *testing.T, guard string, f func()) {
 	t.Helper()
 	defer func() {
-		if r := recover(); r != nil {
+		if r := recover(); r != nil { // mutsweep:recover-ok this file's tests assert, by design, what a deleted guard would panic on
 			t.Errorf("%s: panicked (%v) -- the guard that refuses first is gone", guard, r)
 		}
 	}()
