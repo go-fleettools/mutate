@@ -112,7 +112,7 @@ func TestDraftEveryVersionOfTheFileIsAskedForItsVerdict(t *testing.T) {
 						dvSweep(t, work, "n.go", dvB, caught)
 						ciClean(t, "n.go", dvB)
 					}
-					said := "a sweep is missing or does not plainly catch it as committed in "
+					said := "no sweep plainly caught it as committed in "
 					if v == caught {
 						said = ""
 					}

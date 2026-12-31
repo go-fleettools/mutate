@@ -2082,7 +2082,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				}
 			}
 			if len(unswept) > 0 {
-				g.why = "a sweep is missing or does not plainly catch it as committed in " + someOf(unswept)
+				g.why = "no sweep plainly caught it as committed in " + someOf(unswept)
 				return false
 			}
 			at := g.fn + "\x00" + id

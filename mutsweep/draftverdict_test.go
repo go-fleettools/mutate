@@ -552,7 +552,7 @@ func dvReplaced(t *testing.T, draft, head string, sweeps func(work string)) []st
 // removed, whatever was found of another copy of the same text.
 func TestAnUnaskedTwinDoesNotShareItsSiblingsCaughtVerdict(t *testing.T) {
 	const gone = "n.go:One  if with == nil"
-	const unswept = "  (its sweep does not excuse it: a sweep is missing or does not plainly catch it as committed in "
+	const unswept = "  (its sweep does not excuse it: no sweep plainly caught it as committed in "
 	const guardText = "\tif with == nil {\n\t\treturn errors.New(\"nil\")\n\t}\n"
 	const edited = "\tif with != nil && *with < 0 {\n\t\treturn none\n\t}\n"
 	// The same text in two functions of one file.
