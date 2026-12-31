@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("exit status 75\nFAIL\texample.invalid/toy/pkg\t0.132s\nFAIL\n")
+uint16(20)
+uint16(1)

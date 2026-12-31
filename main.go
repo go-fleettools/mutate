@@ -72,7 +72,9 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		"invert: succeed when the command still PASSES. For a mutation that must NOT matter")
 	unreadList := fs.String("unread-exit", exitset.DefaultUnread,
 		"exit statuses of the command that say NOTHING about the mutation (a remote runner's host-unreachable,\n"+
-			"overloaded, protocol failure): exit 5 instead of 0 or 1. LIST is `71-77,99`")
+			"overloaded, protocol failure): exit 5 instead of 0 or 1. LIST is `71-77,99`.\n"+
+			"Behind go test, `exit status N` (or a `fork/exec` error) right before a package FAIL line is a failed\n"+
+			"-exec runner, not a failed test: UNREAD when N is listed here, or suspect and not in -caught-exit")
 	caughtList := fs.String("caught-exit", exitset.DefaultCaught,
 		"exit statuses that mean a test FAILED (go test: 1). Any other non-zero status is unread")
 	if err := fs.Parse(argv); err != nil {
@@ -117,7 +119,9 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	c := exec.Command(cmd[0], cmd[1:]...)
 	// The output is bounded: a suite that floods under a mutant must not take
 	// mutate down (and read as a crash). The head and the tail are kept.
-	buf := &exitset.Capped{Head: outputHead, Tail: outputTail}
+	buf := &exitset.Capped{Head: outputHead, Tail: outputTail, Runner: func(n int) bool {
+		return exitset.RunnerStatus(n, caught, unread)
+	}}
 	c.Stdout, c.Stderr = buf, buf
 	runErr := c.Run()
 	out := buf.Bytes()
@@ -332,6 +336,17 @@ func unreadReason(cmd []string, runErr error, out []byte, buf *exitset.Capped, c
 			return fmt.Sprintf("exited with status %d behind go run (go run itself exited %d)", code, exitCode(runErr))
 		}
 		return describeExit(runErr)
+	}
+	// ⛔ `go test -exec RUNNER` exits 1 whatever went wrong with the runner too: it
+	// prints the runner's failure (`exit status 75`, or `fork/exec PATH: permission
+	// denied`) on the line before the package's FAIL line, and that FAIL line is
+	// not a failed test. buf holds it apart from the ordinary ones (ShowsFailure
+	// does not count it); a printed `--- FAIL:` or a panic still is a verdict.
+	if exitset.Sub(cmd) == "test" && !buf.ShowsFailure() {
+		if what := buf.RunnerFailure(); what != "" {
+			return fmt.Sprintf("exited with status %d behind go test, whose -exec runner failed (it printed `%s` before the "+
+				"package FAIL line, and no test failed)", exitCode(runErr), what)
+		}
 	}
 	return ""
 }

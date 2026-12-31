@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("fork/exec /x/r.sh: permission denied\r\nFAIL\tp\t0.000s")
+uint16(38)
+uint16(1)
