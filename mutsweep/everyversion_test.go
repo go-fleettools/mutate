@@ -135,8 +135,8 @@ func TestDraftAChainDoesNotHideAVersionThatSurvived(t *testing.T) {
 		first verdict
 		want  []string
 	}{
-		// No sweep ever caught it: there is no excuse to give the reason of.
-		"survived": {survived, []string{hrLost}},
+		// No sweep ever caught it, and the refusal says so.
+		"survived": {survived, []string{hrLost + huNotCaught}},
 		"caught":   {caught, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

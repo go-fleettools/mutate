@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"go/scanner"
 	"go/token"
@@ -245,6 +246,24 @@ func builtWhere(head state, fn string, was []place) state {
 	return state{fn: out}
 }
 
+// What is said of a lost guard of which no sweep plainly caught any copy: one was asked
+// about and answered otherwise, or none was asked about where the guard stood.
+const (
+	neverCaught = "no sweep plainly caught it: a survivor, a PANIC or an unread answer excuses nothing"
+	neverJudged = "no sweep has a verdict for it: the same condition and body were swept in another function or file, or by a mutsweep too old to say which copy"
+)
+
+// notCaught says which of the two holds for the guard (cond, body) that stood at copies
+// and that no sweep plainly caught. It only words a refusal.
+func notCaught(verdicts map[draftCopy]bool, copies []place, cond, body string) string {
+	for c := range verdicts {
+		if c.cond == cond && c.body == body && slices.ContainsFunc(copies, func(p place) bool { return p.file == c.file && p.fn == c.fn }) {
+			return neverCaught
+		}
+	}
+	return neverJudged
+}
+
 // What headReplaces says is missing.
 const (
 	noNewGuard        = "the function stays and no new guard stands in its place"
@@ -288,4 +307,42 @@ func headSwept(head state, fn string, holds func(place) bool) bool {
 		}
 	}
 	return n > 0
+}
+
+// headUnswept completes why, what already stands in the way of the excuse, with what
+// headSwept found missing in the head's function fn: the guards no sweep of the head
+// holds, in the order of the file, or that it has no guard at all. It only words a
+// refusal headSwept has decided.
+func headUnswept(why string, head state, fn string, holds func(place) bool) string {
+	if len(head[fn]) == 0 {
+		return cmp.Or(why, noNewGuard)
+	}
+	type waiting struct {
+		at   place
+		cond string
+	}
+	var left []waiting
+	for id, places := range head[fn] {
+		cond, _, _ := strings.Cut(id, "\x00")
+		for _, p := range places {
+			if !holds(p) {
+				left = append(left, waiting{p, cond})
+			}
+		}
+	}
+	if len(left) == 0 {
+		return why
+	}
+	slices.SortFunc(left, func(a, b waiting) int {
+		return cmp.Or(cmp.Compare(a.at.file, b.at.file), cmp.Compare(a.at.line, b.at.line), cmp.Compare(a.cond, b.cond))
+	})
+	names := make([]string, len(left))
+	for i, w := range left {
+		names[i] = fmt.Sprintf("%s:%d if %s", w.at.file, w.at.line, w.cond)
+	}
+	missing := "no sweep of the head holds " + someOf(names)
+	if why == "" {
+		return missing
+	}
+	return why + "; " + missing
 }

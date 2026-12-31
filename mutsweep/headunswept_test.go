@@ -1,0 +1,131 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// What a refusal ends with when no sweep plainly caught the lost guard.
+const (
+	huNotCaught = "  (its sweep does not excuse it: " + neverCaught + ")"
+	huNotJudged = "  (its sweep does not excuse it: " + neverJudged + ")"
+)
+
+// huJudged commits a draft swept caught, then a head nobody swept, and returns what the
+// gate calls removed.
+func huJudged(t *testing.T, draft, head string) []string {
+	t.Helper()
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", draft)
+	dvSweep(t, work, "n.go", draft, caught)
+	ciCommit(t, work, "n.go", head)
+	return removedOf(judged(t, work))
+}
+
+// A caught draft guard whose function stays is refused until the head is swept too: the
+// refusal names the guards that wait for a sweep, in the order of the file.
+func TestADraftRefusalNamesTheHeadGuardsNoSweepHolds(t *testing.T) {
+	const lost = "n.go:One  if with == nil  (its sweep does not excuse it: "
+	guard := func(cond string) string { return "if " + cond + " {\n\t\treturn none\n\t}" }
+	for name, tc := range map[string]struct{ head, want string }{
+		"one guard": {
+			ciOne(guard("with != nil && *with < 0")),
+			"no sweep of the head holds n.go:8 if with != nil && *with < 0)",
+		},
+		"four guards": {
+			ciOne(guard("*with < 4") + "\n\t" + guard("*with < 3") + "\n\t" + guard("*with < 2") + "\n\t" + guard("*with < 1")),
+			"no sweep of the head holds n.go:8 if *with < 4, n.go:11 if *with < 3, n.go:14 if *with < 2 and 1 more)",
+		},
+		"no guard": {ciNone, noNewGuard + ")"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := huJudged(t, ciGuarded, tc.head)
+			if len(got) != 1 || got[0] != lost+tc.want {
+				t.Fatalf("removed %q, want %q", got, lost+tc.want)
+			}
+		})
+	}
+}
+
+// A draft guard that was swept and never plainly caught is refused whatever the head
+// holds: the refusal says so, rather than giving no reason at all.
+func TestADraftRefusalSaysNoSweepPlainlyCaughtTheGuard(t *testing.T) {
+	const want = "n.go:One  if with == nil" + huNotCaught
+	for name, v := range map[string]verdict{"by a panic": caughtByPanic, "survived": survived} {
+		t.Run(name, func(t *testing.T) {
+			work := ciRepo(t)
+			ciCommit(t, work, "n.go", ciGuarded)
+			dvSweep(t, work, "n.go", ciGuarded, v)
+			ciCommit(t, work, "n.go", ciNone)
+			if got := removedOf(judged(t, work)); len(got) != 1 || got[0] != want {
+				t.Fatalf("removed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// "No sweep plainly caught it" is said only of a copy a sweep was asked about: a verdict
+// for the same condition and body elsewhere, or no verdict that says its copy, is no
+// verdict about this guard.
+func TestNotCaughtTellsAGuardSweptFromOneNoSweepJudged(t *testing.T) {
+	one := []place{{file: "n.go", fn: "One", line: 9}}
+	asked := func(file, fn, cond, body string) map[draftCopy]bool {
+		return map[draftCopy]bool{{file: file, fn: fn, cond: cond, body: body, sum: "s", nth: 1}: false}
+	}
+	for name, tc := range map[string]struct {
+		verdicts map[draftCopy]bool
+		copies   []place
+		want     string
+	}{
+		"this guard":        {asked("n.go", "One", "a", "return"), one, neverCaught},
+		"another function":  {asked("n.go", "Two", "a", "return"), one, neverJudged},
+		"another file":      {asked("m.go", "One", "a", "return"), one, neverJudged},
+		"another condition": {asked("n.go", "One", "b", "return"), one, neverJudged},
+		"another body":      {asked("n.go", "One", "a", "return nil"), one, neverJudged},
+		"no verdict":        {nil, one, neverJudged},
+		"no copy":           {asked("n.go", "One", "a", "return"), nil, neverJudged},
+		"the second copy": {
+			asked("n.go", "One", "a", "return"),
+			[]place{{file: "m.go", fn: "One", line: 3}, {file: "n.go", fn: "One", line: 9}},
+			neverCaught,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := notCaught(tc.verdicts, tc.copies, "a", "return"); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// What stands in the way of a function that is not where it was is said first, and the
+// guards of the head that wait for a sweep complete it: neither hides the other.
+func TestTheHeadGuardsNoSweepHoldsCompleteAnotherReason(t *testing.T) {
+	head := state{"n.go:One": {
+		"b\x00return": {{file: "n.go", line: 20}, {file: "n.go", line: 9}},
+		"a\x00return": {{file: "n.go", line: 12}},
+	}}
+	none := func(place) bool { return false }
+	all := func(place) bool { return true }
+	for name, tc := range map[string]struct {
+		why, fn string
+		holds   func(place) bool
+		want    string
+	}{
+		"both":                      {"it may live on", "n.go:One", none, "it may live on; no sweep of the head holds n.go:9 if b, n.go:12 if a, n.go:20 if b"},
+		"alone":                     {"", "n.go:One", none, "no sweep of the head holds n.go:9 if b, n.go:12 if a, n.go:20 if b"},
+		"only those that wait":      {"", "n.go:One", func(p place) bool { return p.line != 12 }, "no sweep of the head holds n.go:12 if a"},
+		"a function with no guard":  {"", "n.go:Two", none, noNewGuard},
+		"a function that is absent": {"it may live on", "n.go:Two", none, "it may live on"},
+		"everything held":           {"it may live on", "n.go:One", all, "it may live on"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := headUnswept(tc.why, head, tc.fn, tc.holds); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if strings.Contains(noNewGuard, "sweep") {
+		t.Errorf("a function that holds no guard waits for no sweep: %q", noNewGuard)
+	}
+}

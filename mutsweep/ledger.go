@@ -1984,9 +1984,15 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					most, lacks, when = st, n, i
 				}
 			}
+			// Said here and not where the excuse is asked: that is skipped when no sweep of
+			// the push ever caught anything.
+			why := ""
+			if !swept && lacks > 0 {
+				why = notCaught(caughtDrafts, every[fn][id], cond, body)
+			}
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
-				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when, versions: versions})
+				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when, versions: versions, why: why})
 			}
 		}
 	}
@@ -2102,6 +2108,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 							a.ok, a.why = false, other
 						}
 					}
+				} else if !a.ok {
+					a.why = headUnswept(a.why, head, g.fn, holds)
 				}
 				excused[at] = a
 			}
