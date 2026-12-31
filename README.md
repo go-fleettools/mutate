@@ -422,11 +422,18 @@ hand:
   killed: none of that package's lines count.
 - **Nothing is attributed across packages.** Tests are keyed by package, so
   `a.TestParse`'s assertion is not hidden behind `b.TestParse/edge`'s panic.
-- **Two readings, and the report says which one answered.** When the command is
-  `go test` with `-json`, the events say which package and test printed each line.
-  Otherwise the plain output is read, and a line belongs to the test named by the
-  last `=== RUN` or `--- FAIL:` line before it, within one package. That is a
-  reading of prose, so the header of every sweep names the method.
+- **Two readings, and either one's panic stands.** The output is read as text,
+  where a line belongs to the test named by the last `=== RUN` or `--- FAIL:`
+  line before it, within one package. When it holds test2json events, they are
+  read too: they say which package and test printed each line. The command is not
+  asked — `go test -json` behind a wrapper is read the same way — and a test that
+  prints an event cannot switch the text reading off. The verdict is `caught`
+  only when neither reading finds a panic; each result's line names the one that
+  answered.
+- **⛔ A stream that is not whole is a PANIC.** A line that holds an event and is
+  not one (cut short, or behind a runner's prefix), or a package that started and
+  never ended, may have taken the panic with it. Other lines a wrapper or `go`
+  mixes into the stream are not events and are ignored.
 - **No evidence is not luck.** A red suite with no panic in it — a `TestMain` that
   exits 1, a vet failure — stays `caught`: the claim that a guard is held only by
   luck needs a panic to point at.
@@ -474,6 +481,14 @@ point of the tool. A PANIC from plain output carries the note *re-run with
 - **`b.Fatal` next to a panicking benchmark**, in plain output.
 - **A stack dump printed by a passing test**, in plain output without `-v`, where
   nothing says which test printed it (`stackdump`).
+- **A test that prints test2json lines** at the start of a line: a printed event
+  that carries a panic is read as one, and a printed fragment of an event, or a
+  printed `start` with no end, reads as a stream that is not whole.
+
+⚠ Before this rule, events were read only when the command was literally
+`go test` with `-json`. A sweep made with `-json` behind a wrapper (`offload test`,
+a script, `make`) may hold `caught` verdicts that were panics: sweep those
+guards again.
 
 This needs the `mutate` that comes with it: `mutsweep` asks it to print a caught
 mutant's output (`mutate -echo`). An older one rejects the flag with exit status 2,
@@ -1353,9 +1368,8 @@ They assert what must hold for **every** input, never the verdict of any one
 of them — a fuzzer has no oracle for "is this red a panic", and writing one
 would mean reimplementing the rule beside itself, so the two would agree by
 construction and measure nothing. What they assert is that it answers at all,
-that the verdict is one of exactly the two values this stage decides, that a
-reading asked in JSON which fell back to text agrees with the plain reading,
-and that **no verdict is ever recorded about a test with no name**. The last
+that the verdict is one of exactly the two values this stage decides, that it is
+PANIC whenever the text or the events alone say PANIC, and that **no verdict is ever recorded about a test with no name**. The last
 of those found the `--- Expected` defect above in 15.56 s, where the unit
 suite and a selfcheck on three operating systems had not. Reduced crashers
 are committed under `mutsweep/testdata/fuzz/`, so they replay in plain

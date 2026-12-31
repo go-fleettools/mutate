@@ -86,11 +86,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	}
 	fmt.Fprintf(stdout, "mutsweep: %d %s, %v each at most, through %q (the suite itself takes %v)\n",
 		len(guards), cfg.noun(), cfg.timeout, strings.Join(cmd, " "), base.Round(time.Millisecond))
-	method := byText
-	if asksForJSON(cmd) {
-		method = byJSON
-	}
-	fmt.Fprintf(stdout, "mutsweep: a red suite is read from %s, to tell an assertion from a panic\n", method)
+	fmt.Fprintf(stdout, "mutsweep: a red suite is read from %s and from any %s in it, to tell an assertion from a panic\n", byText, byJSON)
 	fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 
 	if err := checkFreeSpace(cfg); err != nil {
@@ -446,7 +442,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		}
 	case err == nil:
 		var by how
-		r.verdict, by = classify(out, asksForJSON(cmd))
+		r.verdict, by = classify(out)
 		r.note = took.Round(time.Second).String()
 		if r.verdict == caughtByPanic {
 			r.note += "  no test failed by an assertion (read from " + string(by) + ")"

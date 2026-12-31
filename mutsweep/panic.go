@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -75,23 +74,6 @@ const (
 	byText how = "the plain output"
 )
 
-// asksForJSON says whether the command is `go test` run with -json, in which
-// case its output is a stream of events rather than text.
-func asksForJSON(cmd []string) bool {
-	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
-		return false
-	}
-	for _, a := range cmd[2:] {
-		if a == "--" {
-			return false
-		}
-		if a == "-json" || a == "--json" || a == "-json=true" || a == "--json=true" {
-			return true
-		}
-	}
-	return false
-}
-
 // outLine is one line of a suite's output with the test that printed it.
 type outLine struct {
 	pkg, test, text string
@@ -112,29 +94,60 @@ var assertionLine = regexp.MustCompile(`^\s+[^\s:]+\.go:\d+: `)
 //
 // Nothing found to point at is CAUGHT, never panic: the claim that a guard is
 // held only by luck needs a panic to show.
-func classify(out []byte, asJSON bool) (verdict, how) {
-	method := byText
-	var lines []outLine
-	var passed map[testKey]bool
-	if asJSON {
-		method = byJSON
-		var ok bool
-		if lines, passed, ok = readEvents(out); !ok {
-			// No event at all: whatever ran did not speak JSON, so say that the
-			// plain reading is what answered.
-			method = byText
-			lines, passed = readText(out)
-		}
-	} else {
-		lines, passed = readText(out)
+//
+// ⛔ WHETHER THE OUTPUT IS EVENTS IS ASKED OF THE OUTPUT, never of the command: a
+// wrapper such as `offload test … -json` speaks test2json under another name, and
+// read as text its panics were certified caught. And a test can PRINT an event,
+// so finding one does not switch the plain reading off: both read, and either
+// one's panic stands.
+func classify(out []byte) (verdict, how) {
+	v, method := decide(readText(out)), byText
+	if lines, passed, ok := readEvents(out); ok && v == caught {
+		v, method = decide(lines, passed), byJSON
 	}
-	v := decide(lines, passed)
 	// ⛔ Output that lost its middle may have lost the panic with it: ambiguity
 	// resolves to PANIC, never to caught.
-	if v == caught && wasCut(out) {
+	if v == caught && (wasCut(out) || lostEvents(out)) {
 		v = caughtByPanic
 	}
 	return v, method
+}
+
+// lostEvents is whether an event stream in the output is not whole, so that a
+// panic may have gone unread: a line that holds an event and is not one (cut
+// short, or behind a runner's prefix), or a package that started and never
+// ended. An indented line is what a test logged, not the stream.
+func lostEvents(out []byte) bool {
+	running := map[string]bool{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if strings.TrimLeft(line, " \t") != line {
+			continue
+		}
+		var e event
+		if json.Unmarshal([]byte(line), &e) != nil {
+			if holdsEvent(line) {
+				return true
+			}
+			continue
+		}
+		if e.Test != "" {
+			continue
+		}
+		switch e.Action {
+		case "start":
+			running[e.Package] = true
+		case "pass", "skip", "fail":
+			delete(running, e.Package)
+		}
+	}
+	return len(running) > 0
+}
+
+// holdsEvent is whether the line holds the opening of an event. An event of
+// `go test -json` starts with its time, wherever a prefix has put it; the other two
+// openings count only at the start, where a test's own message rarely has them.
+func holdsEvent(line string) bool {
+	return strings.Contains(line, `{"Time":"`) || strings.HasPrefix(line, `{"Action":"`) || strings.HasPrefix(line, `{"ImportPath":"`)
 }
 
 // decide is the rule itself, kept apart from both readers. `passed` holds the

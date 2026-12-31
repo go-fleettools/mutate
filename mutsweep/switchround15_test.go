@@ -455,7 +455,7 @@ func zeroProbeOutput(t *testing.T, bin, work, src string) string {
 		c := exec.Command(bin, "-echo", "-file", "g.go", "-from", g.maybeFrom, "-to", g.maybeTo, "--", "go", "test", "./...")
 		c.Dir = work
 		out, err := c.CombinedOutput()
-		v, _ := classify(out, false)
+		v, _ := classify(out)
 		fmt.Fprintf(&b, "exit: %v, read as %s\n%s\n", err, v, out)
 	}
 	return b.String()

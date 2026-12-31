@@ -11,32 +11,11 @@ import (
 
 func TestTheMethodIsNamed(t *testing.T) {
 	ev := `{"Action":"fail","Package":"x","Test":"TestA"}` + "\n"
-	if _, m := classify([]byte(ev), true); m != byJSON {
+	if _, m := classify([]byte(ev)); m != byJSON {
 		t.Errorf("events read as %q", m)
 	}
-	if _, m := classify([]byte("--- FAIL: TestA\n"), false); m != byText {
+	if _, m := classify([]byte("--- FAIL: TestA\n")); m != byText {
 		t.Errorf("text read as %q", m)
-	}
-	if _, m := classify([]byte("--- FAIL: TestA\n"), true); m != byText {
-		t.Errorf("a command that said -json but spoke text must be reported as read from text, got %q", m)
-	}
-}
-
-func TestOnlyGoTestWithJSONIsReadAsEvents(t *testing.T) {
-	for cmd, want := range map[string]bool{
-		"go test -json ./...":             true,
-		"go test -count 1 -json ./...":    true,
-		"/usr/local/go/bin/go test -json": true,
-		"go test -json=true ./...":        true,
-		"go test ./...":                   false,
-		"go vet -json ./...":              false,
-		"make test -json":                 false,
-		"go test -run X -- -json":         false,
-		"go":                              false,
-	} {
-		if got := asksForJSON(strings.Fields(cmd)); got != want {
-			t.Errorf("%q: asksForJSON = %v, want %v", cmd, got, want)
-		}
 	}
 }
 
@@ -324,7 +303,7 @@ main.worker()
 FAIL	x	0.2s
 FAIL
 `)
-	if v, _ := classify(out, false); v != caughtByPanic {
+	if v, _ := classify(out); v != caughtByPanic {
 		t.Errorf("a panic after a diff header read as %q, want %q: the header was taken for a verdict and the panic filed under something that passed", v, caughtByPanic)
 	}
 	if _, passed := readText(out); passed[testKey{"p0", "---"}] {
@@ -350,7 +329,7 @@ panic: send on closed channel
 goroutine 42 [running]:
 FAIL	x	0.1s
 `)
-	if v, _ := classify(out, false); v != caughtByPanic {
+	if v, _ := classify(out); v != caughtByPanic {
 		t.Errorf("a package-level panic after a truncated FAIL line read as %q, want %q", v, caughtByPanic)
 	}
 	_, passed := readText(out)

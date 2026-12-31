@@ -57,7 +57,7 @@ FAIL
 `
 
 func TestAnAssertionBeforeAnUnannouncedPanicIsACatch(t *testing.T) {
-	if v, _ := classify([]byte(failThenGoroutinePanic), false); v != caught {
+	if v, _ := classify([]byte(failThenGoroutinePanic)); v != caught {
 		t.Errorf("a failed test followed by a goroutine panic read as %q, want %q", v, caught)
 	}
 }
@@ -82,7 +82,7 @@ x.TestB(0x1)
 FAIL	x	0.2s
 FAIL
 `)
-	if v, _ := classify(out, false); v != caughtByPanic {
+	if v, _ := classify(out); v != caughtByPanic {
 		t.Errorf("a test that panicked itself read as %q, want %q", v, caughtByPanic)
 	}
 }
@@ -117,7 +117,7 @@ func TestFuzzAndExamplePanicsStayAPanic(t *testing.T) {
 		"testing.runExample.func2()\n\ttesting/run_example.go:70 +0x2\n" +
 		"panic({0x1, 0x2})\n\truntime/panic.go:859 +0x120\nFAIL\tx\t0.2s\nFAIL\n"
 	for name, out := range map[string]string{"fuzz": fuzz, "example": example} {
-		if v, _ := classify([]byte(out), false); v != caughtByPanic {
+		if v, _ := classify([]byte(out)); v != caughtByPanic {
 			t.Errorf("%s: read as %q, want %q", name, v, caughtByPanic)
 		}
 	}
@@ -141,7 +141,7 @@ x.worker()
 FAIL	x	0.2s
 FAIL
 `)
-	if v, _ := classify(out, false); v != caughtByPanic {
+	if v, _ := classify(out); v != caughtByPanic {
 		t.Errorf("a panic with no prior fail read as %q, want %q", v, caughtByPanic)
 	}
 }
@@ -162,7 +162,7 @@ testing.tRunner.func1.2({0x1, 0x2})
 FAIL	x	0.2s
 FAIL
 `)
-	if v, _ := classify(out, false); v != caught {
+	if v, _ := classify(out); v != caught {
 		t.Errorf("an assertion of a test finished before another's own panic read as %q, want %q", v, caught)
 	}
 }

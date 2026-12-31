@@ -17,11 +17,10 @@ import (
 //
 //  1. it answers at all — no panic, no index out of range, on arbitrary bytes;
 //  2. the verdict is one of exactly two values, and the method one of two;
-//  3. ⭐ when the input is not a JSON event stream, asking for the JSON reading
-//     must give the SAME answer as asking for the plain one, because readEvents
-//     reports !ok and classify falls back. A divergence there means the fallback
-//     read something the plain reader did not, which is the shape of the defect
-//     that let `-json` on a non-JSON command report a method it had not used.
+//  3. ⭐ it is never weaker than either reading alone: whenever the plain reader
+//     or the event reader finds a panic, the verdict is PANIC. An output is read
+//     both ways because a wrapper can carry events under any command and a test
+//     can print an event, so neither reading may switch the other off.
 //
 // ⛔ What is deliberately NOT asserted is the verdict itself. A fuzzer has no
 // oracle for "is this red a panic", and writing one would mean reimplementing the
@@ -54,8 +53,14 @@ func FuzzClassify(f *testing.F) {
 		// like a parent's.
 		`{"Action":"output","Package":"x","Test":"TestA","Output":"panic: boom\ngoroutine 1 [running]:\n"}` + "\n" +
 			`{"Action":"fail","Package":"x","Test":"TestA/sub"}` + "\n",
-		// Not JSON at all, so the -json reading must fall back.
+		// Not JSON at all: there is no event to read.
 		"{not json\n--- FAIL: TestA\n    a_test.go:7: want 1\n",
+		// A stream that is not whole: a package that never ends, a last line cut,
+		// an event behind a runner's prefix, a test printing an event.
+		`{"Action":"start","Package":"x"}` + "\n",
+		`{"Time":"2026-01-01T00:00:00Z","Action":"out`,
+		`runner: {"Time":"2026-01-01T00:00:00Z","Action":"pass","Package":"x"}` + "\n",
+		`{"Action":"pass","Package":"x","Test":"TestA"}` + "\npanic: boom\n\ngoroutine 1 [running]:\n",
 		// A line with no trailing newline, and a very long one.
 		"--- FAIL: TestA\n    a_test.go:7: want 1",
 		"--- FAIL: TestA\n    a_test.go:7: " + strings.Repeat("x", 70000) + "\npanic: boom\n\ngoroutine 1 [running]:\n",
@@ -64,32 +69,29 @@ func FuzzClassify(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, out []byte) {
-		plain, mPlain := classify(out, false)
-		asJSON, mJSON := classify(out, true)
+		v, m := classify(out)
 
-		for _, c := range []struct {
-			name string
-			v    verdict
-			m    how
-		}{{"plain", plain, mPlain}, {"-json", asJSON, mJSON}} {
-			// Exactly two verdicts come out of here. SURVIVED, HUNG and "not a
-			// mutant" are decided before the output is ever read, so one of them
-			// appearing would mean the classifier invented a verdict its caller
-			// counts in another bucket.
-			if c.v != caught && c.v != caughtByPanic {
-				t.Fatalf("%s: verdict %q is neither %q nor %q", c.name, c.v, caught, caughtByPanic)
-			}
-			if c.m != byText && c.m != byJSON {
-				t.Fatalf("%s: method %q is neither %q nor %q", c.name, c.m, byText, byJSON)
-			}
+		// Exactly two verdicts come out of here. SURVIVED, HUNG and "not a
+		// mutant" are decided before the output is ever read, so one of them
+		// appearing would mean the classifier invented a verdict its caller
+		// counts in another bucket.
+		if v != caught && v != caughtByPanic {
+			t.Fatalf("verdict %q is neither %q nor %q", v, caught, caughtByPanic)
+		}
+		if m != byText && m != byJSON {
+			t.Fatalf("method %q is neither %q nor %q", m, byText, byJSON)
 		}
 
-		// ⭐ The fallback must be an equality, not an approximation: if the bytes
-		// are not an event stream, the two readings read the same text and must
-		// agree. When they ARE events, the readings are of different grammars and
-		// are allowed to differ -- that is the whole reason -json is preferred.
-		if mJSON == byText && asJSON != plain {
-			t.Fatalf("not an event stream, yet the -json reading fell back to text and answered %q where the plain reading answered %q", asJSON, plain)
+		plain := decide(readText(out))
+		lines, passed, ok := readEvents(out)
+		if plain == caughtByPanic && v != caughtByPanic {
+			t.Fatalf("the plain reading finds a panic and the verdict is %q", v)
+		}
+		if ok && decide(lines, passed) == caughtByPanic && v != caughtByPanic {
+			t.Fatalf("the events hold a panic and the verdict is %q", v)
+		}
+		if !ok && m != byText {
+			t.Fatalf("no event in the output, yet the method is %q", m)
 		}
 	})
 }
