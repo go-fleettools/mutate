@@ -1921,15 +1921,18 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		at             place
 		when           int    // the index of most in held
 		versions       []int  // for a guard some sweep caught, every tree that lost it
-		why            string // what kept a caught draft from being excused
+		why            string // what kept a swept draft from being excused
 	}
 	var gone []lost
 	shas := append(commits[:len(commits):len(commits)], loose...) // of each tree of held
 	caughtDrafts := draftsCaught(l)
 	ever := map[draftCopy]bool{}
+	judgedAt := map[draftCopy]bool{} // whatever the verdict: it only words a refusal
 	for c, ok := range caughtDrafts {
+		at := draftCopy{file: c.file, fn: c.fn, cond: c.cond, body: c.body}
+		judgedAt[at] = true
 		if ok {
-			ever[draftCopy{file: c.file, fn: c.fn, cond: c.cond, body: c.body}] = true
+			ever[at] = true
 		}
 	}
 	every := state{}
@@ -1988,7 +1991,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			// the push ever caught anything.
 			why := ""
 			if !swept && lacks > 0 {
-				why = notCaught(caughtDrafts, every[fn][id], cond, body)
+				why = notCaught(judgedAt, every[fn][id], cond, body)
 			}
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
@@ -2079,7 +2082,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 				}
 			}
 			if len(unswept) > 0 {
-				g.why = "no sweep plainly caught it as committed in " + someOf(unswept)
+				g.why = "a sweep is missing or does not plainly catch it as committed in " + someOf(unswept)
 				return false
 			}
 			at := g.fn + "\x00" + id
@@ -2109,6 +2112,10 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						}
 					}
 				} else if !a.ok {
+					// What a sweep of the head alone would not answer is said first.
+					if missing, _ := headReplaces(head, held, g.fn, id, was, plain); a.why == "" && missing != newGuardNotCaught {
+						a.why = missing
+					}
 					a.why = headUnswept(a.why, head, g.fn, holds)
 				}
 				excused[at] = a

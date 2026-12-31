@@ -246,18 +246,20 @@ func builtWhere(head state, fn string, was []place) state {
 	return state{fn: out}
 }
 
-// What is said of a lost guard of which no sweep plainly caught any copy: one was asked
-// about and answered otherwise, or none was asked about where the guard stood.
+// What is said of a lost guard of which no copy counts as plainly caught: a sweep judged
+// one where the guard stood, and either none caught it or two sweeps disagree, or no sweep
+// judged any there.
 const (
-	neverCaught = "no sweep plainly caught it: a survivor, a PANIC or an unread answer excuses nothing"
+	neverCaught = "its sweeps do not all plainly catch it: a survivor, a PANIC or an unread answer excuses nothing"
 	neverJudged = "no sweep has a verdict for it: the same condition and body were swept in another function or file, or by a mutsweep too old to say which copy"
 )
 
-// notCaught says which of the two holds for the guard (cond, body) that stood at copies
-// and that no sweep plainly caught. It only words a refusal.
-func notCaught(verdicts map[draftCopy]bool, copies []place, cond, body string) string {
-	for c := range verdicts {
-		if c.cond == cond && c.body == body && slices.ContainsFunc(copies, func(p place) bool { return p.file == c.file && p.fn == c.fn }) {
+// notCaught says which of the two holds for the guard (cond, body) that stood at copies.
+// judgedAt holds the guards some sweep has a verdict for, whatever it says, without sum or
+// position. It only words a refusal.
+func notCaught(judgedAt map[draftCopy]bool, copies []place, cond, body string) string {
+	for _, p := range copies {
+		if judgedAt[draftCopy{file: p.file, fn: p.fn, cond: cond, body: body}] {
 			return neverCaught
 		}
 	}
@@ -268,7 +270,7 @@ func notCaught(verdicts map[draftCopy]bool, copies []place, cond, body string) s
 const (
 	noNewGuard        = "the function stays and no new guard stands in its place"
 	newGuardNarrower  = "a new guard stands in its place, and is built on fewer platforms"
-	newGuardNotCaught = "a new guard stands in its place, and no sweep plainly caught it"
+	newGuardNotCaught = "a new guard stands in its place, and its sweep does not plainly catch it"
 )
 
 // gainsGuard says whether the head's function fn holds a guard, caught or not, of

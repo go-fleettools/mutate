@@ -970,9 +970,10 @@ are no part of it.
   guard may replace
   several removed ones: two guards merged into one are no removal. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
-  in its place keeps it removed; when the head's guards are swept, the refusal
-  says which is missing, the new guard, a platform it is not built on, or a
-  sweep that plainly caught it. A `caught` recorded under an exit status a
+  in its place keeps it removed. The refusal says what is missing: a verdict for
+  the removed guard, or sweeps that all plainly catch it; a sweep of the head,
+  with the guards that wait for one; a new guard, a platform it is not built on,
+  or a sweep that plainly catches it. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked

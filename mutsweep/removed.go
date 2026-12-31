@@ -287,7 +287,7 @@ type removal struct {
 	// edit is where the guard stood in the base and stands in the head, for a
 	// removal that is a body edited in place (bodyedit.go); zero for any other.
 	edit editSite
-	// kept says why a draft guard a sweep found caught is still a removal: what
+	// kept says why a lost draft guard is still a removal: what its sweeps said, what
 	// stood in the way of calling its function gone, or the replacement that is
 	// missing. It is said, and it answers nothing.
 	kept string
@@ -2143,11 +2143,23 @@ func mergeSwept(gone, swept []removal) []removal {
 		case r.unswept != spot{} && gone[at].unswept == spot{}:
 			gone[at].unswept = r.unswept
 		}
-		if at >= 0 && gone[at].kept == "" {
-			gone[at].kept = r.kept
+		if at >= 0 {
+			gone[at].kept = bothReasons(gone[at].kept, r.kept)
 		}
 	}
 	return gone
+}
+
+// bothReasons says a, then b unless a says it already: two guards that read the same in
+// a refusal may each be kept for a reason of its own.
+func bothReasons(a, b string) string {
+	switch {
+	case a == "":
+		a = b
+	case b != "" && !strings.Contains("; "+a+"; ", "; "+b+"; "):
+		a += "; " + b
+	}
+	return a
 }
 
 // answerThenMerge drops what the head answers, THEN merges the ledger's removals
