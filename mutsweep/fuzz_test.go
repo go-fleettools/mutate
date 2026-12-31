@@ -20,7 +20,9 @@ import (
 //  3. ⭐ it is never weaker than either reading alone: whenever the plain reader
 //     or the event reader finds a panic, the verdict is PANIC. An output is read
 //     both ways because a wrapper can carry events under any command and a test
-//     can print an event, so neither reading may switch the other off.
+//     can print an event, so neither reading may switch the other off;
+//  4. promising events changes the answer only when there is none, and then the
+//     answer is PANIC.
 //
 // ⛔ What is deliberately NOT asserted is the verdict itself. A fuzzer has no
 // oracle for "is this red a panic", and writing one would mean reimplementing the
@@ -69,7 +71,8 @@ func FuzzClassify(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, out []byte) {
-		v, m := classify(out)
+		v, m := classify(out, false)
+		asked, mAsked := classify(out, true)
 
 		// Exactly two verdicts come out of here. SURVIVED, HUNG and "not a
 		// mutant" are decided before the output is ever read, so one of them
@@ -92,6 +95,13 @@ func FuzzClassify(f *testing.F) {
 		}
 		if !ok && m != byText {
 			t.Fatalf("no event in the output, yet the method is %q", m)
+		}
+		want := v
+		if !ok {
+			want = caughtByPanic
+		}
+		if asked != want || mAsked != m {
+			t.Fatalf("promised events: %q from %q, want %q from %q", asked, mAsked, want, m)
 		}
 	})
 }

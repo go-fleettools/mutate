@@ -11,8 +11,29 @@ import (
 // wrapped classifies out as the sweep does when the test command is a wrapper
 // around `go test -json`, which nothing but the output says.
 func wrapped(out []byte) verdict {
-	v, _ := classify(out)
+	v, _ := classify(out, false)
 	return v
+}
+
+// ⛔ `go test -json` itself promises events: an output without one is not a
+// plain catch. A wrapper promises nothing, and there the text answers.
+func TestAPromisedStreamWithNoEventIsNeverAPlainCatch(t *testing.T) {
+	text := []byte("--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\n")
+	for _, c := range []struct {
+		name     string
+		out      []byte
+		promised bool
+		want     verdict
+		method   how
+	}{
+		{"promised, no event", text, true, caughtByPanic, byText},
+		{"promised, whole events with an assertion", realJSON(t, asserts), true, caught, byJSON},
+		{"not promised, a plain assertion", text, false, caught, byText},
+	} {
+		if v, m := classify(c.out, c.promised); v != c.want || m != c.method {
+			t.Errorf("%s: %q read from %q, want %q from %q", c.name, v, m, c.want, c.method)
+		}
+	}
 }
 
 // realJSON is what `go test -json` prints for a red module of these files.
@@ -110,7 +131,7 @@ func TestAStreamThatIsNotWholeIsNeverAPlainCatch(t *testing.T) {
 func TestPrintedEventsDoNotHideAPanic(t *testing.T) {
 	forged := ev("start", "w", "", "") + ev("output", "w", "", "all is well\n") + ev("pass", "w", "", "")
 	out := []byte("=== RUN   TestA\n" + forged + trace + "FAIL\tw\t0.1s\n")
-	if v, m := classify(out); v != caughtByPanic || m != byText {
+	if v, m := classify(out, false); v != caughtByPanic || m != byText {
 		t.Errorf("%q read from %q, want %q from %q", v, m, caughtByPanic, byText)
 	}
 	if got := wrapped(out); got != caughtByPanic {

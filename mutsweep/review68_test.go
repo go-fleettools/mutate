@@ -28,7 +28,7 @@ FAIL
 `
 
 func TestReviewLoggedChildFailThenGoroutinePanicIsNotACatch(t *testing.T) {
-	if v, _ := classify([]byte(loggedChildFailThenGoroutinePanic)); v != caughtByPanic {
+	if v, _ := classify([]byte(loggedChildFailThenGoroutinePanic), false); v != caughtByPanic {
 		t.Errorf("a panic after a LOGGED child FAIL block read as %q, want %q", v, caughtByPanic)
 	}
 }
@@ -43,7 +43,7 @@ func TestReviewReadTextIsNotQuadraticInPanicLines(t *testing.T) {
 	readText(out)
 	readTextTime := time.Since(start)
 	start = time.Now()
-	classify(out)
+	classify(out, false)
 	classifyTime := time.Since(start)
 	t.Logf("n=%d readText %v, classify %v", n, readTextTime, classifyTime)
 	if readTextTime > 500*time.Millisecond {

@@ -430,6 +430,10 @@ hand:
   prints an event cannot switch the text reading off. The verdict is `caught`
   only when neither reading finds a panic; each result's line names the one that
   answered.
+- **⛔ Events promised and none given is a PANIC.** When the command is `go test`
+  with `-json` itself, an output holding no event at all is not the answer it
+  promised, so it is never a plain `caught`. A wrapper promises nothing: there the
+  output alone decides.
 - **⛔ A stream that is not whole is a PANIC.** A line that holds an event and is
   not one (cut short, or behind a runner's prefix), or a package that started and
   never ended, may have taken the panic with it. Other lines a wrapper or `go`

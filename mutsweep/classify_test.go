@@ -85,8 +85,8 @@ func TestClassifyOnRealGoTestOutput(t *testing.T) {
 	} {
 		for _, flags := range c.modes {
 			t.Run(c.fixtures+" "+c.pkg+" "+strings.Join(flags, " "), func(t *testing.T) {
-				out, _ := goTest(t, c.fixtures, c.pkg, flags...)
-				got, _ := classify(out)
+				out, argv := goTest(t, c.fixtures, c.pkg, flags...)
+				got, _ := classify(out, asksForJSON(argv))
 				if got != c.want {
 					t.Fatalf("%s: classified %q, want %q\n%.3000s", c.why, got, c.want, out)
 				}
@@ -113,97 +113,98 @@ func TestClassifyCorners(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		out  string
+		json bool
 		want verdict
 	}{
-		{"plain: a panic with a trace and no assertion", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\nFAIL\n", caughtByPanic},
-		{"plain: red and nothing to point at", "FAIL\tx\t0.1s\nFAIL\n", caught},
-		{"plain: a panic outside any test", trace + "FAIL\tx\t0.1s\nFAIL\n", caughtByPanic},
-		{"plain: panic: with no trace is only text", "--- FAIL: TestA (0.00s)\npanic: boom\nFAIL\tx\t0.1s\nFAIL\n", caught},
-		{"plain: another test's assertion", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caught},
-		{"plain: the test that panicked printed it", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n" + trace + "FAIL\tx\t0.1s\n", caughtByPanic},
-		{"plain: a panic message of twenty lines", "--- FAIL: TestA (0.00s)\npanic: " + long + "\ngoroutine 7 [running]:\nFAIL\tx\t0.1s\n", caughtByPanic},
+		{"plain: a panic with a trace and no assertion", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\nFAIL\n", false, caughtByPanic},
+		{"plain: red and nothing to point at", "FAIL\tx\t0.1s\nFAIL\n", false, caught},
+		{"plain: a panic outside any test", trace + "FAIL\tx\t0.1s\nFAIL\n", false, caughtByPanic},
+		{"plain: panic: with no trace is only text", "--- FAIL: TestA (0.00s)\npanic: boom\nFAIL\tx\t0.1s\nFAIL\n", false, caught},
+		{"plain: another test's assertion", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caught},
+		{"plain: the test that panicked printed it", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n" + trace + "FAIL\tx\t0.1s\n", false, caughtByPanic},
+		{"plain: a panic message of twenty lines", "--- FAIL: TestA (0.00s)\npanic: " + long + "\ngoroutine 7 [running]:\nFAIL\tx\t0.1s\n", false, caughtByPanic},
 
 		// A test that never reported a result was still running when the panic ended
 		// the binary: what it logged is not an assertion.
 		{"plain -v: a test still running",
-			"=== RUN   TestA\n    x_test.go:7: warming the cache\n=== RUN   TestB\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caughtByPanic},
+			"=== RUN   TestA\n    x_test.go:7: warming the cache\n=== RUN   TestB\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caughtByPanic},
 		{"json: a test still running",
 			ev("output", "a", "TestA", "    a_test.go:5: warming the cache\n") + ev("output", "a", "TestB", "panic: boom\n") +
-				ev("output", "a", "TestB", "goroutine 7 [running]:\n") + ev("fail", "a", "TestB", ""), caughtByPanic},
+				ev("output", "a", "TestB", "goroutine 7 [running]:\n") + ev("fail", "a", "TestB", ""), true, caughtByPanic},
 		// What a test that PASSED printed is not an assertion (go test -v shows it).
 		{"plain -v: a passing test's log",
-			"=== RUN   TestA\n    x_test.go:7: just logging\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caughtByPanic},
+			"=== RUN   TestA\n    x_test.go:7: just logging\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caughtByPanic},
 		// And a line belongs to the test of the `=== RUN` above it.
 		{"plain -v: a log under its own RUN line, after another test's FAIL line",
-			"--- FAIL: TestB (0.00s)\n=== RUN   TestA\n    x_test.go:7: log of A\n--- PASS: TestA (0.00s)\n=== RUN   TestC\n--- FAIL: TestC (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caughtByPanic},
+			"--- FAIL: TestB (0.00s)\n=== RUN   TestA\n    x_test.go:7: log of A\n--- PASS: TestA (0.00s)\n=== RUN   TestC\n--- FAIL: TestC (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caughtByPanic},
 		{"plain -v: a log under =CONT of a failing test",
-			"=== RUN   TestA\n=== CONT  TestA\n    x_test.go:7: bad\n--- FAIL: TestA (0.00s)\n=== RUN   TestC\n--- FAIL: TestC (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caught},
+			"=== RUN   TestA\n=== CONT  TestA\n    x_test.go:7: bad\n--- FAIL: TestA (0.00s)\n=== RUN   TestC\n--- FAIL: TestC (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caught},
 		{"plain: two packages, same test name",
-			"--- FAIL: TestP (0.00s)\n    a_test.go:5: bad\nFAIL\ta\t0.1s\n--- FAIL: TestP/edge (0.00s)\n" + trace + "FAIL\tb\t0.1s\nFAIL\n", caught},
+			"--- FAIL: TestP (0.00s)\n    a_test.go:5: bad\nFAIL\ta\t0.1s\n--- FAIL: TestP/edge (0.00s)\n" + trace + "FAIL\tb\t0.1s\nFAIL\n", false, caught},
 		{"plain: an ok line ends a package too",
-			"=== RUN   TestP\n    a_test.go:5: logged by a green package\n--- PASS: TestP (0.00s)\nok  \ta\t0.1s\n--- FAIL: TestP (0.00s)\n" + trace + "FAIL\tb\t0.1s\n", caughtByPanic},
+			"=== RUN   TestP\n    a_test.go:5: logged by a green package\n--- PASS: TestP (0.00s)\nok  \ta\t0.1s\n--- FAIL: TestP (0.00s)\n" + trace + "FAIL\tb\t0.1s\n", false, caughtByPanic},
 
 		// The trace header is a goroutine line with a state in brackets, ending ]:.
-		{"header: no bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7\nFAIL\tx\t0.1s\n", caught},
-		{"header: not a goroutine line", "--- FAIL: TestA (0.00s)\npanic: boom\nother [running]:\nFAIL\tx\t0.1s\n", caught},
-		{"header: no colon", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [running]\nFAIL\tx\t0.1s\n", caught},
-		{"header: a state without its opening bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 running]:\nFAIL\tx\t0.1s\n", caught},
-		{"header: a goroutine state other than running", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [chan receive]:\nFAIL\tx\t0.1s\n", caughtByPanic},
+		{"header: no bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: not a goroutine line", "--- FAIL: TestA (0.00s)\npanic: boom\nother [running]:\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: no colon", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [running]\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: a state without its opening bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 running]:\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: a goroutine state other than running", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [chan receive]:\nFAIL\tx\t0.1s\n", false, caughtByPanic},
 
-		{"json: no event answers, the text does", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", caughtByPanic},
+		{"json: no event answers, the text does", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", true, caughtByPanic},
 		{"json: lines that are not events are skipped",
-			"# a build note\n" + ev("output", "a", "TestP", "    a_test.go:5: bad\n") + "not json {\n" + ev("fail", "a", "TestP", ""), caught},
+			"# a build note\n" + ev("output", "a", "TestP", "    a_test.go:5: bad\n") + "not json {\n" + ev("fail", "a", "TestP", ""), true, caught},
 		{"json: a panic in the output of a package, not a test, kills the package",
 			ev("output", "x", "TestP", "    a_test.go:5: bad\n") + ev("fail", "x", "TestP", "") +
-				ev("output", "x", "", "panic: boom\n") + ev("output", "x", "", "goroutine 7 [running]:\n") + ev("fail", "x", "", ""), caughtByPanic},
+				ev("output", "x", "", "panic: boom\n") + ev("output", "x", "", "goroutine 7 [running]:\n") + ev("fail", "x", "", ""), true, caughtByPanic},
 		{"json: but another package's assertion still counts",
 			ev("output", "x", "", "panic: boom\n") + ev("output", "x", "", "goroutine 7 [running]:\n") +
-				ev("output", "y", "TestQ", "    q_test.go:5: bad\n") + ev("fail", "y", "TestQ", ""), caught},
+				ev("output", "y", "TestQ", "    q_test.go:5: bad\n") + ev("fail", "y", "TestQ", ""), true, caught},
 		{"json: an assertion in another package, same test name",
 			ev("output", "a", "TestP", "    a_test.go:5: bad\n") + ev("fail", "a", "TestP", "") +
-				ev("output", "b", "TestP", "panic: boom\n") + ev("output", "b", "TestP", "goroutine 7 [running]:\n") + ev("fail", "b", "TestP", ""), caught},
+				ev("output", "b", "TestP", "panic: boom\n") + ev("output", "b", "TestP", "goroutine 7 [running]:\n") + ev("fail", "b", "TestP", ""), true, caught},
 		{"json: an assertion line of a test that PASSED does not count",
 			ev("output", "a", "TestP", "    a_test.go:5: logged\n") + ev("pass", "a", "TestP", "") +
-				ev("output", "a", "TestQ", "panic: boom\n") + ev("output", "a", "TestQ", "goroutine 7 [running]:\n") + ev("fail", "a", "TestQ", ""), caughtByPanic},
+				ev("output", "a", "TestQ", "panic: boom\n") + ev("output", "a", "TestQ", "goroutine 7 [running]:\n") + ev("fail", "a", "TestQ", ""), true, caughtByPanic},
 		{"json: a stack dump printed by a test that PASSED is not a panic",
 			ev("output", "a", "TestDump", "panic: recovered by the worker pool\n") + ev("output", "a", "TestDump", "goroutine 1 [running]:\n") +
-				ev("pass", "a", "TestDump", "") + ev("fail", "a", "TestFail", "") + ev("fail", "a", "", ""), caught},
+				ev("pass", "a", "TestDump", "") + ev("fail", "a", "TestFail", "") + ev("fail", "a", "", ""), true, caught},
 		{"json: a skipped test's stack dump is not a panic either",
 			ev("output", "a", "TestDump", "panic: x\n") + ev("output", "a", "TestDump", "goroutine 1 [running]:\n") +
-				ev("skip", "a", "TestDump", "") + ev("fail", "a", "TestFail", ""), caught},
+				ev("skip", "a", "TestDump", "") + ev("fail", "a", "TestFail", ""), true, caught},
 
 		// A panic is filed under the parent; the parent and its ancestors are tainted,
 		// a sibling subtest and a test whose name merely starts the same are not.
 		{"json: the parent's log, the subtest's panic",
 			ev("output", "a", "TestS", "    s_test.go:5: case 4\n") + ev("output", "a", "TestS/b", "panic: boom\n") +
-				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", "") + ev("fail", "a", "TestS", ""), caughtByPanic},
+				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", "") + ev("fail", "a", "TestS", ""), true, caughtByPanic},
 		{"json: a grandparent's log",
 			ev("output", "a", "TestS", "    s_test.go:5: case 4\n") + ev("output", "a", "TestS/b/c", "panic: boom\n") +
-				ev("output", "a", "TestS/b/c", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b/c", ""), caughtByPanic},
+				ev("output", "a", "TestS/b/c", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b/c", ""), true, caughtByPanic},
 		{"json: a sibling subtest's assertion",
 			ev("output", "a", "TestS/a", "    s_test.go:5: bad\n") + ev("fail", "a", "TestS/a", "") + ev("output", "a", "TestS/b", "panic: boom\n") +
-				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", ""), caught},
+				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", ""), true, caught},
 		{"json: a test whose name merely begins like the parent's",
 			ev("output", "a", "TestSX", "    s_test.go:5: bad\n") + ev("fail", "a", "TestSX", "") + ev("output", "a", "TestS/b", "panic: boom\n") +
-				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", ""), caught},
+				ev("output", "a", "TestS/b", "goroutine 7 [running]:\n") + ev("fail", "a", "TestS/b", ""), true, caught},
 
 		// Fragments of one line, joined.
 		{"json: a panic line split in two events",
 			ev("output", "a", "TestP", "pa") + `{"Action":"output","Package":"a","Test":"TestP","Output":"nic: boom\n"}` + "\n" +
-				ev("output", "a", "TestP", "goroutine 7 [running]:\n") + ev("fail", "a", "TestP", ""), caughtByPanic},
+				ev("output", "a", "TestP", "goroutine 7 [running]:\n") + ev("fail", "a", "TestP", ""), true, caughtByPanic},
 		{"json: the trace header split in two events",
 			ev("output", "a", "TestP", "panic: boom\n") + `{"Action":"output","Package":"a","Test":"TestP","Output":"gorou"}` + "\n" +
-				`{"Action":"output","Package":"a","Test":"TestP","Output":"tine 7 [running]:\n"}` + "\n" + ev("fail", "a", "TestP", ""), caughtByPanic},
+				`{"Action":"output","Package":"a","Test":"TestP","Output":"tine 7 [running]:\n"}` + "\n" + ev("fail", "a", "TestP", ""), true, caughtByPanic},
 		{"json: a last line with no newline is still a line",
-			ev("output", "a", "TestP", "panic: boom\n") + `{"Action":"output","Package":"a","Test":"TestP","Output":"goroutine 7 [running]:"}` + "\n" + ev("fail", "a", "TestP", ""), caughtByPanic},
+			ev("output", "a", "TestP", "panic: boom\n") + `{"Action":"output","Package":"a","Test":"TestP","Output":"goroutine 7 [running]:"}` + "\n" + ev("fail", "a", "TestP", ""), true, caughtByPanic},
 		{"json: fragments of two tests are not mixed",
 			`{"Action":"output","Package":"a","Test":"TestP","Output":"    a_test.go:5: "}` + "\n" +
 				`{"Action":"output","Package":"a","Test":"TestQ","Output":"panic: boom\n"}` + "\n" +
 				`{"Action":"output","Package":"a","Test":"TestP","Output":"bad\n"}` + "\n" +
-				ev("output", "a", "TestQ", "goroutine 7 [running]:\n") + ev("fail", "a", "TestP", "") + ev("fail", "a", "TestQ", ""), caught},
+				ev("output", "a", "TestQ", "goroutine 7 [running]:\n") + ev("fail", "a", "TestP", "") + ev("fail", "a", "TestQ", ""), true, caught},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _ := classify([]byte(tt.out))
+			got, _ := classify([]byte(tt.out), tt.json)
 			if got != tt.want {
 				t.Fatalf("classified %q, want %q", got, tt.want)
 			}

@@ -27,7 +27,7 @@ func TestR63A1OutputCutByMutateReadsAsCut(t *testing.T) {
 	whole := "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\n"
 	c = &exitset.Capped{Head: 64, Tail: 64}
 	fmt.Fprint(c, whole+strings.Repeat("y", 4096)+"\n"+whole)
-	if v, _ := classify(c.Bytes()); v != caughtByPanic {
+	if v, _ := classify(c.Bytes(), false); v != caughtByPanic {
 		t.Errorf("classify of a cut-by-mutate output = %q, want %q", v, caughtByPanic)
 	}
 }

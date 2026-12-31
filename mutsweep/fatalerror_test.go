@@ -52,7 +52,7 @@ func TestAFatalErrorOfTheRuntimeIsReadAsAPanic(t *testing.T) {
 			"--- FAIL: TestA (0.00s)\n    g_test.go:5: got fatal error: x\ngoroutine 7 [running]:\nFAIL\tg\t0.3s\n", caught},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, _ := classify([]byte(tt.out)); got != tt.want {
+			if got, _ := classify([]byte(tt.out), false); got != tt.want {
 				t.Errorf("%s, want %s", got, tt.want)
 			}
 		})
@@ -90,7 +90,7 @@ func TestDeep(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%v: the control suite is green", args)
 		}
-		if got, _ := classify(out); got != caughtByPanic {
+		if got, _ := classify(out, args[1] == "-json"); got != caughtByPanic {
 			t.Errorf("%v: %s, want %s\n%.600s", args, got, caughtByPanic, out)
 		}
 	}

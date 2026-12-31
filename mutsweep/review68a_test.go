@@ -34,11 +34,11 @@ FAIL
 `
 
 func TestReview68AFuzzBodyPanicStaysAPanic(t *testing.T) {
-	if v, _ := classify([]byte(fuzzBodyPanic)); v != caughtByPanic {
+	if v, _ := classify([]byte(fuzzBodyPanic), false); v != caughtByPanic {
 		t.Errorf("plain: a fuzz test that panicked itself read as %q, want %q", v, caughtByPanic)
 	}
 	if js, err := os.ReadFile("/Users/david_delavennat/Documents/VCS/GIT/localhost/review68-opusA/fuzz-json.txt"); err == nil {
-		v, m := classify(js)
+		v, m := classify(js, true)
 		t.Logf("same suite under -json: %q (%s)", v, m)
 	}
 }

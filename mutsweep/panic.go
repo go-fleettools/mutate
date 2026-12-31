@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,6 +75,23 @@ const (
 	byText how = "the plain output"
 )
 
+// asksForJSON says whether the command is `go test` run with -json, in which
+// case its output is a stream of events rather than text.
+func asksForJSON(cmd []string) bool {
+	if len(cmd) < 2 || strings.TrimSuffix(filepath.Base(cmd[0]), ".exe") != "go" || cmd[1] != "test" {
+		return false
+	}
+	for _, a := range cmd[2:] {
+		if a == "--" {
+			return false
+		}
+		if a == "-json" || a == "--json" || a == "-json=true" || a == "--json=true" {
+			return true
+		}
+	}
+	return false
+}
+
 // outLine is one line of a suite's output with the test that printed it.
 type outLine struct {
 	pkg, test, text string
@@ -100,14 +118,19 @@ var assertionLine = regexp.MustCompile(`^\s+[^\s:]+\.go:\d+: `)
 // read as text its panics were certified caught. And a test can PRINT an event,
 // so finding one does not switch the plain reading off: both read, and either
 // one's panic stands.
-func classify(out []byte) (verdict, how) {
+//
+// The command is heard on one point only: `promised` says it is `go test -json`
+// itself (asksForJSON), so an output with no event at all is not in the form it
+// promised. A wrapper promises nothing: there the output alone decides.
+func classify(out []byte, promised bool) (verdict, how) {
 	v, method := decide(readText(out)), byText
-	if lines, passed, ok := readEvents(out); ok && v == caught {
+	lines, passed, ok := readEvents(out)
+	if ok && v == caught {
 		v, method = decide(lines, passed), byJSON
 	}
-	// ⛔ Output that lost its middle may have lost the panic with it: ambiguity
-	// resolves to PANIC, never to caught.
-	if v == caught && (wasCut(out) || lostEvents(out)) {
+	// ⛔ Output that lost its middle, or never came as the events it promised, may
+	// have lost the panic with it: ambiguity resolves to PANIC, never to caught.
+	if v == caught && (wasCut(out) || lostEvents(out) || promised && !ok) {
 		v = caughtByPanic
 	}
 	return v, method

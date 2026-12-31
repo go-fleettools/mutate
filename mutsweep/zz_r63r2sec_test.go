@@ -82,7 +82,7 @@ func TestR63R2F1TheCapTurnsAPanicRedIntoCaught(t *testing.T) {
 		"FAIL\texample.com/b\t0.004s\n"
 	raw := r63r2PassingPackage("A", 2000) + panicBlock + r63r2PassingPackage("C", 2000) +
 		"FAIL\nmutate: b.go:7 i < len(s) — caught\n"
-	if v, _ := classify([]byte(raw)); v != caughtByPanic {
+	if v, _ := classify([]byte(raw), false); v != caughtByPanic {
 		t.Fatalf("the fixture is wrong: the whole output reads %q", v)
 	}
 	file := filepath.Join(t.TempDir(), "out.txt")
@@ -90,7 +90,7 @@ func TestR63R2F1TheCapTurnsAPanicRedIntoCaught(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := r63r2Child(t, file)
-	if v, _ := classify(seen); v != caughtByPanic {
+	if v, _ := classify(seen, false); v != caughtByPanic {
 		t.Errorf("REPRODUCED F1: %d bytes of output, %d read; the whole output is %q, what runBounded kept is %q",
 			len(raw), len(seen), caughtByPanic, v)
 	}
@@ -133,12 +133,12 @@ func TestR63R2F1TheCapTurnsAPanicRedIntoCaughtJSON(t *testing.T) {
 		ev("output", pb, "", "FAIL\texample.com/b\t0.004s\n") +
 		ev("fail", pb, "", "")
 	raw := green("example.com/a", 400) + red + green("example.com/c", 400) + "mutate: b.go:7 i < len(s) — caught\n"
-	if v, _ := classify([]byte(raw)); v != caughtByPanic {
+	if v, _ := classify([]byte(raw), true); v != caughtByPanic {
 		t.Fatalf("the fixture is wrong: the whole output reads %q", v)
 	}
 	var w cappedBuffer
 	w.Write([]byte(raw))
-	if v, _ := classify(w.Bytes()); v != caughtByPanic {
+	if v, _ := classify(w.Bytes(), true); v != caughtByPanic {
 		t.Errorf("REPRODUCED F1 (json): %d bytes; the whole output is %q, what the capped buffer kept is %q",
 			len(raw), caughtByPanic, v)
 	}

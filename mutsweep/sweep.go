@@ -442,7 +442,7 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		}
 	case err == nil:
 		var by how
-		r.verdict, by = classify(out)
+		r.verdict, by = classify(out, asksForJSON(cmd))
 		r.note = took.Round(time.Second).String()
 		if r.verdict == caughtByPanic {
 			r.note += "  no test failed by an assertion (read from " + string(by) + ")"

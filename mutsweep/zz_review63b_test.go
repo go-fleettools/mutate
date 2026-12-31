@@ -15,13 +15,13 @@ func TestR63BMutateCutHidesThePanic(t *testing.T) {
 	full.WriteString("panic: boom [recovered]\n\npanic: boom\n\ngoroutine 7 [running]:\nexample.f()\n\t/x/a.go:3 +0x1d\n")
 	full.WriteString(filler)
 	full.WriteString("FAIL\texample\t0.100s\n")
-	if v, _ := classify([]byte(full.String())); v != caughtByPanic {
+	if v, _ := classify([]byte(full.String()), false); v != caughtByPanic {
 		t.Fatalf("fixture: %q", v)
 	}
 	c := &exitset.Capped{Head: 1 << 20, Tail: 1 << 20}
 	c.Write([]byte(full.String()))
 	out := append(c.Bytes(), []byte("mutate: x — caught\n")...)
-	if v, _ := classify(out); v != caughtByPanic {
+	if v, _ := classify(out, false); v != caughtByPanic {
 		t.Errorf("classify = %q", v)
 	}
 }

@@ -53,7 +53,8 @@
 // listed under "what nothing holds", and makes the exit status non-zero. The
 // output is read as text and, when it holds test2json events (from `go test -json`,
 // behind a wrapper or not), from those too; either reading's panic stands, a
-// stream that is not whole is a PANIC, and the report says which reading answered.
+// stream that is not whole is a PANIC, as is a `go test -json` command that gave
+// no event, and the report says which reading answered.
 //
 // # UNREAD: A NON-ZERO EXIT IS NOT ALWAYS A FAILED TEST
 //

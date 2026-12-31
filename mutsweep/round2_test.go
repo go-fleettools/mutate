@@ -30,12 +30,14 @@ func TestWasCutNeedsTheWholeOmissionLine(t *testing.T) {
 func TestClassifyOfACutOutputIsPanicNotCaught(t *testing.T) {
 	cut := "--- FAIL: TestA (0.00s)\n    a_test.go:3: boom\nFAIL\n[1000 bytes left out]\nFAIL\n"
 	whole := strings.Replace(cut, "[1000 bytes left out]\n", "", 1)
-	if v, _ := classify([]byte(whole)); v != caught {
+	if v, _ := classify([]byte(whole), false); v != caught {
 		t.Fatalf("fixture: whole output reads %q", v)
 	}
 	cut = strings.Replace(cut, "FAIL\n[1000", "FAIL\n\n[1000", 1)
-	if v, _ := classify([]byte(cut)); v != caughtByPanic {
-		t.Errorf("classify(cut) = %q, want %q", v, caughtByPanic)
+	for _, js := range []bool{false, true} {
+		if v, _ := classify([]byte(cut), js); v != caughtByPanic {
+			t.Errorf("classify(cut, json=%v) = %q, want %q", js, v, caughtByPanic)
+		}
 	}
 }
 
