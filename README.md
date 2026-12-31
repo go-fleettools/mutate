@@ -509,7 +509,7 @@ A stream damaged in one of these ways can still read `caught`:
 
 - a runner's own line inserted inside the first bytes of the event that carries
   `panic:` or `goroutine N`, so that neither half holds `{"Time":"`;
-- events with no `Time` field behind a prefix such as `h| `;
+- events with no `Time` field behind a prefix such as `h|`;
 - the start of the stream lost up to and including the `panic:` event.
 
 ⚠ Before this rule, events were read only when the command was literally
