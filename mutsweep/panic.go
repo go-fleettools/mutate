@@ -100,6 +100,29 @@ type outLine struct {
 	// the output proves the test ended first, so its lines are not a running
 	// test's progress logs.
 	finished bool
+	// after is set on a line completed after its test's own `--- PASS:` or
+	// `--- SKIP:` frame. The line is still filed under that test, because nothing
+	// else claims it.
+	after bool
+}
+
+// restart forgets what a test that runs again (-count, -cpu) had reported,
+// except a failure: its assertions were printed and still hold.
+func restart(passed, framed map[testKey]bool, k testKey) {
+	delete(framed, k)
+	if passed[k] {
+		delete(passed, k)
+	}
+}
+
+// passFrame is the test a PASS or SKIP frame names, and "" for any other line.
+func passFrame(line string) string {
+	for _, opening := range []string{"--- PASS: ", "--- SKIP: "} {
+		if rest, ok := strings.CutPrefix(line, opening); ok {
+			return firstField(rest)
+		}
+	}
+	return ""
 }
 
 type testKey struct{ pkg, test string }
@@ -227,6 +250,12 @@ func opensCrash(text string) bool {
 // test that prints the word, or a stack dump, is not a panic of the suite: it did
 // not fail by it.
 //
+// ⛔ A crash printed AFTER a test's PASS or SKIP frame did not end the binary
+// from inside that test's run, although it is filed under it: a goroutine of a
+// test still running, or TestMain, printed it. Unless it is indented, as a
+// test's own log is, it belongs to the package. Ambiguity resolves to PANIC: a
+// still running test that prints a panic there is read as a crash too.
+//
 // It returns the tests whose lines are not assertions (the test the panic is
 // filed under and all its ancestors, since test2json files a subtest's panic
 // under its parent), the packages in which a panic could not be filed under any
@@ -234,6 +263,9 @@ func opensCrash(text string) bool {
 func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]bool, killed map[string]bool, found bool) {
 	tainted, killed = map[testKey]bool{}, map[string]bool{}
 	for i, l := range lines {
+		if l.after && strings.TrimLeft(l.text, " \t") == l.text {
+			l.test = ""
+		}
 		if !saysCrash(l.text) || passed[testKey{l.pkg, l.test}] {
 			continue
 		}
@@ -301,6 +333,7 @@ type event struct {
 func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) {
 	passed = map[testKey]bool{}
 	pending := map[testKey]string{}
+	framed := map[testKey]bool{}
 	var order []testKey
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -326,10 +359,15 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 				if nl < 0 {
 					break
 				}
-				lines = append(lines, outLine{k.pkg, k.test, text[:nl], false})
+				lines = append(lines, outLine{k.pkg, k.test, text[:nl], false, framed[k]})
+				if passFrame(strings.TrimLeft(text[:nl], " \t")) == k.test {
+					framed[k] = true
+				}
 				text = text[nl+1:]
 			}
 			pending[k] = text
+		case "run":
+			restart(passed, framed, k)
 		case "pass", "skip":
 			if e.Test != "" {
 				passed[k] = true
@@ -343,7 +381,7 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 	// A last line with no newline is still a line.
 	for _, k := range order {
 		if rest := pending[k]; rest != "" {
-			lines = append(lines, outLine{k.pkg, k.test, rest, false})
+			lines = append(lines, outLine{k.pkg, k.test, rest, false, framed[k]})
 		}
 	}
 	return lines, passed, ok
@@ -366,6 +404,7 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 	// column-0 FAIL since the last panic moved to the package: marking them from
 	// these is linear in the output, where a scan of every line per panic was not.
 	byTest := map[testKey][]int{}
+	framed := map[testKey]bool{}
 	var fresh []testKey
 	pkg, test := "p0", ""
 	n := 0
@@ -424,12 +463,14 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 				if name := firstField(trimmed[c+1:]); name != "" {
 					test = name
 					passed[testKey{pkg, test}] = true
+					framed[testKey{pkg, test}] = true
 				}
 			}
 		case strings.HasPrefix(text, "=== "):
 			f := strings.Fields(text)
 			if len(f) >= 3 {
 				test = f[2]
+				restart(passed, framed, testKey{pkg, test})
 			}
 			// ⛔ A COLUMN-0 `panic:` AFTER A `--- FAIL:` BLOCK IS NOT NECESSARILY THAT
 			// TEST'S. testing prints a failing test's block indented (testing.go,
@@ -465,7 +506,7 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			k := testKey{pkg, test}
 			byTest[k] = append(byTest[k], len(lines))
 		}
-		lines = append(lines, outLine{pkg: pkg, test: test, text: text})
+		lines = append(lines, outLine{pkg: pkg, test: test, text: text, after: framed[testKey{pkg, test}]})
 	}
 	return lines, passed
 }

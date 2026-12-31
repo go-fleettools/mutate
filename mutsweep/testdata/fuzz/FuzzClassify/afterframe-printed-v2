@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("=== RUN   TestPrints\npanic: the text of a golden file\n\ngoroutine 1 [running]:\nmain.main()\n--- PASS: TestPrints (0.00s)\n=== RUN   TestFails\n    w_test.go:18: want 1, got 2\n--- FAIL: TestFails (0.00s)\n=== RUN   TestPrints\npanic: the text of a golden file\n\ngoroutine 1 [running]:\nmain.main()\n--- PASS: TestPrints (0.00s)\n=== RUN   TestFails\n    w_test.go:18: want 1, got 2\n--- FAIL: TestFails (0.00s)\nFAIL\nexit status 1\nFAIL\tw/printed\t0.067s\n")

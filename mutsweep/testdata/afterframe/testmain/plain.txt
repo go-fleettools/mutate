@@ -1,0 +1,10 @@
+PASS
+panic: boom after the last test
+
+goroutine 1 [running]:
+w/testmain.TestMain(...)
+	w/testmain/w_test.go:10
+main.main()
+	_testmain.go:48 +0x98
+exit status 2
+FAIL	w/testmain	0.071s

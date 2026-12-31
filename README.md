@@ -428,8 +428,17 @@ hand:
   read too: they say which package and test printed each line. The command is not
   asked — `go test -json` behind a wrapper is read the same way — and a test that
   prints an event cannot switch the text reading off. The verdict is `caught`
-  only when neither reading finds a panic; each result's line names the one that
-  answered.
+  only when neither reading finds a panic. A `caught by PANIC` line names the
+  reading that answered; a `caught` line does not.
+- **⛔ A crash after a test's `--- PASS` or `--- SKIP` frame is the package's.**
+  Both readings file it under that test, which did not end the binary: a
+  goroutine of a test still running printed it, or `TestMain` did, or the test
+  is running again (`-count`, `-cpu`) and its PASS is the earlier run's. Before
+  this rule such a panic read `caught` with no assertion at all. Only unindented
+  lines move, so a test's own `t.Log` does not. As for any panic no test can be
+  blamed for, that package's assertions then no longer count, except those the
+  text shows were printed before an earlier crash. ⚠ A sweep made before this
+  rule with `-v` or `-json` may hold `caught` verdicts that were panics.
 - **⛔ Events promised and none given is a PANIC.** When the command is `go test`
   with `-json` itself, an output holding no event at all is not the answer it
   promised, so it is never a plain `caught`. A wrapper promises nothing: there the
@@ -487,7 +496,21 @@ point of the tool. A PANIC from plain output carries the note *re-run with
   nothing says which test printed it (`stackdump`).
 - **A test that prints test2json lines** at the start of a line: a printed event
   that carries a panic is read as one, and a printed fragment of an event, or a
-  printed `start` with no end, reads as a stream that is not whole.
+  printed `start` with no end, reads as a stream that is not whole. So does a
+  plain line with `{"Time":"` anywhere in it that starts with `{` and is not an
+  event.
+- **A test still running that prints `panic:` and a stack after another test's
+  PASS frame** (`-v` or `-json` with parallel tests): nothing says which test
+  printed it.
+
+#### Known false certificates (not yet closed)
+
+A stream damaged in one of these ways can still read `caught`:
+
+- a runner's own line inserted inside the first bytes of the event that carries
+  `panic:` or `goroutine N`, so that neither half holds `{"Time":"`;
+- events with no `Time` field behind a prefix such as `h| `;
+- the start of the stream lost up to and including the `panic:` event.
 
 ⚠ Before this rule, events were read only when the command was literally
 `go test` with `-json`. A sweep made with `-json` behind a wrapper (`offload test`,

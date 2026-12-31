@@ -1,0 +1,10 @@
+PASS
+panic: boom after a skip
+
+goroutine 1 [running]:
+w/skipped.TestMain(...)
+	w/skipped/w_test.go:11
+main.main()
+	_testmain.go:48 +0x98
+exit status 2
+FAIL	w/skipped	0.075s
