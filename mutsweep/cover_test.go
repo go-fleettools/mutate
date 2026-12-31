@@ -691,7 +691,7 @@ func TestOne(t *testing.T) {
 }
 `
 
-// sweep.go: a command that asks for JSON is read as JSON, and the sweep says so.
+// sweep.go: the sweep says it reads the events, whatever the command.
 func TestASweepSaysWhenItReadsJSON(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "go.mod", "module x\n\ngo 1.27.1\n")
@@ -702,7 +702,7 @@ func TestASweepSaysWhenItReadsJSON(t *testing.T) {
 	if code := sweep(cfg, oneGuardOf(t, dir), []string{"go", "test", "-json", "-count=1", "./..."}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d:\n%s\n%s", code, out.String(), errOut.String())
 	}
-	if !strings.Contains(out.String(), "read from "+string(byJSON)) {
+	if !strings.Contains(out.String(), "from any "+string(byJSON)) {
 		t.Errorf("the sweep does not say it read JSON:\n%s", out.String())
 	}
 }
