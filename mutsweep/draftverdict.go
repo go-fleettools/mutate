@@ -258,8 +258,8 @@ const (
 // judgedAt holds the guards some sweep has a verdict for, whatever it says, without sum or
 // position. It only words a refusal.
 func notCaught(judgedAt map[draftCopy]bool, copies []place, cond, body string) string {
-	for _, p := range copies {
-		if judgedAt[draftCopy{file: p.file, fn: p.fn, cond: cond, body: body}] {
+	for c := range judgedAt {
+		if c.cond == cond && c.body == body && slices.ContainsFunc(copies, func(p place) bool { return p.file == c.file && p.fn == c.fn }) {
 			return neverCaught
 		}
 	}
