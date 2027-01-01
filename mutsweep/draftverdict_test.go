@@ -566,14 +566,14 @@ func TestAnUnaskedTwinDoesNotShareItsSiblingsCaughtVerdict(t *testing.T) {
 		asked       []result
 		want        []string
 	}{
-		// The report names a function's lost text once, however many copies went. It
-		// gives a reason only for a guard some sweep caught.
+		// The report names a function's lost text once, however many copies went, and
+		// tells a guard no sweep was asked about from one a sweep did not catch.
 		"only the first twin asked":    {dvTwin, dvB, []result{dvAt(6, caught)}, []string{gone + unswept}},
 		"only the second twin asked":   {dvTwin, dvB, []result{dvAt(9, caught)}, []string{gone + unswept}},
-		"the other function not asked": {twoFns, twoHeads, []result{dvAt(6, caught)}, []string{"n.go:Two  if with == nil"}},
+		"the other function not asked": {twoFns, twoHeads, []result{dvAt(6, caught)}, []string{"n.go:Two  if with == nil" + huNotJudged}},
 		"each function asked":          {twoFns, twoHeads, []result{dvAt(6, caught), dvAt(13, caught)}, nil},
 		"one line, a survivor before a caught": {oneLine, dvB,
-			[]result{dvAt(6, survived), dvAt(6, caught)}, []string{gone}},
+			[]result{dvAt(6, survived), dvAt(6, caught)}, []string{gone + huNotCaught}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var got []string
@@ -599,7 +599,7 @@ func TestALaterSurvivorIsNotDroppedAsARepeat(t *testing.T) {
 			dvSweep(t, work, "n.go", dvA, v)
 		}
 	})
-	if want := []string{"n.go:One  if with == nil"}; !slices.Equal(got, want) {
+	if want := []string{"n.go:One  if with == nil" + huNotCaught}; !slices.Equal(got, want) {
 		t.Errorf("removed %q, want %q", got, want)
 	}
 }

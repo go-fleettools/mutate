@@ -349,7 +349,7 @@ func TestAGuardWrittenSweptAndDeletedOnTheBranchIsARemoval(t *testing.T) {
 	}
 	commitNew(t, work, newUnguarded)
 	v := judged(t, work)
-	if got := removedOf(v); len(got) != 1 || got[0] != "n.go:New  if with == nil" {
+	if got := removedOf(v); len(got) != 1 || got[0] != "n.go:New  if with == nil"+huNotCaught {
 		t.Fatalf("removed = %q", got)
 	}
 	code, _, why := hookOn(t, work, "MUTSWEEP_SKIP=1 gitpush")
