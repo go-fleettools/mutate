@@ -1,0 +1,17 @@
+{"Time":"2026-12-31T15:37:43.379901+01:00","Action":"start","Package":"w/skipped"}
+{"Time":"2026-12-31T15:37:43.456485+01:00","Action":"run","Package":"w/skipped","Test":"TestS"}
+{"Time":"2026-12-31T15:37:43.456555+01:00","Action":"output","Package":"w/skipped","Test":"TestS","Output":"=== RUN   TestS\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:43.456584+01:00","Action":"output","Package":"w/skipped","Test":"TestS","Output":"    w_test.go:15: not here\n"}
+{"Time":"2026-12-31T15:37:43.456593+01:00","Action":"output","Package":"w/skipped","Test":"TestS","Output":"--- SKIP: TestS (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:43.456595+01:00","Action":"skip","Package":"w/skipped","Test":"TestS","Elapsed":0}
+{"Time":"2026-12-31T15:37:43.456599+01:00","Action":"output","Package":"w/skipped","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:43.459581+01:00","Action":"output","Package":"w/skipped","Output":"panic: boom after a skip\n"}
+{"Time":"2026-12-31T15:37:43.459587+01:00","Action":"output","Package":"w/skipped","Output":"\n"}
+{"Time":"2026-12-31T15:37:43.459588+01:00","Action":"output","Package":"w/skipped","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T15:37:43.459589+01:00","Action":"output","Package":"w/skipped","Output":"w/skipped.TestMain(...)\n"}
+{"Time":"2026-12-31T15:37:43.45959+01:00","Action":"output","Package":"w/skipped","Output":"\tw/skipped/w_test.go:11\n"}
+{"Time":"2026-12-31T15:37:43.459593+01:00","Action":"output","Package":"w/skipped","Output":"main.main()\n"}
+{"Time":"2026-12-31T15:37:43.459595+01:00","Action":"output","Package":"w/skipped","Output":"\t_testmain.go:48 +0x98\n"}
+{"Time":"2026-12-31T15:37:43.459927+01:00","Action":"output","Package":"w/skipped","Output":"exit status 2\n"}
+{"Time":"2026-12-31T15:37:43.459934+01:00","Action":"output","Package":"w/skipped","Output":"FAIL\tw/skipped\t0.077s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:43.45994+01:00","Action":"fail","Package":"w/skipped","Elapsed":0.08}

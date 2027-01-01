@@ -1,0 +1,26 @@
+{"Time":"2026-12-31T18:51:36.385262+01:00","Action":"start","Package":"w/indented"}
+{"Time":"2026-12-31T18:51:36.448925+01:00","Action":"run","Package":"w/indented","Test":"TestA"}
+{"Time":"2026-12-31T18:51:36.448969+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.448993+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"=== PAUSE TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.448994+01:00","Action":"pause","Package":"w/indented","Test":"TestA"}
+{"Time":"2026-12-31T18:51:36.448996+01:00","Action":"run","Package":"w/indented","Test":"TestB"}
+{"Time":"2026-12-31T18:51:36.448996+01:00","Action":"output","Package":"w/indented","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.448998+01:00","Action":"output","Package":"w/indented","Test":"TestB","Output":"=== PAUSE TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.448998+01:00","Action":"pause","Package":"w/indented","Test":"TestB"}
+{"Time":"2026-12-31T18:51:36.449002+01:00","Action":"cont","Package":"w/indented","Test":"TestA"}
+{"Time":"2026-12-31T18:51:36.449004+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"=== CONT  TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.449005+01:00","Action":"cont","Package":"w/indented","Test":"TestB"}
+{"Time":"2026-12-31T18:51:36.449006+01:00","Action":"output","Package":"w/indented","Test":"TestB","Output":"=== CONT  TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.471007+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"--- PASS: TestA (0.02s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.654027+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"  step 1 panic: runtime error: invalid memory address or nil pointer dereference\n"}
+{"Time":"2026-12-31T18:51:36.654052+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x104a3b0f0]\n"}
+{"Time":"2026-12-31T18:51:36.654055+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"\n"}
+{"Time":"2026-12-31T18:51:36.654059+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"goroutine 3 [running]:\n"}
+{"Time":"2026-12-31T18:51:36.654061+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"w/indented.TestB.func1()\n"}
+{"Time":"2026-12-31T18:51:36.654067+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"\tw/indented/w_test.go:24 +0x60\n"}
+{"Time":"2026-12-31T18:51:36.65407+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"created by w/indented.TestB in goroutine 36\n"}
+{"Time":"2026-12-31T18:51:36.654072+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"\tw/indented/w_test.go:19 +0x28\n"}
+{"Time":"2026-12-31T18:51:36.654462+01:00","Action":"output","Package":"w/indented","Test":"TestA","Output":"exit status 2\n"}
+{"Time":"2026-12-31T18:51:36.65447+01:00","Action":"pass","Package":"w/indented","Test":"TestA","Elapsed":0.02}
+{"Time":"2026-12-31T18:51:36.654478+01:00","Action":"output","Package":"w/indented","Output":"FAIL\tw/indented\t0.269s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:36.654483+01:00","Action":"fail","Package":"w/indented","Elapsed":0.269}

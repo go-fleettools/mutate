@@ -1,0 +1,12 @@
+{"Time":"2027-01-01T07:51:27.789321+01:00","Action":"start","Package":"w"}
+{"Time":"2027-01-01T07:51:27.85998+01:00","Action":"run","Package":"w","Test":"TestA"}
+{"Time":"2027-01-01T07:51:27.860024+01:00","Action":"output","Package":"w","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:27.860053+01:00","Action":"output","Package":"w","Test":"TestA","Output":"--- FAIL: TestZ (0.00s)\n"}
+{"Time":"2027-01-01T07:51:27.860056+01:00","Action":"output","Package":"w","Test":"TestA","Output":"    z_test.go:3: boom\n"}
+{"Time":"2027-01-01T07:51:27.860057+01:00","Action":"output","Package":"w","Test":"TestA","Output":"FAIL\n"}
+{"Time":"2027-01-01T07:51:27.860085+01:00","Action":"output","Package":"w","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:27.863148+01:00","Action":"output","Package":"w","Test":"TestA","Output":"panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]\n"}
+{"Time":"2027-01-01T07:51:27.863184+01:00","Action":"output","Package":"w","Test":"TestA","Output":"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x104bc2d00]\n"}
+{"Time":"2027-01-01T07:51:27.863488+01:00","Action":"fail","Package":"w","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T07:51:27.863495+01:00","Action":"output","Package":"w","Output":"FAIL\tw\t0.074s\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:27.8635+01:00","Action":"fail","Package":"w","Elapsed":0.074}

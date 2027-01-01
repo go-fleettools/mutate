@@ -1,0 +1,25 @@
+{"Time":"2026-12-31T18:51:37.666326+01:00","Action":"start","Package":"w/indentedtab"}
+{"Time":"2026-12-31T18:51:37.736257+01:00","Action":"run","Package":"w/indentedtab","Test":"TestA"}
+{"Time":"2026-12-31T18:51:37.7363+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.736333+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"=== PAUSE TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.736335+01:00","Action":"pause","Package":"w/indentedtab","Test":"TestA"}
+{"Time":"2026-12-31T18:51:37.736336+01:00","Action":"run","Package":"w/indentedtab","Test":"TestB"}
+{"Time":"2026-12-31T18:51:37.736337+01:00","Action":"output","Package":"w/indentedtab","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.736338+01:00","Action":"output","Package":"w/indentedtab","Test":"TestB","Output":"=== PAUSE TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.736339+01:00","Action":"pause","Package":"w/indentedtab","Test":"TestB"}
+{"Time":"2026-12-31T18:51:37.736345+01:00","Action":"cont","Package":"w/indentedtab","Test":"TestA"}
+{"Time":"2026-12-31T18:51:37.736347+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"=== CONT  TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.736348+01:00","Action":"cont","Package":"w/indentedtab","Test":"TestB"}
+{"Time":"2026-12-31T18:51:37.736349+01:00","Action":"output","Package":"w/indentedtab","Test":"TestB","Output":"=== CONT  TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.758354+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"--- PASS: TestA (0.02s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.941351+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"\tstep 1 panic: assignment to entry in nil map\n"}
+{"Time":"2026-12-31T18:51:37.941374+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"\n"}
+{"Time":"2026-12-31T18:51:37.941378+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"goroutine 5 [running]:\n"}
+{"Time":"2026-12-31T18:51:37.94138+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"w/indentedtab.TestB.func1()\n"}
+{"Time":"2026-12-31T18:51:37.941382+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"\tw/indentedtab/w_test.go:21 +0x74\n"}
+{"Time":"2026-12-31T18:51:37.941384+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"created by w/indentedtab.TestB in goroutine 20\n"}
+{"Time":"2026-12-31T18:51:37.941389+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"\tw/indentedtab/w_test.go:17 +0x28\n"}
+{"Time":"2026-12-31T18:51:37.941908+01:00","Action":"output","Package":"w/indentedtab","Test":"TestA","Output":"exit status 2\n"}
+{"Time":"2026-12-31T18:51:37.941917+01:00","Action":"pass","Package":"w/indentedtab","Test":"TestA","Elapsed":0.02}
+{"Time":"2026-12-31T18:51:37.941923+01:00","Action":"output","Package":"w/indentedtab","Output":"FAIL\tw/indentedtab\t0.275s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:37.941926+01:00","Action":"fail","Package":"w/indentedtab","Elapsed":0.276}

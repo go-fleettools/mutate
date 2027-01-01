@@ -1,0 +1,22 @@
+--- FAIL: TestZ (0.00s)
+    z_test.go:3: boom
+FAIL
+--- FAIL: TestA (0.00s)
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x1003fed00]
+
+goroutine 34 [running]:
+testing.tRunner.func1.2({0x100552770, 0x10058d0e0})
+	testing/testing.go:2125 +0x1a0
+testing.tRunner.func1()
+	testing/testing.go:2128 +0x2c8
+panic({0x100552770?, 0x10058d0e0?})
+	runtime/panic.go:859 +0x120
+w.TestA(0x20b0bc45a248?)
+	w/w_test.go:13 +0x50
+testing.tRunner(0x20b0bc45a248, 0x10056f738)
+	testing/testing.go:2195 +0xc4
+created by testing.(*T).Run in goroutine 1
+	testing/testing.go:2260 +0x3b8
+FAIL	w	0.068s
+FAIL

@@ -1,0 +1,13 @@
+{"Time":"2027-01-01T07:51:23.916631+01:00","Action":"start","Package":"w"}
+{"Time":"2027-01-01T07:51:23.980329+01:00","Action":"run","Package":"w","Test":"TestA"}
+{"Time":"2027-01-01T07:51:23.980376+01:00","Action":"output","Package":"w","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:23.980414+01:00","Action":"output","Package":"w","Test":"TestA","Output":"    w_test.go:11: got:\n","OutputType":"error"}
+{"Time":"2027-01-01T07:51:23.980421+01:00","Action":"output","Package":"w","Test":"TestA","Output":"        panic: x\n","OutputType":"error-continue"}
+{"Time":"2027-01-01T07:51:23.980422+01:00","Action":"output","Package":"w","Test":"TestA","Output":"        \n","OutputType":"error-continue"}
+{"Time":"2027-01-01T07:51:23.980423+01:00","Action":"output","Package":"w","Test":"TestA","Output":"        goroutine 1 [running]:\n","OutputType":"error-continue"}
+{"Time":"2027-01-01T07:51:23.980426+01:00","Action":"output","Package":"w","Test":"TestA","Output":"        main.x()\n","OutputType":"error-continue"}
+{"Time":"2027-01-01T07:51:23.980431+01:00","Action":"output","Package":"w","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:23.980433+01:00","Action":"fail","Package":"w","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T07:51:23.980438+01:00","Action":"output","Package":"w","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:23.980682+01:00","Action":"output","Package":"w","Output":"FAIL\tw\t0.064s\n","OutputType":"frame"}
+{"Time":"2027-01-01T07:51:23.980694+01:00","Action":"fail","Package":"w","Elapsed":0.064}

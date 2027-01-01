@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // A red suite is not yet a held guard.
@@ -100,6 +102,29 @@ type outLine struct {
 	// the output proves the test ended first, so its lines are not a running
 	// test's progress logs.
 	finished bool
+	// after is set on a line completed after its test's own `--- PASS:` or
+	// `--- SKIP:` frame. The line is still filed under that test, because nothing
+	// else claims it.
+	after bool
+}
+
+// restart forgets what a test that runs again (-count, -cpu) had reported,
+// except a failure: its assertions were printed and still hold.
+func restart(passed, framed map[testKey]bool, k testKey) {
+	delete(framed, k)
+	if passed[k] {
+		delete(passed, k)
+	}
+}
+
+// passFrame is the test a PASS or SKIP frame names, and "" for any other line.
+func passFrame(line string) string {
+	for _, opening := range []string{"--- PASS: ", "--- SKIP: "} {
+		if rest, ok := strings.CutPrefix(line, opening); ok {
+			return firstField(rest)
+		}
+	}
+	return ""
 }
 
 type testKey struct{ pkg, test string }
@@ -112,29 +137,79 @@ var assertionLine = regexp.MustCompile(`^\s+[^\s:]+\.go:\d+: `)
 //
 // Nothing found to point at is CAUGHT, never panic: the claim that a guard is
 // held only by luck needs a panic to show.
-func classify(out []byte, asJSON bool) (verdict, how) {
-	method := byText
-	var lines []outLine
-	var passed map[testKey]bool
-	if asJSON {
-		method = byJSON
-		var ok bool
-		if lines, passed, ok = readEvents(out); !ok {
-			// No event at all: whatever ran did not speak JSON, so say that the
-			// plain reading is what answered.
-			method = byText
-			lines, passed = readText(out)
-		}
-	} else {
-		lines, passed = readText(out)
+//
+// ⛔ WHETHER THE OUTPUT IS EVENTS IS ASKED OF THE OUTPUT, never of the command: a
+// wrapper such as `offload test … -json` speaks test2json under another name, and
+// read as text its panics were certified caught. And a test can PRINT an event,
+// so finding one does not switch the plain reading off: both read, and either
+// one's panic stands.
+//
+// The command is heard on one point only: `promised` says it is `go test -json`
+// itself (asksForJSON), so an output with no event at all is not in the form it
+// promised. A wrapper promises nothing: there the output alone decides.
+func classify(out []byte, promised bool) (verdict, how) {
+	v, method := decide(readText(out)), byText
+	// ⛔ The text is read a second time with the marked FAIL frames left out, and
+	// either panic stands. A test can print the report of an inner
+	// `go test -v=test2json` run: read through the markers, that report is a
+	// failed test of this run, and its assertion certified the panic that
+	// followed it as caught.
+	//
+	// That second reading is asked only where it cannot mistake the run's own
+	// frames for printed ones: a frame of the run is unmarked, so the run is not
+	// -v=test2json itself; or the runtime's goroutine header shows a crash.
+	unframed := strings.ReplaceAll(string(out), "\x16--- FAIL:", "\x16--- a marked frame:")
+	plainRun := strings.Contains("\n"+string(out), "\n--- FAIL:")
+	if lines, passed := readText([]byte(unframed)); (plainRun || traceFollows(lines)) && decide(lines, passed) == caughtByPanic {
+		v = caughtByPanic
 	}
-	v := decide(lines, passed)
-	// ⛔ Output that lost its middle may have lost the panic with it: ambiguity
-	// resolves to PANIC, never to caught.
-	if v == caught && wasCut(out) {
+	lines, passed, ok := readEvents(out)
+	if ok && v == caught {
+		v, method = decide(lines, passed), byJSON
+	}
+	// ⛔ Output that lost its middle, or never came as the events it promised, may
+	// have lost the panic with it: ambiguity resolves to PANIC, never to caught.
+	if v == caught && (wasCut(out) || lostEvents(out) || promised && !ok) {
 		v = caughtByPanic
 	}
 	return v, method
+}
+
+// lostEvents is whether an event stream in the output is not whole, so that a
+// panic may have gone unread: a line that holds an event and is not one (cut
+// short, or behind a runner's prefix), or a package that started and never
+// ended. An indented line is what a test logged, not the stream.
+func lostEvents(out []byte) bool {
+	running := map[string]bool{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if strings.TrimLeft(line, " \t") != line {
+			continue
+		}
+		var e event
+		if json.Unmarshal([]byte(line), &e) != nil {
+			if holdsEvent(line) {
+				return true
+			}
+			continue
+		}
+		if e.Test != "" {
+			continue
+		}
+		switch e.Action {
+		case "start":
+			running[e.Package] = true
+		case "pass", "skip", "fail":
+			delete(running, e.Package)
+		}
+	}
+	return len(running) > 0
+}
+
+// holdsEvent is whether the line holds the opening of an event. An event of
+// `go test -json` starts with its time, wherever a prefix has put it; the other two
+// openings count only at the start, where a test's own message rarely has them.
+func holdsEvent(line string) bool {
+	return strings.Contains(line, `{"Time":"`) || strings.HasPrefix(line, `{"Action":"`) || strings.HasPrefix(line, `{"ImportPath":"`)
 }
 
 // decide is the rule itself, kept apart from both readers. `passed` holds the
@@ -186,10 +261,19 @@ func opensCrash(text string) bool {
 // panicked finds the panics in the output, from tests not known to have passed.
 //
 // A panic is a line holding one of crashWords followed, at any distance, by the runtime's
-// `goroutine N [state]:` header. The header is the evidence; a fixed distance to
-// it is not, because a panic message can run to any number of lines. A passing
+// `goroutine N [state]:` header, or by no normal end of its binary (normalEnds).
+// A fixed distance to the header is no evidence, because a panic message can run to any number of lines. A passing
 // test that prints the word, or a stack dump, is not a panic of the suite: it did
 // not fail by it.
+//
+// ⛔ A crash printed AFTER a test's PASS or SKIP frame did not end the binary
+// from inside that test's run, although it is filed under it: a goroutine of a
+// test still running, or TestMain, printed it, so it belongs to the package.
+// The column of the `panic:` line says nothing here: the runtime writes it after
+// whatever partial line is open. The column of the header does, and traceFollows
+// asks for 0, so a dump a test logged, indented, is still not a crash. Ambiguity
+// resolves to PANIC: a still running test that prints a panic and a stack at
+// column 0 there is read as a crash too.
 //
 // It returns the tests whose lines are not assertions (the test the panic is
 // filed under and all its ancestors, since test2json files a subtest's panic
@@ -197,7 +281,11 @@ func opensCrash(text string) bool {
 // test, and whether there was a panic at all.
 func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]bool, killed map[string]bool, found bool) {
 	tainted, killed = map[testKey]bool{}, map[string]bool{}
+	ends := normalEnds(lines)
 	for i, l := range lines {
+		if l.after {
+			l.test = ""
+		}
 		if !saysCrash(l.text) || passed[testKey{l.pkg, l.test}] {
 			continue
 		}
@@ -219,7 +307,13 @@ func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]boo
 		if assertionLine.MatchString(l.text) {
 			continue
 		}
-		if !traceFollows(lines[i+1:]) {
+		// ⛔ NO HEADER IS NOT NO CRASH. With GOTRACEBACK=none or 0 the runtime
+		// prints its crash line and no trace, and the variable can be set where the
+		// sweep cannot reach it: by the command, by the code, on a remote host. A
+		// crash cannot let the binary reach its own end, so without a header the
+		// line is a crash unless the bare FAIL of that end comes after it, in its
+		// package. An event line is not read so: the event reader reads what it holds.
+		if !traceFollows(lines[i+1:]) && (holdsEvent(l.text) || ends[l.pkg] > i) {
 			continue
 		}
 		found = true
@@ -238,6 +332,18 @@ func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]boo
 		}
 	}
 	return tainted, killed, found
+}
+
+// normalEnds is, for each package, the index of its last bare FAIL line: what
+// testing prints at column 0 when a binary whose tests failed gets to its end.
+func normalEnds(lines []outLine) map[string]int {
+	ends := map[string]int{}
+	for i, l := range lines {
+		if strings.TrimRight(l.text, "\r") == "FAIL" {
+			ends[l.pkg] = i
+		}
+	}
+	return ends
 }
 
 // traceFollows is whether a `goroutine N [state]:` header comes after.
@@ -265,6 +371,7 @@ type event struct {
 func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) {
 	passed = map[testKey]bool{}
 	pending := map[testKey]string{}
+	framed := map[testKey]bool{}
 	var order []testKey
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
@@ -290,10 +397,15 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 				if nl < 0 {
 					break
 				}
-				lines = append(lines, outLine{k.pkg, k.test, text[:nl], false})
+				lines = append(lines, outLine{k.pkg, k.test, text[:nl], false, framed[k]})
+				if passFrame(strings.TrimLeft(text[:nl], " \t")) == k.test {
+					framed[k] = true
+				}
 				text = text[nl+1:]
 			}
 			pending[k] = text
+		case "run":
+			restart(passed, framed, k)
 		case "pass", "skip":
 			if e.Test != "" {
 				passed[k] = true
@@ -307,7 +419,7 @@ func readEvents(out []byte) (lines []outLine, passed map[testKey]bool, ok bool) 
 	// A last line with no newline is still a line.
 	for _, k := range order {
 		if rest := pending[k]; rest != "" {
-			lines = append(lines, outLine{k.pkg, k.test, rest, false})
+			lines = append(lines, outLine{k.pkg, k.test, rest, false, framed[k]})
 		}
 	}
 	return lines, passed, ok
@@ -330,10 +442,11 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 	// column-0 FAIL since the last panic moved to the package: marking them from
 	// these is linear in the output, where a scan of every line per panic was not.
 	byTest := map[testKey][]int{}
+	framed := map[testKey]bool{}
 	var fresh []testKey
 	pkg, test := "p0", ""
 	n := 0
-	all := strings.Split(string(out), "\n")
+	all := strings.Split(exitset.Unmark(string(out)), "\n")
 	var hdr []int
 	for i, text := range all {
 		trimmed := strings.TrimLeft(text, " \t")
@@ -388,12 +501,14 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 				if name := firstField(trimmed[c+1:]); name != "" {
 					test = name
 					passed[testKey{pkg, test}] = true
+					framed[testKey{pkg, test}] = true
 				}
 			}
 		case strings.HasPrefix(text, "=== "):
 			f := strings.Fields(text)
 			if len(f) >= 3 {
 				test = f[2]
+				restart(passed, framed, testKey{pkg, test})
 			}
 			// ⛔ A COLUMN-0 `panic:` AFTER A `--- FAIL:` BLOCK IS NOT NECESSARILY THAT
 			// TEST'S. testing prints a failing test's block indented (testing.go,
@@ -429,7 +544,7 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			k := testKey{pkg, test}
 			byTest[k] = append(byTest[k], len(lines))
 		}
-		lines = append(lines, outLine{pkg: pkg, test: test, text: text})
+		lines = append(lines, outLine{pkg: pkg, test: test, text: text, after: framed[testKey{pkg, test}]})
 	}
 	return lines, passed
 }

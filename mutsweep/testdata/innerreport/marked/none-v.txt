@@ -1,0 +1,9 @@
+=== RUN   TestA
+--- FAIL: TestZ (0.00s)
+    z_test.go:3: boom
+FAIL
+--- FAIL: TestA (0.00s)
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x1041fed00]
+FAIL	w	0.068s
+FAIL

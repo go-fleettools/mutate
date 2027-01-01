@@ -50,6 +50,16 @@ func TestATestMarkerLineIsNeverTheToolchain(t *testing.T) {
 			t.Errorf("%q read as the machine failing: %q", line, got)
 		}
 	}
+	// -v=test2json marks testing's lines: 0x0F before an error report, 0x16
+	// before a frame, which may follow what a test left unfinished.
+	for _, out := range []string{
+		"\x0f    a_test.go:3: write x: no space left on device\x0e\n",
+		"\x16=== RUN   TestA/no space left on device\n",
+	} {
+		if got := environmentCause(out); got != "" {
+			t.Errorf("%q read as the machine failing: %q", out, got)
+		}
+	}
 	for _, line := range []string{"", "\r"} {
 		if toolchainCouldHaveWritten(line) {
 			t.Errorf("%q is not a line the toolchain wrote", line)

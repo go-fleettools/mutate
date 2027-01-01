@@ -1,0 +1,18 @@
+=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== RUN   TestC
+    w_test.go:23: wrong
+--- FAIL: TestC (0.00s)
+=== CONT  TestA
+=== CONT  TestB
+--- PASS: TestA (0.02s)
+  panic: recovered earlier
+
+  goroutine 1 [running]:
+  w.f()
+--- PASS: TestB (0.20s)
+FAIL
+exit status 1
+FAIL	w/dumped	0.275s

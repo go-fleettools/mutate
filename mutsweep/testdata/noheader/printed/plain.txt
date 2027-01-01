@@ -1,0 +1,6 @@
+panic: only words
+--- FAIL: TestA (0.00s)
+    w_test.go:14: no
+FAIL
+exit status 1
+FAIL	w/printed	0.161s

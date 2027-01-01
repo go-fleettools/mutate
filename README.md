@@ -420,13 +420,56 @@ hand:
   panic in a subtest, in a goroutine the code started, and the expiry of
   `go test -timeout`. A panic that no test can be blamed for taints the package it
   killed: none of that package's lines count.
+- **⛔ No header is not no crash.** With `GOTRACEBACK=none` or `0` the runtime
+  prints its crash line and no goroutine header, and the variable can be set
+  where the sweep cannot reach it: by the command (`env GOTRACEBACK=none …`), by
+  `offload test --env`, on a remote host. So without a header the line is still a
+  crash, unless the bare `FAIL` a test binary prints on reaching its end comes
+  after it in the same package. Before this rule, a mutant killed only by such a
+  panic read `caught` and the sweep exited 0: sweep again whatever was swept
+  with that variable set.
+- **The control bytes of `-v=test2json` are taken out first.** In that mode
+  `testing` opens each of its own lines with `0x16`, also behind a line a test
+  left unfinished, and an error report with `0x0F`. Left in, the package ends and
+  the binary's own `FAIL` were not seen, so a crash without a header read
+  `caught`: sweep again whatever was swept with `-v=test2json` and
+  `GOTRACEBACK=none` or `0`. `mutate` takes them out too: it saw no
+  `--- FAIL:` line there and answered UNREAD for an ordinary failed assertion.
+  Install `mutate` and `mutsweep` together.
+- **A printed test report does not certify the panic after it.** A test that
+  runs an inner `go test -v=test2json` and prints it writes those bytes itself.
+  The output is therefore also read without the marked `FAIL` frames, and that
+  reading's panic stands when the run shows an unmarked `FAIL` frame of its own,
+  or a goroutine header.
 - **Nothing is attributed across packages.** Tests are keyed by package, so
   `a.TestParse`'s assertion is not hidden behind `b.TestParse/edge`'s panic.
-- **Two readings, and the report says which one answered.** When the command is
-  `go test` with `-json`, the events say which package and test printed each line.
-  Otherwise the plain output is read, and a line belongs to the test named by the
-  last `=== RUN` or `--- FAIL:` line before it, within one package. That is a
-  reading of prose, so the header of every sweep names the method.
+- **Two readings, and either one's panic stands.** The output is read as text,
+  where a line belongs to the test named by the last `=== RUN` or `--- FAIL:`
+  line before it, within one package. When it holds test2json events, they are
+  read too: they say which package and test printed each line. The command is not
+  asked — `go test -json` behind a wrapper is read the same way — and a test that
+  prints an event cannot switch the text reading off. The verdict is `caught`
+  only when neither reading finds a panic. A `caught by PANIC` line names the
+  reading that answered; a `caught` line does not.
+- **⛔ A crash after a test's `--- PASS` or `--- SKIP` frame is the package's.**
+  Both readings file it under that test, which did not end the binary: a
+  goroutine of a test still running printed it, or `TestMain` did, or the test
+  is running again (`-count`, `-cpu`) and its PASS is the earlier run's. Before
+  this rule such a panic read `caught` with no assertion at all. The `panic:`
+  line may be indented, since the runtime writes it after whatever partial line
+  is open; the `goroutine N [` header under it must be at column 0, so a dump a
+  test's own `t.Log` indents is still not a crash. As for any panic no test can
+  be blamed for, that package's assertions then no longer count, except those the
+  text shows were printed before an earlier crash. ⚠ A sweep made before this
+  rule with `-v` or `-json` may hold `caught` verdicts that were panics.
+- **⛔ Events promised and none given is a PANIC.** When the command is `go test`
+  with `-json` itself, an output holding no event at all is not the answer it
+  promised, so it is never a plain `caught`. A wrapper promises nothing: there the
+  output alone decides.
+- **⛔ A stream that is not whole is a PANIC.** A line that holds an event and is
+  not one (cut short, or behind a runner's prefix), or a package that started and
+  never ended, may have taken the panic with it. Other lines a wrapper or `go`
+  mixes into the stream are not events and are ignored.
 - **No evidence is not luck.** A red suite with no panic in it — a `TestMain` that
   exits 1, a vet failure — stays `caught`: the claim that a guard is held only by
   luck needs a panic to point at.
@@ -474,6 +517,56 @@ point of the tool. A PANIC from plain output carries the note *re-run with
 - **`b.Fatal` next to a panicking benchmark**, in plain output.
 - **A stack dump printed by a passing test**, in plain output without `-v`, where
   nothing says which test printed it (`stackdump`).
+- **A test that prints test2json lines** at the start of a line: a printed event
+  that carries a panic is read as one, and a printed fragment of an event, or a
+  printed `start` with no end, reads as a stream that is not whole. So does any
+  unindented line that is not an event and holds `{"Time":"` anywhere, or starts
+  with `{"Action":"` or `{"ImportPath":"`.
+- **A test still running that prints `panic:` and a stack after another test's
+  PASS frame** (`-v` or `-json` with parallel tests): nothing says which test
+  printed it.
+- **Output that holds `panic:`, `fatal error:` or `PC=0x`, no goroutine header,
+  and no bare `FAIL` line after it**: a test that prints the word and calls
+  `os.Exit`, a runner that is not `go test`, or one that prefixes every line.
+
+#### Known false certificates (not yet closed)
+
+A crash can still read `caught` when:
+
+- the partial line it is written after looks like an assertion's position
+  (indented, then `a.go:1:`), which no crash line is taken from;
+- another test's PASS frame lands between the crash line and its goroutine
+  header;
+- there is no goroutine header (`GOTRACEBACK=none` or `0`) and a bare `FAIL`
+  line still follows in what reads as the same package: one a message or a
+  goroutine printed, a wrapper added, or, when a script runs several compiled
+  test binaries with no `ok`/`FAIL` line between them, the next binary's own;
+- there is no goroutine header and the crash is written after an indented partial
+  line that holds `{"Time":"`;
+- a test prints the report of an inner run, failed assertion included, and then
+  panics: an **unmarked** report (as `go test` or `-v` prints it) in a run in
+  plain or `-v` mode, or, when the report holds `go test`'s closing
+  `FAIL <package>` line, in a `-v=test2json` run, with a goroutine header or
+  without; a **marked** one (`-v=test2json`) in a run with `-json`, which turns
+  it into real events, or with no goroutine header in a `-v=test2json` run, or
+  in a plain or `-v` run whose crash prints no `--- FAIL:` of its own (a
+  goroutine the test started, a `fatal error:`, a panic in `TestMain`).
+
+So can a stream damaged in one of these ways:
+
+- a runner's own line inserted inside the first bytes of the event that carries
+  `panic:` or `goroutine N`, so that neither half holds `{"Time":"`;
+- events with no `Time` field behind a prefix such as `h|`;
+- the start of the stream lost up to and including the `panic:` event.
+
+In the safe direction, under `-v=test2json` with a goroutine header, a crash
+outweighs an assertion of another test, in its own package or another, and a
+passing test's stack dump at column 0 may read as a PANIC.
+
+⚠ Before this rule, events were read only when the command was literally
+`go test` with `-json`. A sweep made with `-json` behind a wrapper (`offload test`,
+a script, `make`) may hold `caught` verdicts that were panics: sweep those
+guards again.
 
 This needs the `mutate` that comes with it: `mutsweep` asks it to print a caught
 mutant's output (`mutate -echo`). An older one rejects the flag with exit status 2,
@@ -1371,9 +1464,8 @@ They assert what must hold for **every** input, never the verdict of any one
 of them — a fuzzer has no oracle for "is this red a panic", and writing one
 would mean reimplementing the rule beside itself, so the two would agree by
 construction and measure nothing. What they assert is that it answers at all,
-that the verdict is one of exactly the two values this stage decides, that a
-reading asked in JSON which fell back to text agrees with the plain reading,
-and that **no verdict is ever recorded about a test with no name**. The last
+that the verdict is one of exactly the two values this stage decides, that it is
+PANIC whenever the text or the events alone say PANIC, and that **no verdict is ever recorded about a test with no name**. The last
 of those found the `--- Expected` defect above in 15.56 s, where the unit
 suite and a selfcheck on three operating systems had not. Reduced crashers
 are committed under `mutsweep/testdata/fuzz/`, so they replay in plain

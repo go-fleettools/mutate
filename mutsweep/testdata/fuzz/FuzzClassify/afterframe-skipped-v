@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("=== RUN   TestS\n    w_test.go:15: not here\n--- SKIP: TestS (0.00s)\nPASS\npanic: boom after a skip\n\ngoroutine 1 [running]:\nw/skipped.TestMain(...)\n\tw/skipped/w_test.go:11\nmain.main()\n\t_testmain.go:48 +0x98\nexit status 2\nFAIL\tw/skipped\t0.073s\n")

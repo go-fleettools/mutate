@@ -1,0 +1,20 @@
+{"Time":"2026-12-31T15:37:41.793399+01:00","Action":"start","Package":"w/subtest"}
+{"Time":"2026-12-31T15:37:41.855927+01:00","Action":"run","Package":"w/subtest","Test":"TestP"}
+{"Time":"2026-12-31T15:37:41.855973+01:00","Action":"output","Package":"w/subtest","Test":"TestP","Output":"=== RUN   TestP\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:41.856+01:00","Action":"run","Package":"w/subtest","Test":"TestP/s"}
+{"Time":"2026-12-31T15:37:41.856002+01:00","Action":"output","Package":"w/subtest","Test":"TestP/s","Output":"=== RUN   TestP/s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:41.856005+01:00","Action":"output","Package":"w/subtest","Test":"TestP/s","Output":"--- PASS: TestP/s (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:41.856013+01:00","Action":"pass","Package":"w/subtest","Test":"TestP/s","Elapsed":0}
+{"Time":"2026-12-31T15:37:41.856019+01:00","Action":"output","Package":"w/subtest","Test":"TestP","Output":"--- FAIL: TestP (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:41.85602+01:00","Action":"fail","Package":"w/subtest","Test":"TestP","Elapsed":0}
+{"Time":"2026-12-31T15:37:41.856022+01:00","Action":"output","Package":"w/subtest","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:42.061053+01:00","Action":"output","Package":"w/subtest","Output":"panic: boom\n"}
+{"Time":"2026-12-31T15:37:42.061068+01:00","Action":"output","Package":"w/subtest","Output":"\n"}
+{"Time":"2026-12-31T15:37:42.061069+01:00","Action":"output","Package":"w/subtest","Output":"goroutine 21 [running]:\n"}
+{"Time":"2026-12-31T15:37:42.061071+01:00","Action":"output","Package":"w/subtest","Output":"w/subtest.TestP.func2()\n"}
+{"Time":"2026-12-31T15:37:42.061072+01:00","Action":"output","Package":"w/subtest","Output":"\tw/subtest/w_test.go:20 +0x38\n"}
+{"Time":"2026-12-31T15:37:42.061074+01:00","Action":"output","Package":"w/subtest","Output":"created by w/subtest.TestP in goroutine 19\n"}
+{"Time":"2026-12-31T15:37:42.061076+01:00","Action":"output","Package":"w/subtest","Output":"\tw/subtest/w_test.go:18 +0x40\n"}
+{"Time":"2026-12-31T15:37:42.061392+01:00","Action":"output","Package":"w/subtest","Output":"exit status 2\n"}
+{"Time":"2026-12-31T15:37:42.061398+01:00","Action":"output","Package":"w/subtest","Output":"FAIL\tw/subtest\t0.268s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:42.061406+01:00","Action":"fail","Package":"w/subtest","Elapsed":0.268}

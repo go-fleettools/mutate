@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("=== RUN   TestA\n=== PAUSE TestA\n=== RUN   TestB\n=== PAUSE TestB\n=== CONT  TestA\n=== CONT  TestB\n--- PASS: TestA (0.02s)\npanic: boom\n\ngoroutine 19 [running]:\nw/parallel.TestB.func1()\n\tw/parallel/w_test.go:19 +0x38\ncreated by w/parallel.TestB in goroutine 6\n\tw/parallel/w_test.go:17 +0x28\nexit status 2\nFAIL\tw/parallel\t0.276s\n")

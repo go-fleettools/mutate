@@ -1,0 +1,18 @@
+{"Time":"2026-12-31T15:37:44.115068+01:00","Action":"start","Package":"w/printed"}
+{"Time":"2026-12-31T15:37:44.187414+01:00","Action":"run","Package":"w/printed","Test":"TestPrints"}
+{"Time":"2026-12-31T15:37:44.187459+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"=== RUN   TestPrints\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.187503+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"panic: the text of a golden file\n"}
+{"Time":"2026-12-31T15:37:44.187511+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"\n"}
+{"Time":"2026-12-31T15:37:44.187513+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T15:37:44.187514+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"main.main()\n"}
+{"Time":"2026-12-31T15:37:44.18752+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"--- PASS: TestPrints (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.187525+01:00","Action":"pass","Package":"w/printed","Test":"TestPrints","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.187529+01:00","Action":"run","Package":"w/printed","Test":"TestFails"}
+{"Time":"2026-12-31T15:37:44.18753+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"=== RUN   TestFails\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.187531+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"    w_test.go:18: want 1, got 2\n","OutputType":"error"}
+{"Time":"2026-12-31T15:37:44.187533+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"--- FAIL: TestFails (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.187533+01:00","Action":"fail","Package":"w/printed","Test":"TestFails","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.187537+01:00","Action":"output","Package":"w/printed","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.187767+01:00","Action":"output","Package":"w/printed","Output":"exit status 1\n"}
+{"Time":"2026-12-31T15:37:44.187773+01:00","Action":"output","Package":"w/printed","Output":"FAIL\tw/printed\t0.073s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.18778+01:00","Action":"fail","Package":"w/printed","Elapsed":0.073}

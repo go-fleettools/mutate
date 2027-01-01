@@ -1,0 +1,30 @@
+{"Time":"2026-12-31T18:51:39.654993+01:00","Action":"start","Package":"w/dumped"}
+{"Time":"2026-12-31T18:51:39.708542+01:00","Action":"run","Package":"w/dumped","Test":"TestA"}
+{"Time":"2026-12-31T18:51:39.708595+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708616+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"=== PAUSE TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708618+01:00","Action":"pause","Package":"w/dumped","Test":"TestA"}
+{"Time":"2026-12-31T18:51:39.708623+01:00","Action":"run","Package":"w/dumped","Test":"TestB"}
+{"Time":"2026-12-31T18:51:39.708624+01:00","Action":"output","Package":"w/dumped","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708625+01:00","Action":"output","Package":"w/dumped","Test":"TestB","Output":"=== PAUSE TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708626+01:00","Action":"pause","Package":"w/dumped","Test":"TestB"}
+{"Time":"2026-12-31T18:51:39.708629+01:00","Action":"run","Package":"w/dumped","Test":"TestC"}
+{"Time":"2026-12-31T18:51:39.70863+01:00","Action":"output","Package":"w/dumped","Test":"TestC","Output":"=== RUN   TestC\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708631+01:00","Action":"output","Package":"w/dumped","Test":"TestC","Output":"    w_test.go:23: wrong\n","OutputType":"error"}
+{"Time":"2026-12-31T18:51:39.708638+01:00","Action":"output","Package":"w/dumped","Test":"TestC","Output":"--- FAIL: TestC (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.70864+01:00","Action":"fail","Package":"w/dumped","Test":"TestC","Elapsed":0}
+{"Time":"2026-12-31T18:51:39.708645+01:00","Action":"cont","Package":"w/dumped","Test":"TestA"}
+{"Time":"2026-12-31T18:51:39.708646+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"=== CONT  TestA\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.708647+01:00","Action":"cont","Package":"w/dumped","Test":"TestB"}
+{"Time":"2026-12-31T18:51:39.708648+01:00","Action":"output","Package":"w/dumped","Test":"TestB","Output":"=== CONT  TestB\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.730672+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"--- PASS: TestA (0.02s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.910649+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"  panic: recovered earlier\n"}
+{"Time":"2026-12-31T18:51:39.910667+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"\n"}
+{"Time":"2026-12-31T18:51:39.910669+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"  goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T18:51:39.91067+01:00","Action":"output","Package":"w/dumped","Test":"TestA","Output":"  w.f()\n"}
+{"Time":"2026-12-31T18:51:39.910675+01:00","Action":"pass","Package":"w/dumped","Test":"TestA","Elapsed":0.02}
+{"Time":"2026-12-31T18:51:39.910682+01:00","Action":"output","Package":"w/dumped","Test":"TestB","Output":"--- PASS: TestB (0.20s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.910684+01:00","Action":"pass","Package":"w/dumped","Test":"TestB","Elapsed":0.2}
+{"Time":"2026-12-31T18:51:39.910692+01:00","Action":"output","Package":"w/dumped","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.910992+01:00","Action":"output","Package":"w/dumped","Output":"exit status 1\n"}
+{"Time":"2026-12-31T18:51:39.910999+01:00","Action":"output","Package":"w/dumped","Output":"FAIL\tw/dumped\t0.256s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:39.911006+01:00","Action":"fail","Package":"w/dumped","Elapsed":0.256}

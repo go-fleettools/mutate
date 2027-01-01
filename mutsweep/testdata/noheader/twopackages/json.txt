@@ -1,0 +1,18 @@
+{"Time":"2027-01-01T06:00:24.995372+01:00","Action":"start","Package":"w/a"}
+{"Time":"2027-01-01T06:00:25.052635+01:00","Action":"run","Package":"w/a","Test":"TestA"}
+{"Time":"2027-01-01T06:00:25.052675+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.052707+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.052713+01:00","Action":"pass","Package":"w/a","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T06:00:25.052718+01:00","Action":"output","Package":"w/a","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.052722+01:00","Action":"output","Package":"w/a","Output":"fatal error: only words\n"}
+{"Time":"2027-01-01T06:00:25.052954+01:00","Action":"output","Package":"w/a","Output":"ok  \tw/a\t0.057s\n"}
+{"Time":"2027-01-01T06:00:25.052969+01:00","Action":"pass","Package":"w/a","Elapsed":0.058}
+{"Time":"2027-01-01T06:00:25.105012+01:00","Action":"start","Package":"w/b"}
+{"Time":"2027-01-01T06:00:25.165252+01:00","Action":"run","Package":"w/b","Test":"TestB"}
+{"Time":"2027-01-01T06:00:25.165301+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.165314+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"    w_test.go:12: no\n","OutputType":"error"}
+{"Time":"2027-01-01T06:00:25.165327+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"--- FAIL: TestB (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.165331+01:00","Action":"fail","Package":"w/b","Test":"TestB","Elapsed":0}
+{"Time":"2027-01-01T06:00:25.165334+01:00","Action":"output","Package":"w/b","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.165579+01:00","Action":"output","Package":"w/b","Output":"FAIL\tw/b\t0.061s\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:25.165586+01:00","Action":"fail","Package":"w/b","Elapsed":0.061}

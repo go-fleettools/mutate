@@ -1,0 +1,17 @@
+=== RUN   TestInner
+--- PASS: TestInner (0.00s)
+=== NAME  
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== NAME  
+=== RUN   TestB
+--- FAIL: TestInner (0.00s)
+    z_test.go:25: inner assertion
+FAIL
+exit status 1
+FAIL	z	0.076s
+--- FAIL: TestB (0.19s)
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x104192710]
+FAIL	z	0.261s
+FAIL
