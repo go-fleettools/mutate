@@ -417,6 +417,12 @@ func TestTheErrorsOfADiffAndOfARecordShowAControlCharacterInAPath(t *testing.T) 
 	if got := stderr.String(); strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, "exec "+filepath.Join(dir, shown)) {
 		t.Errorf("an absent mutate: %q, want its path shown as %s", got, shown)
 	}
+
+	stderr.Reset()
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: stubMutate(t)}, gs, []string{filepath.Join(dir, name)}, &out, &stderr); code != exitUnread {
+		t.Errorf("an absent command: exit %d, want %d", code, exitUnread)
+	}
+	check("an absent command", stderr.String(), "infrastructure, not a red suite")
 }
 
 // Any other verdict says nothing about temp files.

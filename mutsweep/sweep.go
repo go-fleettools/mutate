@@ -202,6 +202,7 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 	start := time.Now()
 	out, err := runBounded(ctx, c)
 	took := time.Since(start)
+	err = shown(err) // a command that cannot be started is named by its path
 
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
