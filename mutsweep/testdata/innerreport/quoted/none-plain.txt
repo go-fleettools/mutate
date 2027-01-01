@@ -1,0 +1,9 @@
+--- FAIL: TestA (0.00s)
+    w_test.go:11: got:
+        panic: x
+        
+        goroutine 1 [running]:
+        main.x()
+FAIL
+FAIL	w	0.077s
+FAIL

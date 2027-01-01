@@ -57,6 +57,8 @@ func FuzzClassify(f *testing.F) {
 			`{"Action":"fail","Package":"x","Test":"TestA/sub"}` + "\n",
 		// Not JSON at all: there is no event to read.
 		"{not json\n--- FAIL: TestA\n    a_test.go:7: want 1\n",
+		// The printed report of an inner -v=test2json run, then a panic.
+		"\x16--- FAIL: TestZ\n    z_test.go:3: boom\n\x16FAIL\npanic: boom\n\ngoroutine 1 [running]:\n",
 		// A stream that is not whole: a package that never ends, a last line cut,
 		// an event behind a runner's prefix, a test printing an event.
 		`{"Action":"start","Package":"x"}` + "\n",

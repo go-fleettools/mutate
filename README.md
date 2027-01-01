@@ -436,6 +436,11 @@ hand:
   `GOTRACEBACK=none` or `0`. `mutate` takes them out too: it saw no
   `--- FAIL:` line there and answered UNREAD for an ordinary failed assertion.
   Install `mutate` and `mutsweep` together.
+- **A printed test report does not certify the panic after it.** A test that
+  runs an inner `go test -v=test2json` and prints it writes those bytes itself.
+  The output is therefore also read without the marked `FAIL` frames, and that
+  reading's panic stands when the run shows an unmarked `FAIL` frame of its own,
+  or a goroutine header.
 - **Nothing is attributed across packages.** Tests are keyed by package, so
   `a.TestParse`'s assertion is not hidden behind `b.TestParse/edge`'s panic.
 - **Two readings, and either one's panic stands.** The output is read as text,
@@ -537,7 +542,12 @@ A crash can still read `caught` when:
   goroutine printed, a wrapper added, or, when a script runs several compiled
   test binaries with no `ok`/`FAIL` line between them, the next binary's own;
 - there is no goroutine header and the crash is written after an indented partial
-  line that holds `{"Time":"`.
+  line that holds `{"Time":"`;
+- a test prints the report of an inner run, failed assertion included, and then
+  panics: an **unmarked** report (as `go test` or `-v` prints it) in a run in
+  plain or `-v` mode; a **marked** one (`-v=test2json`) in a run with `-json`,
+  which turns it into real events, or with `-v=test2json` and no goroutine
+  header.
 
 So can a stream damaged in one of these ways:
 

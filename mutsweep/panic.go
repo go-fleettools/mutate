@@ -149,6 +149,20 @@ var assertionLine = regexp.MustCompile(`^\s+[^\s:]+\.go:\d+: `)
 // promised. A wrapper promises nothing: there the output alone decides.
 func classify(out []byte, promised bool) (verdict, how) {
 	v, method := decide(readText(out)), byText
+	// ⛔ The text is read a second time with the marked FAIL frames left out, and
+	// either panic stands. A test can print the report of an inner
+	// `go test -v=test2json` run: read through the markers, that report is a
+	// failed test of this run, and its assertion certified the panic that
+	// followed it as caught.
+	//
+	// That second reading is asked only where it cannot mistake the run's own
+	// frames for printed ones: a frame of the run is unmarked, so the run is not
+	// -v=test2json itself; or the runtime's goroutine header shows a crash.
+	unframed := strings.ReplaceAll(string(out), "\x16--- FAIL:", "\x16--- a marked frame:")
+	plainRun := strings.Contains("\n"+string(out), "\n--- FAIL:")
+	if lines, passed := readText([]byte(unframed)); (plainRun || traceFollows(lines)) && decide(lines, passed) == caughtByPanic {
+		v = caughtByPanic
+	}
 	lines, passed, ok := readEvents(out)
 	if ok && v == caught {
 		v, method = decide(lines, passed), byJSON
