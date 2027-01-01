@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,86 @@ func TestAHungNoteNamesATempFileLeftBehind(t *testing.T) {
 		t.Fatalf("verdict %q (%s), want %q and a note naming %s", got.verdict, got.note, hung, stuck)
 	}
 	intact(t, dir)
+}
+
+// A temp file that is already gone was not left behind.
+func TestATempFileAlreadyGoneIsNotReported(t *testing.T) {
+	if err := removeTemp(filepath.Join(t.TempDir(), ".x.go.atomicwrite-1")); err != nil {
+		t.Errorf("err = %v, want nil", err)
+	}
+}
+
+// Two files that cannot be removed still make a note of one line, and each is
+// said to be left behind.
+func TestAHungNoteIsOneLine(t *testing.T) {
+	dir, g := hangFixture(t)
+	const a, b = ".x.go.atomicwrite-8", ".x.go.atomicwrite-9"
+	got := one(config{dir: dir, timeout: 10 * time.Second, mutate: buildStubborn(t, a+"/keep", b+"/keep")}, g, []string{"true"})
+	if got.verdict != hung || strings.Contains(got.note, "\n") || strings.Count(got.note, "temp file left behind: ") != 2 ||
+		!strings.Contains(got.note, a) || !strings.Contains(got.note, b) {
+		t.Fatalf("verdict %q (%q), want %q and one line naming %s and %s", got.verdict, got.note, hung, a, b)
+	}
+}
+
+// When a source could not be put back, its new temp file is named and kept: it
+// may be the only file with the original bytes.
+func TestAFailedRestoreNamesItsTempFileAndKeepsIt(t *testing.T) {
+	const earlier, left = ".x.go.atomicwrite-5", ".x.go.atomicwrite-77"
+	for _, mode := range []string{"restore-fail-repairable", "walks-away"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "walks-away" && runtime.GOOS == "windows" {
+				t.Skip("a read-only directory does not stop a file being created on Windows")
+			}
+			cfg, _ := fixture(t, mode)
+			t.Cleanup(func() { _ = os.Chmod(cfg.dir, 0o700) })
+			t.Setenv("STANDIN_LEAVES", left)
+			write(t, cfg.dir, earlier, "there before the mutant")
+			gs, _, err := collect(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := one(cfg, gs[0], []string{"true"})
+			if got.verdict != restoreFail || !strings.Contains(got.note, filepath.Join(cfg.dir, left)) {
+				t.Errorf("verdict %q (%s), want %q and a note naming %s", got.verdict, got.note, restoreFail, left)
+			}
+			if strings.Contains(got.note, earlier) {
+				t.Errorf("a temp file that was there before is named as this mutant's: %s", got.note)
+			}
+			if _, err := os.Stat(filepath.Join(cfg.dir, left)); err != nil {
+				t.Errorf("the temp file was not kept: %v", err)
+			}
+		})
+	}
+}
+
+// Any other verdict says nothing about temp files.
+func TestACaughtMutantSaysNothingOfTempFiles(t *testing.T) {
+	cfg, _ := fixture(t, "leaves-mutated")
+	t.Setenv("STANDIN_LEAVES", ".x.go.atomicwrite-77")
+	gs, _, err := collect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := one(cfg, gs[0], []string{"true"}); got.verdict != caught || strings.Contains(got.note, "temp file") {
+		t.Errorf("verdict %q (%s), want %q and no temp file in the note", got.verdict, got.note, caught)
+	}
+}
+
+// What could not be listed after a failed restore is said, never read as "none".
+func TestTempFilesThatCannotBeListedAfterAFailedRestoreAreSaid(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.go")
+	write(t, dir, ".x.go.atomicwrite-1", "")
+	if got := leftTemps(path, nil, errors.New("boom")); !strings.Contains(got, "not listed before the mutant: boom") ||
+		strings.Contains(got, "atomicwrite-1") {
+		t.Errorf("note %q, want the first listing's error and no file named as new", got)
+	}
+	if got := leftTemps(filepath.Join(dir, "absent", "x.go"), nil, nil); !strings.Contains(got, "could not all be listed") {
+		t.Errorf("note %q, want the second listing's error", got)
+	}
+	if got := leftTemps(path, []string{filepath.Join(dir, ".x.go.atomicwrite-1")}, nil); got != "" {
+		t.Errorf("note %q, want none: nothing is new", got)
+	}
 }
 
 // The error path: mutate cannot even be started.

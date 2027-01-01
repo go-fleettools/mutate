@@ -98,6 +98,9 @@ func main() {
 		fmt.Fprintln(f, *file)
 		f.Close()
 	}
+	if name := os.Getenv("STANDIN_LEAVES"); name != "" {
+		_ = os.WriteFile(name, nil, 0o600) // mutate runs in the directory of the file
+	}
 	switch os.Getenv("STANDIN_MODE") {
 	case "big-assertion":
 		// A suite that fails an assertion and prints 300 KiB around it: more than

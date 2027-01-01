@@ -709,7 +709,9 @@ original. A sweep killed between the two leaves that file in your tree, where
 looks under `-dir` and `-run-in` (not `.git`) before touching anything, names
 every such file and exits 2; delete them and run again. When it is `mutate`
 that the sweep had to kill, after a mutant ran past `-timeout`, the sweep
-removes the temp file that mutant left beside its source itself.
+removes the temp file that mutant left beside its source itself. When a source
+file could not be put back, it removes nothing: the report names the temp file,
+which may hold the original, so compare the two before deleting it.
 
 **Report a guard it could not address.** Two guards in one file often have
 identical text, and `mutate` rightly refuses an ambiguous replacement. Each
