@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"go/ast"
+	"go/token"
+	"go/types"
 	"io/fs"
 	"slices"
 	"strings"
@@ -217,5 +220,33 @@ func TestAPackageThatCannotBeReadIsNoAbsence(t *testing.T) {
 	tr.work = maxWork
 	if _, err := tr.packageGraph("p", true); err == nil || !strings.Contains(err.Error(), "git reads") {
 		t.Errorf("past the bound: %v", err)
+	}
+}
+
+// What stopped the reading of a package is what its graph reports: contents git did
+// not give are not a file that does not parse, and a checker that failed is not a
+// package without calls.
+func TestAPackageGraphReportsWhatStoppedIt(t *testing.T) {
+	root := ciRepo(t)
+	ciCommit(t, root, "p/a.go", "package p\n\nfunc F() { G() }\nfunc G() {}\n")
+	tr := &trees{root: root}
+	if g, err := tr.packageGraph("p", false); err != nil || !g.calls("p/a.go\x00F", "p/a.go\x00G") {
+		t.Fatalf("the committed package was not read: %v", err)
+	}
+
+	broken := errors.New("no contents")
+	blobs := gitBlobs
+	t.Cleanup(func() { gitBlobs = blobs })
+	gitBlobs = func(string, []string) ([][]byte, error) { return nil, broken }
+	if _, err := tr.packageGraph("p", false); !errors.Is(err, broken) {
+		t.Errorf("contents error %v, want %v", err, broken)
+	}
+	gitBlobs = blobs
+
+	run := runChecker
+	t.Cleanup(func() { runChecker = run })
+	runChecker = func(*types.Config, string, *token.FileSet, []*ast.File, *types.Info) { panic("checker down") }
+	if _, err := tr.packageGraph("p", false); err == nil || !strings.Contains(err.Error(), "checker down") {
+		t.Errorf("checker error %v, want the checker's own failure", err)
 	}
 }
