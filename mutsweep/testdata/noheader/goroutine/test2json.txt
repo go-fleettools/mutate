@@ -1,0 +1,7 @@
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== NAME  
+=== RUN   TestB
+panic: x
+FAIL	w	0.060s
+FAIL

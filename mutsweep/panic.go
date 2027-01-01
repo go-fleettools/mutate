@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // A red suite is not yet a held guard.
@@ -430,7 +432,7 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 	var fresh []testKey
 	pkg, test := "p0", ""
 	n := 0
-	all := strings.Split(string(out), "\n")
+	all := strings.Split(exitset.Unmark(string(out)), "\n")
 	var hdr []int
 	for i, text := range all {
 		trimmed := strings.TrimLeft(text, " \t")

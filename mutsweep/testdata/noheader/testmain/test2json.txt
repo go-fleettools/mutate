@@ -1,0 +1,8 @@
+=== RUN   TestA
+    w_test.go:12: no
+--- FAIL: TestA (0.00s)
+=== NAME  
+FAIL
+panic: after
+FAIL	w	0.062s
+FAIL

@@ -428,6 +428,14 @@ hand:
   after it in the same package. Before this rule, a mutant killed only by such a
   panic read `caught` and the sweep exited 0: sweep again whatever was swept
   with that variable set.
+- **The control bytes of `-v=test2json` are taken out first.** In that mode
+  `testing` opens each of its own lines with `0x16`, also behind a line a test
+  left unfinished, and an error report with `0x0F`. Left in, the package ends and
+  the binary's own `FAIL` were not seen, so a crash without a header read
+  `caught`: sweep again whatever was swept with `-v=test2json` and
+  `GOTRACEBACK=none` or `0`. `mutate` takes them out too: it saw no
+  `--- FAIL:` line there and answered UNREAD for an ordinary failed assertion.
+  Install `mutate` and `mutsweep` together.
 - **Nothing is attributed across packages.** Tests are keyed by package, so
   `a.TestParse`'s assertion is not hidden behind `b.TestParse/edge`'s panic.
 - **Two readings, and either one's panic stands.** The output is read as text,
