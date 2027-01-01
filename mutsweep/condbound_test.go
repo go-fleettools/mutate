@@ -122,7 +122,7 @@ func TestAChainOfTheSameReturnsIsOneRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].String() != "n.go:Run  if err != nil" {
+	if len(got) != 1 || got[0].String() != "n.go:Run  if err != nil"+huNotCaught {
 		t.Fatalf("ledger removals = %v, want the one refusal the chain ends in", got)
 	}
 	removed, code := cbSay(t, work)
