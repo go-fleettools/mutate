@@ -227,6 +227,33 @@ func TestAPackageThatCannotBeReadIsNoAbsence(t *testing.T) {
 	}
 }
 
+// A head whose file cannot be read does not say that the function is gone from it: the
+// question stays without an answer, for a tree of the push and for a dropped one.
+func TestAFunctionWhoseFileCannotBeReadIsNotSaidGone(t *testing.T) {
+	const f, k = "n.go\x00F", "n.go\x00K"
+	work := ciRepo(t)
+	ciCommit(t, work, "n.go", "package g\n\nfunc F() {}\nfunc K() {}\n")
+	_, base, err := baseOf(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded := []state{{f: {"x < 0\x00body": {{}}}}}
+	at := []string{strings.TrimSpace(gitIn(t, work, "rev-parse", "HEAD"))}
+	ask := func(held, dropped []state) (bool, error) {
+		return (&trees{root: work}).leftBehind(newHeadRead("", base), map[string]*callGraph{}, held, at, dropped, at, []string{f}, k, true)
+	}
+	for name, in := range map[string][2][]state{"push": {guarded, nil}, "dropped": {nil, guarded}} {
+		ciPut(t, work, "n.go", "package g\n\nfunc F() {}\nfunc K() {}\n")
+		if left, err := ask(in[0], in[1]); !left || err != nil {
+			t.Errorf("%s: F, still there and silent, left behind: %v (%v)", name, left, err)
+		}
+		ciPut(t, work, "n.go", "package g\n\nfunc {\n")
+		if left, err := ask(in[0], in[1]); left || err == nil || err.Error() != "n.go could not be read" {
+			t.Errorf("%s: left behind %v (%v), want the file that could not be read", name, left, err)
+		}
+	}
+}
+
 // What stopped the reading of a package is what its graph reports: contents git did
 // not give are not a file that does not parse, and a checker that failed is not a
 // package without calls.
