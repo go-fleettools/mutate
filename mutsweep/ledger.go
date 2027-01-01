@@ -1437,6 +1437,114 @@ func (t *trees) callsOf(head state, worktree bool) (*callGraph, error) {
 	return out, nil
 }
 
+// packageGraph is callsOf for every built file of one directory, whether it holds a
+// refusal or not: a function that lost its last one may sit in a file callsOf never
+// reads. A file that cannot be read or parsed is an error, never a file that
+// defines nothing.
+func (t *trees) packageGraph(dir string, worktree bool) (*callGraph, error) {
+	src := source{root: t.root, ref: "HEAD"}
+	if worktree {
+		src.ref = ""
+	}
+	if t.work += 2; t.work > maxWork { // the listing and the one read of every blob
+		return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	names, ids, err := src.goTree(dir)
+	if err != nil {
+		return nil, err
+	}
+	files, err := src.goBlobs(names, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := &callGraph{fns: map[string]*fnRefusals{}, on: map[string][]bool{}, reach: map[string]map[string]bool{}}
+	for _, f := range names {
+		fns, err := funcsOf(path.Dir(f), path.Base(f), files[f])
+		if err != nil {
+			return nil, err
+		}
+		for name, fr := range fns {
+			out.fns[f+"\x00"+name] = fr
+		}
+		out.on[f] = builtOn(f, files[f])
+	}
+	if out.edges, err = callEdges(files); err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	return out, nil
+}
+
+// holdsUnder says whether the guards of one function hold a copy under cond, whatever
+// its body.
+func holdsUnder(guards map[string][]place, cond string) bool {
+	for id, copies := range guards {
+		if c, _, _ := strings.Cut(id, "\x00"); c == cond && len(copies) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// silent are those of refs that are none of the functions to and call none of them.
+// A function calls another only within a directory (callEdges), so the packages read
+// are those of to; read holds them, each once.
+func (t *trees) silent(read map[string]*callGraph, refs []funcRef, to []string, worktree bool) (out []funcRef, err error) {
+	for _, r := range refs {
+		answers := false
+		for _, b := range to {
+			dir := path.Dir(fileOf(b))
+			if path.Dir(r.file) != dir {
+				continue
+			}
+			if read[dir] == nil {
+				if read[dir], err = t.packageGraph(dir, worktree); err != nil {
+					return nil, err
+				}
+			}
+			answers = answers || r.key() == b || read[dir].calls(r.key(), b)
+		}
+		if !answers {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// sameFunc says whether two function keys are one function of one package, whose file
+// alone may differ: Go lets a package declare it once.
+func sameFunc(a, b string) bool {
+	_, inA, _ := strings.Cut(a, "\x00")
+	_, inB, _ := strings.Cut(b, "\x00")
+	return inA == inB && path.Dir(fileOf(a)) == path.Dir(fileOf(b))
+}
+
+// leftBehind says whether the head still declares the function known by names, where
+// it was or new since a tree that held a guard in it, and that declaration neither is
+// the function now nor calls it. The trees are those of the push (held, at commits)
+// and the dropped ones (at loose).
+func (t *trees) leftBehind(reads *headRead, packages map[string]*callGraph, held []state, commits []string, dropped []state, loose, names []string, now string, worktree bool) (bool, error) {
+	ask := func(trees []state, at []string) (bool, error) {
+		for i, st := range trees {
+			if !slices.ContainsFunc(names, func(n string) bool { return len(st[n]) > 0 }) {
+				continue
+			}
+			s := t.declared(reads, at[i], names)
+			if s.unread != "" {
+				return false, errors.New(s.unread)
+			}
+			silent, err := t.silent(packages, s.sameName, []string{now}, worktree)
+			if err != nil || len(silent) > 0 {
+				return len(silent) > 0, err
+			}
+		}
+		return false, nil
+	}
+	if left, err := ask(held, commits); left || err != nil {
+		return left, err
+	}
+	return ask(dropped, loose)
+}
+
 // calls says whether the function from calls the function to, transitively among
 // the functions of one package (a directory) -- and on every platform that builds
 // from: a function that only another platform builds is no call of from's there
@@ -1887,7 +1995,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	// held it is renamed and edited, is no rename of that function.
 	var tieGraph *callGraph
 	var tieErr error
-	moves := follow(chrono, func(name, old string, sameSig, intact bool) bool {
+	suspect := func(name, old string, sameSig, intact bool) bool {
 		if intact {
 			return false // only its file changed: callers still reach it, no heir is likelier
 		}
@@ -1895,16 +2003,40 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			tieGraph, tieErr = t.callsOf(chrono[len(chrono)-1], worktree)
 		}
 		return tieErr == nil && tieGraph.suspectTie(name, old, sameSig)
+	}
+	dropped, err := t.drops(loose)
+	if err != nil {
+		return unread(err)
+	}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	reads := newHeadRead(headRef, base)
+	packages := map[string]*callGraph{} // directory -> its packageGraph, read once
+	// Nor is it a rename when the head still declares the function that held the guard,
+	// in a file the graph above does not read or under another receiver, and that
+	// declaration does not call the one that holds the guard now: the guard left it.
+	// The answer loop then judges the loss.
+	var tied [][2]string // the ties follow made so far, as it returns them
+	moves := follow(chrono, func(name, old string, sameSig, intact bool) bool {
+		if suspect(name, old, sameSig, intact) {
+			return true
+		}
+		if tieErr == nil && !intact && !sameFunc(name, old) {
+			var left bool
+			if left, tieErr = t.leftBehind(reads, packages, chrono[1:1+len(commits)], commits, dropped, loose, aliases(tied, old), name, worktree); left {
+				return true
+			}
+		}
+		tied = append(tied, [2]string{name, old})
+		return false
 	})
 	if tieErr != nil {
 		return unread(tieErr)
 	}
 	was, head := chrono[0], chrono[len(chrono)-1]
 	held := chrono[1 : 1+len(commits)]
-	dropped, err := t.drops(loose)
-	if err != nil {
-		return unread(err)
-	}
 	// A dropped commit names a function the push moved as the push does.
 	for _, st := range dropped {
 		for _, m := range moves {
@@ -2022,12 +2154,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		why string
 	}
 	excused := map[string]answered{}
-	headRef := "HEAD"
-	if worktree {
-		headRef = ""
-	}
 	if len(ever) > 0 {
-		reads := newHeadRead(headRef, base)
 		plain := plainlyCaught()
 		sumAt := func(rev, file string) string {
 			at := rev + "\x00" + file
@@ -2148,6 +2275,37 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	gone = last
 
+	// The head's declarations of the name of the function that lost g, where it was or
+	// new since ANY tree that held a guard under that condition in it, whatever its
+	// body: the chains above keep the last version of a guard alone, and a commit that
+	// edited it may have brought the namesake too. Read once per function and condition.
+	type declarations struct {
+		refs   []funcRef
+		unread string
+	}
+	declared := map[string]declarations{}
+	namesakes := func(g lost) ([]funcRef, string) {
+		at := g.fn + "\x00" + g.cond
+		d, read := declared[at]
+		if read {
+			return d.refs, d.unread
+		}
+		names := aliases(moves, g.fn)
+		for i, st := range held {
+			if d.unread != "" || !holdsUnder(st[g.fn], g.cond) {
+				continue
+			}
+			s := t.declared(reads, shas[i], names)
+			d.unread = s.unread
+			for _, r := range s.sameName {
+				if !slices.Contains(d.refs, r) {
+					d.refs = append(d.refs, r)
+				}
+			}
+		}
+		declared[at] = d
+		return d.refs, d.unread
+	}
 	edges := make([][]int, len(gone))
 	edited := make([]bool, len(gone))
 	went, same := make([]spot, len(gone)), make([]bool, len(gone))
@@ -2190,6 +2348,24 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// that function calls it; a file with none is a split, which waits
 						// for the sweep of its parts.
 						from = graph.heirsOf(g.fn, fn)
+						// The graph holds only the files that hold a refusal: the head may
+						// still have the function in another file or under another receiver.
+						// Every declaration of its name, where it was or new since a tree
+						// that held the guard, must then be the helper or call it. The heir
+						// is asked as well: the namesake may be another function.
+						alive, why := namesakes(g)
+						if why != "" {
+							gone[i].why = why
+							continue
+						}
+						silent, err := t.silent(packages, alive, to, worktree)
+						if err != nil {
+							return unread(err)
+						}
+						if len(silent) > 0 {
+							gone[i].why = mayLiveOn(silent)
+							continue
+						}
 					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })

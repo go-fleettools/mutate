@@ -1544,6 +1544,50 @@ func answered(file, key string, unmatched, spare []ref, stayed map[string]int) [
 	return gone
 }
 
+// stillDefined is, for each declaration the head has of the function was, the
+// refusals that run when it is called: its own, and those of the functions new in the
+// head that it calls, transitively. A callee of another file is followed only when no
+// other platform may mean something else by its name. Go lets a package hold any number
+// of `init`, of `_` and of package levels, so none of those is a function that stayed.
+func stillDefined(was *fnRefusals, base, head pkgFuncs) (out [][]ref) {
+	if was.bare == "init" || was.bare == "_" || was.bare == packageLevel {
+		return nil
+	}
+	for _, d := range copiesOf(was, head) {
+		refs := slices.Clone(d.refs)
+		seen := map[*fnRefusals]bool{d: true}
+		for queue := []*fnRefusals{d}; len(queue) > 0; queue = queue[1:] {
+			for _, name := range queue[0].calls {
+				c := declOf(name, queue[0], head)
+				if c == nil || seen[c] {
+					continue
+				}
+				if c.file != queue[0].file && (c.shadowed || len(copiesOf(c, head)) > 1) {
+					continue
+				}
+				seen[c] = true
+				queue = append(queue, c)
+				if base[c.file][c.key] == nil {
+					refs = append(refs, c.refs...)
+				}
+			}
+		}
+		out = append(out, refs)
+	}
+	return out
+}
+
+// lacks says whether one of the declarations does not hold the refusal b, token for
+// token, and takes it out of those that do.
+func lacks(declarations [][]ref, b ref) bool {
+	for i := range declarations {
+		if !take(&declarations[i], func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
+			return true
+		}
+	}
+	return false
+}
+
 // removedFrom compares one file's base functions with the pushed package.
 func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []removal {
 	var pool []ref // the refusals of functions the base did not have
@@ -1563,7 +1607,14 @@ func removedFrom(file string, base, head pkgFuncs, fresh map[string]int) []remov
 			// refusals are answered only by the same refusal in a NEW function,
 			// token for token (not sameBody: a function that gained results keeps its
 			// key, so an unrelated new one with an extra zero is not the same guard).
+			// Where the head still defines it in another file, it is not gone: a new
+			// function that it does not call holds a guard of its own.
+			still := stillDefined(was, base, head)
 			for _, b := range was.refs {
+				if lacks(still, b) {
+					gone = append(gone, removal{file: file, fn: key, cond: b.cond, clause: b.clause})
+					continue
+				}
 				if !take(&pool, func(r ref) bool { return r.cond == b.cond && r.body == b.body }) {
 					gone = append(gone, removal{file: file, fn: key, cond: b.cond, clause: b.clause})
 				}
