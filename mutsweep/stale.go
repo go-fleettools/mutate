@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -54,6 +57,69 @@ func isAtomicTemp(name string) bool {
 	}
 	i := strings.LastIndex(name, ".atomicwrite-")
 	return i > 0 && i+len(".atomicwrite-") < len(name)
+}
+
+// tempsOf lists the atomicwrite temp files of ONE source file, beside it.
+func tempsOf(path string) ([]string, error) {
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	var found []string
+	for _, e := range entries {
+		n, ok := strings.CutPrefix(e.Name(), "."+filepath.Base(path)+".atomicwrite-")
+		if ok && n != "" && strings.Trim(n, "0123456789") == "" {
+			found = append(found, filepath.Join(dir, e.Name()))
+		}
+	}
+	return found, err
+}
+
+// dropNewTemps removes the temp files of path that are not in held, which is
+// what tempsOf answered before the mutant started.
+//
+// A mutate killed outright between its temp file and the rename cannot remove
+// it, and the next sweep of the tree is then refused. Called only once that
+// mutate is dead, so this mutant is no longer about to rename what is removed
+// here. A SECOND sweep of the same source at the same time could be: its rename
+// then fails and it says so. Two such sweeps already overwrite each other's
+// mutants. The temp files of other source files are not this mutant's and stay.
+func dropNewTemps(path string, held []string, heldErr error) error {
+	if heldErr != nil {
+		return fmt.Errorf("the temp files of %s were not listed before the mutant, none removed: %w", path, heldErr)
+	}
+	now, err := tempsOf(path)
+	errs := []error{err}
+	for _, p := range now {
+		if !slices.Contains(held, p) {
+			errs = append(errs, removeTemp(p))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// removeTemp removes one temp file. One that is already gone is not left behind.
+func removeTemp(p string) error {
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("temp file left behind: %w", err)
+	}
+	return nil
+}
+
+// leftTemps names, for the note of a restore that failed, the temp files of path
+// that are not in held. It removes none: the source may still hold the mutation,
+// and one of them may be the only file with the original bytes.
+func leftTemps(path string, held []string, heldErr error) string {
+	if heldErr != nil {
+		return fmt.Sprintf("; the temp files of %s were not listed before the mutant: %v", path, heldErr)
+	}
+	now, err := tempsOf(path)
+	note := ""
+	for _, p := range slices.DeleteFunc(now, func(p string) bool { return slices.Contains(held, p) }) {
+		note += "; temp file left behind, compare it with the source before deleting it: " + p
+	}
+	if err != nil {
+		note += fmt.Sprintf("; the temp files of %s could not all be listed: %v", path, err)
+	}
+	return note
 }
 
 // refuseStale is the gate: nil when the tree holds no stale temp file.
