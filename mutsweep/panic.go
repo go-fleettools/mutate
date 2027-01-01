@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -162,9 +163,29 @@ func decide(lines []outLine, passed map[testKey]bool) verdict {
 	return caughtByPanic
 }
 
+// crashWords are what the runtime prints when it ends a program: `panic: ` for a panic,
+// `fatal error: ` for a throw (a stack overflow, a map written by two goroutines), and
+// `PC=0x…` for a signal or an exception it does not turn into either.
+//
+// ⛔ A nil dereference is not always a panic. On Windows, when the exception does not fit
+// in the goroutine's stack, the runtime throws (runtime/signal_windows.go, sigtrampgo).
+// Reading `panic:` alone certified as caught a red no assertion made.
+var crashWords = []string{"panic:", "fatal error: ", "PC=0x"}
+
+// saysCrash is whether the line holds one of the crash words. It is a word and not yet a
+// crash: the trace that follows is the evidence.
+func saysCrash(text string) bool {
+	return slices.ContainsFunc(crashWords, func(w string) bool { return strings.Contains(text, w) })
+}
+
+// opensCrash is saysCrash at column 0, where no failing test's block prints.
+func opensCrash(text string) bool {
+	return slices.ContainsFunc(crashWords, func(w string) bool { return strings.HasPrefix(text, w) })
+}
+
 // panicked finds the panics in the output, from tests not known to have passed.
 //
-// A panic is a line holding `panic:` followed, at any distance, by the runtime's
+// A panic is a line holding one of crashWords followed, at any distance, by the runtime's
 // `goroutine N [state]:` header. The header is the evidence; a fixed distance to
 // it is not, because a panic message can run to any number of lines. A passing
 // test that prints the word, or a stack dump, is not a panic of the suite: it did
@@ -177,7 +198,7 @@ func decide(lines []outLine, passed map[testKey]bool) verdict {
 func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]bool, killed map[string]bool, found bool) {
 	tainted, killed = map[testKey]bool{}, map[string]bool{}
 	for i, l := range lines {
-		if !strings.Contains(l.text, "panic:") || passed[testKey{l.pkg, l.test}] {
+		if !saysCrash(l.text) || passed[testKey{l.pkg, l.test}] {
 			continue
 		}
 		// ⛔ An ASSERTION LINE is never the start of a panic, whatever its message
@@ -387,7 +408,7 @@ func readText(out []byte) (lines []outLine, passed map[testKey]bool) {
 			// the trace can: the panic of a test passes through testing.tRunner.func1.
 			// Ambiguity resolves to PANIC: only a trace that shows no such frame moves
 			// the panic to the package.
-		case strings.HasPrefix(text, "panic:") && failed(topFail, pkg, test) && !testOwnsPanic(all[nextHeader(all, &hdr, i+1):]):
+		case opensCrash(text) && failed(topFail, pkg, test) && !testOwnsPanic(all[nextHeader(all, &hdr, i+1):]):
 			for _, k := range fresh {
 				for _, j := range byTest[k] {
 					lines[j].finished = true

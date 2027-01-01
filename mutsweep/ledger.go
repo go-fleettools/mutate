@@ -24,12 +24,25 @@ package main
 //  4. A content that counts is GONE from its function when the head holds fewer
 //     copies there, on the platforms that built it, than the push held at its most.
 //     It is answered only by a guard the head gained since then, with the same
-//     condition or the same body, that a sweep of the head's own bytes holds (asked,
-//     nothing survived); or, for an edit of a base guard taken back, by that base
-//     guard in that function. Otherwise it is "refusal removed". One copy the head
-//     gained answers one copy of a tree: two copies one tree held together take two,
-//     and two that no tree held together may be answered by the same one, when every
-//     tree, taken alone, finds a copy for each it lost.
+//     condition and a body that does what the lost one did, that a sweep of the
+//     head's own bytes holds (asked, nothing survived); or, for an edit of a base
+//     guard's BODY taken back (the condition unchanged), by that base guard in that
+//     function. A head guard with another condition answers neither way: an edit of
+//     a base guard's CONDITION taken back is answered only by the draft's verdict,
+//     below. Otherwise it is "refusal removed". One copy the head gained answers
+//     one copy of a tree: two copies one tree held together take two, and two that
+//     no tree held together may be answered by the same one, when every tree, taken
+//     alone, finds a copy for each it lost.
+//     A DRAFT copy (counted beyond what base has) is also answered by its own
+//     verdict: every sweep that asked it, of the very tokens of the tree that held
+//     it (a sum, comments counted, white space not), last found it CAUGHT, in each
+//     branch and by every branch, copy by copy (a line of those tokens), and either
+//     its function is gone from the head, or the head's function, or the one follow
+//     ties to it, is swept whole with nothing surviving and holds a plainly caught
+//     guard that replaces it (draftverdict.go). A survivor, a hang, no verdict (a
+//     ledger older than verdicts) or other bytes leave it removed: a guard the
+//     sweep could not kill is no refusal, and replacing it is the hole the ledger
+//     exists to close.
 //  5. What cannot be read (ledger, range, tree), and what would take more than
 //     maxWork git processes to read, is UNREAD, and UNREAD is refused.
 //
@@ -178,6 +191,14 @@ type ledgerEntry struct {
 	Body   string `json:"body"`
 	Commit string `json:"commit"` // HEAD when it was swept
 	Base   string `json:"base"`   // the merge base then
+	// What the sweep found for this copy (verdict), at which line, in a file of which
+	// token sum (sum): read only by draftJudged, and absent from a ledger an older
+	// mutsweep wrote, whose copies are then unjudged.
+	Verdict string `json:"verdict,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	Sum     string `json:"sum,omitempty"`
+	// Nth is which copy of (cond, body) in Fn it is, from 1 (draftCopy).
+	Nth int `json:"nth,omitempty"`
 }
 
 // ledger is what the sweeps of one repository have asked about. The branch a sweep
@@ -349,9 +370,8 @@ func addToLedger(root, branch string, add []ledgerEntry) error {
 		l.Branches = map[string][]ledgerEntry{}
 	}
 	for _, e := range add {
-		if !slices.Contains(l.Branches[branch], e) {
-			l.Branches[branch] = append(l.Branches[branch], e)
-		}
+		// The order is what was said last: an entry said again moves to the end.
+		l.Branches[branch] = append(slices.DeleteFunc(l.Branches[branch], func(old ledgerEntry) bool { return old == e }), e)
 	}
 	b, _ := json.MarshalIndent(l, "", "  ") // strings and slices of them always marshal
 	if err := writeAtomic(dir, name, b); err != nil {
@@ -380,19 +400,43 @@ func noteBranch(p string, src []byte, swept []result) error {
 	if err != nil {
 		return err
 	}
-	asked := map[int]bool{}
+	asked := map[int]verdict{}
 	for _, r := range swept {
-		asked[r.line] = true
+		// Verdicts are told apart by line only: of those on one line, one that is not
+		// caught stands for all.
+		if old, ok := asked[r.line]; !ok || old == caught {
+			asked[r.line] = r.verdict
+		}
+	}
+	sum := sourceSum(file, src)
+	// Judged HERE too, where the swept bytes are at hand: the commit the gate
+	// reads may differ from them by white space.
+	if distrusted(src) {
+		for line, v := range asked {
+			if v == caught {
+				asked[line] = unread
+			}
+		}
 	}
 	var add []ledgerEntry
 	for _, key := range slices.Sorted(maps.Keys(fns)) {
+		nth := map[string]int{}
 		for _, r := range fns[key].refs {
-			if asked[r.line] {
-				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base})
+			nth[r.id()]++
+			if v, ok := asked[r.line]; ok {
+				add = append(add, ledgerEntry{file, key, r.cond, r.body, commit, base, string(v), r.line, sum, nth[r.id()]})
 			}
 		}
 	}
 	return addToLedger(root, branchOf(root), add)
+}
+
+// distrusted says whether the record of exactly these bytes calls a failed test
+// a status a runner uses for something else, or cannot be read: a "caught" of
+// them is then no verdict. Bytes with no record are not distrusted here.
+func distrusted(src []byte) bool {
+	rec, found, err := lookupRecord(contentKey(src))
+	return err != nil || found && (rec.Version > recordVersion || len(rec.suspectCaught()) > 0)
 }
 
 // capped is a writer that refuses what exceeds its limit, and stops git then.
@@ -433,6 +477,7 @@ type place struct {
 	shape    string // the function's text from its parameters on (fnRefusals.shape): tells a function moved intact
 	sig      string // its parameters and results alone (fnRefusals.sig): tells a function renamed from a helper that took its guards
 	ref      ref    // the guard itself: its body's shape is what sameBody compares (#119)
+	tags     string // the constraints of its file when a build may be given a tag of theirs (buildTags)
 }
 
 // freshOf is the copies of a guard a function holds in head that it did not hold
@@ -497,40 +542,24 @@ var (
 	buildArch = []string{"amd64", "arm64", "386", "arm", "riscv64", "ppc64", "ppc64le", "s390x", "mips", "mipsle", "mips64", "mips64le", "loong64", "wasm"}
 	unixOS    = []string{"linux", "darwin", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "android", "ios"}
 	impliedOS = map[string]string{"android": "linux", "ios": "darwin", "illumos": "solaris"}
+	// What else the go command takes for a system or an architecture in a file's name
+	// (internal/syslist), though it builds for none of them.
+	otherOS   = []string{"hurd", "nacl", "zos"}
+	otherArch = []string{"amd64p32", "armbe", "arm64be", "mips64p32", "mips64p32le", "ppc", "riscv", "s390", "sparc", "sparc64"}
 )
 
 // builtOn says which platforms (buildOS x buildArch x cgo or not, in that order)
 // compile the file f with these bytes, or nil when none does: its name hides it
 // from the go command (`_x.go`, `.x.go`), or its name's suffix (`_plan9`,
-// `_linux_arm64`) and the constraints before its package clause hold nowhere.
+// `_linux_arm64`) and the constraints of its text (constraintsOf) hold nowhere.
 // A custom tag is never set. A constraint that does not parse excludes nothing.
 func builtOn(f string, src []byte) []bool {
 	base := path.Base(f)
 	if strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
 		return nil
 	}
-	// The go command reads x_GOOS, x_GOARCH and x_GOOS_GOARCH; the name before the
-	// first underscore is never a constraint.
-	nameOS, nameArch := "", ""
-	parts := strings.Split(strings.TrimSuffix(base, ".go"), "_")[1:]
-	if n := len(parts); n > 0 && slices.Contains(buildArch, parts[n-1]) {
-		nameArch, parts = parts[n-1], parts[:n-1]
-	}
-	if n := len(parts); n > 0 && slices.Contains(buildOS, parts[n-1]) {
-		nameOS = parts[n-1]
-	}
-	var exprs []constraint.Expr
-	for line := range strings.Lines(string(src)) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "package ") {
-			break
-		}
-		if constraint.IsGoBuild(line) || constraint.IsPlusBuild(line) {
-			if x, err := constraint.Parse(line); err == nil {
-				exprs = append(exprs, x)
-			}
-		}
-	}
+	exprs, _ := constraintsOf(src)
+	exprs = append(nameConstraints(f), exprs...)
 	var on []bool
 	some := false
 	for _, goos := range buildOS {
@@ -540,8 +569,7 @@ func builtOn(f string, src []byte) []bool {
 					return t == goos || t == arch || t == impliedOS[goos] || t == "gc" || strings.HasPrefix(t, "go1.") ||
 						(t == "cgo" && cgo) || (t == "unix" && slices.Contains(unixOS, goos))
 				}
-				ok := (nameOS == "" || tag(nameOS)) && (nameArch == "" || nameArch == arch) &&
-					!slices.ContainsFunc(exprs, func(x constraint.Expr) bool { return !x.Eval(tag) })
+				ok := !slices.ContainsFunc(exprs, func(x constraint.Expr) bool { return !x.Eval(tag) })
 				on = append(on, ok)
 				some = some || ok
 			}
@@ -553,11 +581,29 @@ func builtOn(f string, src []byte) []bool {
 	return on
 }
 
+// nameConstraints is the build constraints in the name of the file f, as the go command
+// reads them (go/build): x_GOOS, x_GOARCH and x_GOOS_GOARCH, up to the first dot and
+// without a last `_test`. What stands before the first underscore is never one.
+func nameConstraints(f string) (exprs []constraint.Expr) {
+	name, _, _ := strings.Cut(path.Base(f), ".")
+	parts := strings.Split(name, "_")[1:]
+	if n := len(parts); n > 0 && parts[n-1] == "test" {
+		parts = parts[:n-1]
+	}
+	for _, known := range [][]string{slices.Concat(buildArch, otherArch), slices.Concat(buildOS, otherOS)} {
+		if n := len(parts); n > 0 && slices.Contains(known, parts[n-1]) {
+			exprs = append(exprs, &constraint.TagExpr{Tag: parts[n-1]})
+			parts = parts[:n-1]
+		}
+	}
+	return exprs
+}
+
 // covers says whether a file built on the platforms a is built wherever one built
-// on need is.
+// on need is. A nil a is built nowhere.
 func covers(a, need []bool) bool {
 	for i, n := range need {
-		if n && !a[i] {
+		if n && (a == nil || !a[i]) {
 			return false
 		}
 	}
@@ -575,11 +621,11 @@ func guardsOf(f string, src []byte) state {
 	}
 	fns, _ := funcsOf(path.Dir(f), path.Base(f), src)         // no function when the bytes do not parse
 	all, _ := guardsInUntyped(path.Dir(f), path.Base(f), src) // the bytes funcsOf just parsed
-	key := contentKey(src)
+	key, tags := contentKey(src), buildTags(f, src)
 	for _, fn := range slices.Sorted(maps.Keys(fns)) {
 		ids := map[string][]place{}
 		for _, r := range fns[fn].refs {
-			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r})
+			ids[r.id()] = append(ids[r.id()], place{f, fn, r.line, key, len(all), on, r.in, r.clause, fns[fn].shape, fns[fn].sig, r, tags})
 		}
 		out[f+"\x00"+fn] = ids
 	}
@@ -600,18 +646,19 @@ var maxLook = 200000
 type trees struct {
 	root    string
 	files   []string
-	parsed  map[string]state    // blob id, NUL, path
-	work    int                 // the git processes started
-	tip     string              // the commit of the remote's default branch
-	parents map[string][]string // of each commit the head, the base and tip do not reach
-	kept    map[string][]string // of each commit of base..HEAD
-	loose   []string            // the dropped commits (droppedCommits)
-	from    map[string]string   // commit, or the edges of a kept one -> its start
-	ups     map[string][]state  // start, NUL, file -> what upstream held there since
-	ahead   map[string]bool     // start -> upstream's base is ahead of it (cached)
-	tips    []*remoteTip        // this branch's own remote-tracking tips (see remoteTips)
-	tipsOK  bool                // tips was read
-	owns    map[string]state    // dropped commit -> its tree (pushedGone reads each once)
+	parsed  map[string]state      // blob id, NUL, path
+	work    int                   // the git processes started
+	tip     string                // the commit of the remote's default branch
+	parents map[string][]string   // of each commit the head, the base and tip do not reach
+	kept    map[string][]string   // of each commit of base..HEAD
+	loose   []string              // the dropped commits (droppedCommits)
+	from    map[string]string     // commit, or the edges of a kept one -> its start
+	ups     map[string][]state    // start, NUL, file -> what upstream held there since
+	ahead   map[string]bool       // start -> upstream's base is ahead of it (cached)
+	tips    []*remoteTip          // this branch's own remote-tracking tips (see remoteTips)
+	tipsOK  bool                  // tips was read
+	owns    map[string]state      // dropped commit -> its tree (pushedGone reads each once)
+	decls   map[string]builtDecls // blob id, NUL, path (blobDecls)
 }
 
 // remoteTip is a commit a remote-tracking ref of the branch under push pointed at
@@ -1180,6 +1227,23 @@ func (t *trees) git(args ...string) ([]byte, error) {
 	return gitOut(t.root, args...)
 }
 
+// count counts one more read against maxWork.
+func (t *trees) count() error {
+	t.work++
+	if t.work > maxWork {
+		return fmt.Errorf("its commits and files take over %d git reads", maxWork)
+	}
+	return nil
+}
+
+// blobs is gitBlobs, counted against maxWork.
+func (t *trees) blobs(ids []string) ([][]byte, error) {
+	if err := t.count(); err != nil {
+		return nil, err
+	}
+	return gitBlobs(t.root, ids)
+}
+
 // at is the state of the tree of rev.
 func (t *trees) at(rev string) (state, error) {
 	out := state{}
@@ -1255,6 +1319,27 @@ func (t *trees) worktree() (state, error) {
 		out.add(guardsOf(f, src))
 	}
 	return out, nil
+}
+
+// plainlyCaught is the stricter reading a REPLACEMENT of a caught draft guard
+// needs: a sweep of the bytes p is in asked about p's line, its statuses are not
+// suspect, and nothing about that line is left to read (a PANIC included).
+func plainlyCaught() func(place) bool {
+	type found struct {
+		rec record
+		ok  bool
+	}
+	cache := map[string]found{}
+	return func(p place) bool {
+		f, seen := cache[p.key]
+		if !seen {
+			rec, ok, err := lookupRecord(p.key)
+			f = found{rec, ok && err == nil && rec.Version <= recordVersion && len(rec.suspectCaught()) == 0}
+			cache[p.key] = f
+		}
+		return f.ok && f.rec.covers(p.line, p.total) &&
+			!slices.ContainsFunc(f.rec.Needed, func(e entry) bool { return e.Line == p.line && needsReading(e.Verdict) })
+	}
 }
 
 // sweepHolds says whether a sweep of the very bytes p is in asked about p's line
@@ -1450,6 +1535,16 @@ func (g *callGraph) heirs(file string) (out []string) {
 // fixed point, until no move names a new one. A name met twice is not followed
 // twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
+	for _, n := range aliases(moves, first) {
+		if g.fns[n] != nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// aliases is every name the function first went by along moves, itself first.
+func aliases(moves [][2]string, first string) []string {
 	names := []string{first}
 	seen := map[string]bool{first: true}
 	for grew := true; grew; {
@@ -1462,12 +1557,7 @@ func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
 			}
 		}
 	}
-	for _, n := range names {
-		if g.fns[n] != nil {
-			out = append(out, n)
-		}
-	}
-	return out
+	return names
 }
 
 // builds is the platforms the file of a function that holds guards is built on.
@@ -1832,7 +1922,9 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		fn, cond, body string
 		most           state
 		at             place
-		when           int // the index of most in held
+		when           int    // the index of most in held
+		versions       []int  // for a guard some sweep caught, every tree that lost it
+		why            string // what kept a caught draft from being excused
 	}
 	var gone []lost
 	// stays is how many copies of id the head still holds in fn on the platforms that
@@ -1846,6 +1938,14 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 		return here
 	}
+	shas := append(commits[:len(commits):len(commits)], loose...) // of each tree of held
+	caughtDrafts := draftsCaught(l)
+	ever := map[draftCopy]bool{}
+	for c, ok := range caughtDrafts {
+		if ok {
+			ever[draftCopy{file: c.file, fn: c.fn, cond: c.cond, body: c.body}] = true
+		}
+	}
 	every := state{}
 	for _, st := range held {
 		every.add(st)
@@ -1855,48 +1955,176 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			if !asked[id] {
 				continue
 			}
+			cond, body, _ := strings.Cut(id, "\x00")
+			swept := slices.ContainsFunc(every[fn][id], func(p place) bool {
+				return ever[draftCopy{file: p.file, fn: p.fn, cond: cond, body: body}]
+			})
 			// The tree that held the most copies over what it started from and what
 			// the head still holds on its platforms.
 			var most state
+			var versions []int
 			lacks, when := 0, 0
 			for i, st := range held {
 				top := st[fn][id]
 				n := len(top) - max(stays(fn, id, top), len(was[fn][id]))
-				if n > lacks {
+				if n > lacks || swept && n > 0 {
 					// A commit made before a rebase, or before the branch merged the
 					// default branch, started from the base of ITS day: what upstream held
 					// there, or took in and deleted since, is no removal of this push.
 					// Asked only of a commit that lacks something.
-					var rev string
-					if i < len(commits) {
-						rev = commits[i]
-					} else {
-						rev = loose[i-len(commits)]
-					}
-					up, err := t.upstream(rev, base, fn, id)
+					up, err := t.upstream(shas[i], base, fn, id)
 					if err != nil {
 						return unread(err)
 					}
 					n = min(n, len(top)-up)
 					if i >= len(commits) {
 						// What a pushed commit removed was judged by that push.
-						gone, err := t.pushed(rev, moves, base, fn, id)
+						gone, err := t.pushed(shas[i], moves, base, fn, id)
 						if err != nil {
 							return unread(err)
 						}
 						n -= gone
 					}
 				}
+				if swept && n > 0 {
+					versions = append(versions, i)
+				}
 				if n > lacks {
 					most, lacks, when = st, n, i
 				}
 			}
-			cond, body, _ := strings.Cut(id, "\x00")
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
-				gone = append(gone, lost{fn, cond, body, most, most[fn][id][k], when})
+				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when, versions: versions})
 			}
 		}
+	}
+
+	// What answers: the guards a function of the head gained, one slot per copy the
+	// sweep of the head's bytes holds. A copy no sweep holds answers nothing, but
+	// for the copies the BASE holds in that very function, which answer for an edit
+	// of them this push took back: the function refuses there as it did before the
+	// push, and the base's own guards are no business of this ledger.
+	type slots struct{ first, n, back int }
+	answer, rights := map[string]slots{}, 0
+	holds := holder()
+	var graph *callGraph
+	if len(gone) > 0 {
+		if graph, err = t.callsOf(head, worktree); err != nil {
+			return unread(err)
+		}
+	}
+	// ⛔ A DRAFT guard (the base holds none of it) is not a removal when a sweep found
+	// EVERY version of it caught, each in the very bytes of the tree that held it, and
+	// its function is gone from the head (headGone), or is held there swept whole with a
+	// plainly caught guard that replaces it wherever a version was built. Never a
+	// published guard: those are the base's, and removed.go judges them.
+	// Every tree that lost it is asked, not the one named above: that is the first of
+	// those with the most copies, and a later version may be built on more platforms, or
+	// have survived. And before the commits' own chains below, which drop a version a
+	// later commit took over without asking what became of it.
+	// Read once: the ledger, and for each guard and function what it asks, so a wide push
+	// pays for them once and not per copy. A guard no sweep ever caught asks nothing.
+	sums := map[string]string{}
+	type answered struct {
+		ok  bool
+		why string
+	}
+	excused := map[string]answered{}
+	headRef := "HEAD"
+	if worktree {
+		headRef = ""
+	}
+	if len(ever) > 0 {
+		reads := newHeadRead(headRef, base)
+		plain := plainlyCaught()
+		sumAt := func(rev, file string) string {
+			at := rev + "\x00" + file
+			sum, read := sums[at]
+			if !read {
+				// The record of these very bytes may have turned suspect since
+				// the ledger was written.
+				if blob, err := t.git("show", "--end-of-options", rev+":"+file); err == nil && !distrusted(blob) {
+					sum = sourceSum(file, blob)
+				}
+				sums[at] = sum
+			}
+			return sum
+		}
+		excuses := func(g *lost) bool {
+			// The function literals of a file's package-level declarations are all filed
+			// under this one name: a guard one of them gained says nothing of the one that
+			// lost its own, and a name that is not theirs cannot be looked for in the head.
+			if slices.ContainsFunc(aliases(moves, g.fn), func(name string) bool { return nameOf(name) == packageLevel }) {
+				g.why = "it was in a function literal at package level, which has no name to tell what replaced it, or that it is gone"
+				return false
+			}
+			if slices.ContainsFunc(aliases(moves, g.fn), manyShare) {
+				g.why = "a file may hold several functions of that name, and nothing tells which of them lost it"
+				return false
+			}
+			id := g.cond + "\x00" + g.body
+			var unswept []string
+			var was []place // the copies of every version of it
+			caughtIn := func(g lost, rev string) bool {
+				sumOf := func(file string) string { return sumAt(rev, file) }
+				if !everyCopyCaught(caughtDrafts, g.most[g.fn][g.cond+"\x00"+g.body], g.cond, g.body, sumOf) {
+					return false
+				}
+				was = append(was, g.most[g.fn][id]...)
+				return true
+			}
+			for _, i := range g.versions {
+				version := *g
+				version.most = held[i]
+				if !caughtIn(version, shas[i]) {
+					unswept = append(unswept, shas[i][:min(len(shas[i]), 7)])
+				}
+			}
+			if len(unswept) > 0 {
+				g.why = "no sweep plainly caught it as committed in " + someOf(unswept)
+				return false
+			}
+			at := g.fn + "\x00" + id
+			a, read := excused[at]
+			if !read {
+				a.ok = true
+				for _, i := range g.versions {
+					if a.ok, a.why = t.headGone(reads, shas[i], moves, g.fn); !a.ok {
+						break
+					}
+				}
+				if !a.ok && headSwept(head, g.fn, holds) {
+					var missing string
+					missing, a.ok = headReplaces(head, held, g.fn, id, was, plain)
+					if a.why == "" {
+						a.why = missing
+					}
+					if a.ok {
+						var revs []string
+						for _, i := range g.versions {
+							revs = append(revs, shas[i])
+						}
+						if left := t.leftNames(reads, revs, moves, g.fn, head[g.fn]); left != "" {
+							a.ok, a.why = false, left
+						} else if other := t.anotherTook(reads, revs, moves, g.fn); other != "" {
+							a.ok, a.why = false, other
+						}
+					}
+				}
+				excused[at] = a
+			}
+			g.why = a.why
+			return a.ok
+		}
+		kept := gone[:0]
+		for _, g := range gone {
+			// No version is listed for a guard no sweep ever caught.
+			if len(g.versions) == 0 || !excuses(&g) {
+				kept = append(kept, g)
+			}
+		}
+		gone = kept
 	}
 
 	// One refusal the commits of the push spelled several ways is ONE refusal to
@@ -1929,20 +2157,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	}
 	gone = last
 
-	// What answers: the guards a function of the head gained, one slot per copy the
-	// sweep of the head's bytes holds. A copy no sweep holds answers nothing, but
-	// for the copies the BASE holds in that very function, which answer for an edit
-	// of them this push took back: the function refuses there as it did before the
-	// push, and the base's own guards are no business of this ledger.
-	type slots struct{ first, n, back int }
-	answer, rights := map[string]slots{}, 0
-	holds := holder()
-	var graph *callGraph
-	if len(gone) > 0 {
-		if graph, err = t.callsOf(head, worktree); err != nil {
-			return unread(err)
-		}
-	}
 	// What the head holds, in order, read once: a guard that is gone asks it all, and
 	// sorting and splitting it per guard squares the work of a wide push.
 	type headID struct{ id, cond, body string }
@@ -2079,7 +2293,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						continue
 					}
 					for k := range len(top) - max(stays(fn, id, top), len(was[fn][id])) {
-						slotsOf, _, _ := answersOf(lost{fn, cond, body, st, top[k], i})
+						slotsOf, _, _ := answersOf(lost{fn: fn, cond: cond, body: body, most: st, at: top[k], when: i})
 						needs = append(needs, slotsOf)
 					}
 				}
@@ -2103,7 +2317,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		}
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
-		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}})
+		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}, gone[i].why})
 	}
 	return out, nil
 }
