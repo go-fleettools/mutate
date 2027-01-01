@@ -138,6 +138,8 @@ func TestWhatARemovalSaysOfTheGuardThatReplacedIt(t *testing.T) {
 		{"the guard is edited where it was", rngEdited, rngGone + "  (its returned value or error changed)"},
 		{"the guard is deleted", rngHead + "func rndrWord() uint64 {\n\tv, _ := read_rndr()\n\treturn v\n}\n", rngGone},
 	} {
+		// rngRepo's sweep of the draft files a survivor: that is said last.
+		tc.want += huNotCaught
 		t.Run(tc.name, func(t *testing.T) {
 			work := rngRepo(t, tc.head)
 			v := judged(t, work)

@@ -972,9 +972,12 @@ are no part of it.
   guard may replace
   several removed ones: two guards merged into one are no removal. No verdict,
   any other verdict, or a guard deleted from a surviving function with nothing
-  in its place keeps it removed; when the head's guards are swept, the refusal
-  says which is missing, the new guard, a platform it is not built on, or a
-  sweep that plainly caught it. A `caught` recorded under an exit status a
+  in its place keeps it removed. The refusal says what is missing: a verdict for
+  the removed guard, or sweeps that all plainly catch it; a sweep of the head,
+  with the guards that wait for one; a new guard, a platform it is not built on,
+  or a sweep that plainly catches it. While guards of the head wait for a sweep,
+  it names those, and not yet a new guard whose own sweep does not plainly catch
+  it. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked
@@ -1025,7 +1028,9 @@ are no part of it.
     builds the first is not in. This refuses some honest work: a guard edited in
     `main`, or in an exported function nothing in the module calls, in a push that
     also adds a helper. Callers sent to a function that already existed are not
-    noticed.
+    noticed. The callers are compared as text: what a name in them stands for
+    (another declaration of that name, an import, a variable holding a function)
+    is not followed.
 * A function is **gone** only when nothing in the head could be it, or be
   reached by its name. A moved or renamed function has not disappeared, so the
   head must hold no function of the same name (any file, any receiver), no other
@@ -1147,7 +1152,9 @@ refs. The commits taken out of the push are read in bulk, whatever their number
 hundred of them and one for all their files. A read is bounded at 1000 git
 processes, 2000 commits, 2000 reflog entries and 200000 file lookups in dropped
 commits; over a bound the push is **unread**, never judged in part and never
-left to the hook's timeout. The ledger is not pruned.
+left to the hook's timeout. Comparing the callers of a lost draft guard reads
+the files that name its function, so a push that changes some hundreds of them
+can reach the first bound. The ledger is not pruned.
 
 The host kills a hook at thirty seconds, and a killed hook ALLOWS the push. So the
 hook judges under a budget of 25 seconds and, past it, **refuses** (exit 2, "stopped,
