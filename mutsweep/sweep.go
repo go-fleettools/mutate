@@ -331,13 +331,16 @@ func one(cfg config, g guard, cmd []string) result {
 
 // judgeMaybeProbe reads the answer of the zero in place of a default that may be the
 // zero. final is false only for a build error, which goes on to the deletion. The ONE
-// answer kept as it is is a kill by an assertion (caught): any other (a survivor, a
-// PANIC of any kind -- a nil dereference in a test that asserts nothing proves no
-// value --, a hang, an unread status, or a verdict not known yet) is NOT JUDGED, so a
+// verdict on the guard kept as it is is a kill by an assertion (caught): any other (a
+// survivor, a PANIC of any kind -- a nil dereference in a test that asserts nothing proves
+// no value --, a hang, an unread status, or a verdict not known yet) is NOT JUDGED, so a
 // new kind of verdict fails closed.
+//
+// A restore that failed and a machine that failed are no verdict on the guard: they are
+// kept too, because they are what stops the sweep.
 func judgeMaybeProbe(g guard, r result) (result, bool) {
 	switch r.verdict {
-	case caught:
+	case caught, restoreFail, envFail:
 		return r, true
 	case noBuild:
 		return r, false
@@ -401,6 +404,8 @@ func oneMutation(cfg config, g guard, cmd []string) (answer result) {
 		if answer.verdict == restoreFail {
 			answer.note += leftTemps(path, held, heldErr)
 		}
+		// A note names paths, and a path can hold a line break or an ESC.
+		answer.note = visible(answer.note)
 	}()
 
 	start := time.Now()

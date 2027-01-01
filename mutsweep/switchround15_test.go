@@ -313,18 +313,52 @@ func TestTheZeroInPlaceOfAMaybeZeroDefaultIsJudgedBeforeTheDeletion(t *testing.T
 // is one of them. A build error is the one answer that goes on to the deletion.
 func TestOnlyAKillByAnAssertionIsKeptFromTheZeroOfAMaybeZeroDefault(t *testing.T) {
 	g := guard{remedy: "spell the zero"}
-	for _, v := range []verdict{survived, caughtByPanic, hung, unread, unrun, noVerdict, envFail, "a verdict of the future"} {
+	for _, v := range []verdict{survived, caughtByPanic, hung, unread, unrun, noVerdict, "a verdict of the future"} {
 		got, final := judgeMaybeProbe(g, result{verdict: v, note: "the note"})
 		want := "NOT JUDGED: spell the zero (the zero value in place of its default gave " + string(v) + ": the note)"
 		if !final || got.verdict != noVerdict || got.note != want {
 			t.Errorf("%q: final %v, verdict %q, note %q, want NOT JUDGED %q", v, final, got.verdict, got.note, want)
 		}
 	}
-	if got, final := judgeMaybeProbe(g, result{verdict: caught, note: "n"}); !final || got.verdict != caught || got.note != "n" {
-		t.Errorf("a kill by an assertion is changed: %v %+v", final, got)
+	// The last two are no verdict on the guard: they stop the sweep, so they must reach it.
+	for _, v := range []verdict{caught, restoreFail, envFail} {
+		if got, final := judgeMaybeProbe(g, result{verdict: v, note: "n"}); !final || got.verdict != v || got.note != "n" {
+			t.Errorf("%q is changed: %v %+v", v, final, got)
+		}
 	}
 	if got, final := judgeMaybeProbe(g, result{verdict: noBuild, note: "n"}); final || got.verdict != noBuild {
 		t.Errorf("a build error does not go on to the deletion: %v %+v", final, got)
+	}
+}
+
+// A failure while the zero stands in for a default stops the sweep like any other: the
+// next mutant must not run on a file in doubt, nor on a machine that failed.
+func TestAFailureDuringTheZeroProbeStopsTheSweep(t *testing.T) {
+	for _, tt := range []struct {
+		mode string
+		want int
+	}{
+		{"restore-fail-repairable", exitRestore},
+		{"apply-fail", exitEnvironment},
+	} {
+		t.Run(tt.mode, func(t *testing.T) {
+			cfg, count := fixture(t, tt.mode)
+			gs, _, err := collect(cfg)
+			if err != nil || len(gs) != 2 {
+				t.Fatalf("collect: %d guards, %v", len(gs), err)
+			}
+			gs[0].mustJudge, gs[0].remedy = true, "spell the zero"
+			// An empty maybeTo is no probe at all.
+			gs[0].maybeFrom, gs[0].maybeTo = gs[0].from, "/* zero */"
+			var out, errOut strings.Builder
+			code := sweep(cfg, gs, []string{"go", "version"}, &out, &errOut)
+			if n := calls(t, count); code != tt.want || n != 1 {
+				t.Errorf("exit %d after %d runs, want %d after one\nstdout:\n%s\nstderr:\n%s", code, n, tt.want, out.String(), errOut.String())
+			}
+			if !strings.Contains(errOut.String(), "STOPPED at 1/2") {
+				t.Errorf("stderr does not say where it stopped:\n%s", errOut.String())
+			}
+		})
 	}
 }
 

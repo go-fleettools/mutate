@@ -215,6 +215,30 @@ func TestAFailedRestoreNamesItsTempFileAndKeepsIt(t *testing.T) {
 	}
 }
 
+// A control character in a path cannot break or redraw the note that names it.
+func TestTheNoteOfAFailedRestoreShowsAControlCharacterInAPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no control character in a file name on Windows")
+	}
+	cfg, _ := fixture(t, "restore-fail-repairable")
+	cfg.dir = filepath.Join(t.TempDir(), "a\nb\x1b[2K")
+	cfg.runIn = cfg.dir
+	if err := os.Mkdir(cfg.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cfg.dir, "x.go", twoGuards)
+	const left = ".x.go.atomicwrite-077"
+	t.Setenv("STANDIN_LEAVES", left)
+	gs, _, err := collect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := one(cfg, gs[0], []string{"true"})
+	if got.verdict != restoreFail || strings.ContainsAny(got.note, "\n\x1b") || !strings.Contains(got.note, `a\x0ab\x1b[2K/`+left) {
+		t.Errorf("verdict %q (%q), want %q and one line naming %s", got.verdict, got.note, restoreFail, left)
+	}
+}
+
 // Any other verdict says nothing about temp files.
 func TestACaughtMutantSaysNothingOfTempFiles(t *testing.T) {
 	cfg, _ := fixture(t, "leaves-mutated")
