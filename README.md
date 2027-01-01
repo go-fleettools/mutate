@@ -1303,11 +1303,13 @@ added on the left (`return nil, err` made `return nil, nil, err`), or anywhere
 the signatures show (`return nil, false` made `return nil, "", false`). The old
 result types must be a subsequence of the new ones, so a reorder or a retype is
 refused; where repeated types allow several layouts, every one must hold. An
-added named local is not a zero literal and is refused. An added `0` must be of a
-predeclared number type or of one of a few from the standard library, found by the
-import path and not the name (`fs.FileMode`, `os.FileMode`, `time.Duration`,
-`time.Month`, `time.Weekday`, `reflect.Kind`); any other named type is refused, for
-`0` in an interface is not its zero.
+added named local is not a zero literal and is refused. Values added on the left
+are judged by their text alone, not by their types: `return err` made
+`return 0, err` passes even where the new result is an `any`. Anywhere else, an
+added `0` must be of a predeclared number type or of one of a few from the
+standard library, found by the import path and not the name (`fs.FileMode`,
+`os.FileMode`, `time.Duration`, `time.Month`, `time.Weekday`, `reflect.Kind`);
+any other named type is refused there, for `0` in an interface is not its zero.
 
 Otherwise the push is refused, and **`MUTSWEEP_SKIP` does not reach it**. The
 text says: removing a guard to quiet mutsweep is refused practice; write the test
