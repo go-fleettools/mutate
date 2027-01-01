@@ -146,7 +146,8 @@ type seen struct {
 	failedOutput, failedTest, panic, fatal, timedOut, pkgFail, signal bool
 }
 
-func (s *seen) feed(b []byte) {
+func (s *seen) feed(raw []byte) {
+	b := []byte(Unmark(string(raw)))
 	s.failedOutput = s.failedOutput || failedOutput.Match(b)
 	s.failedTest = s.failedTest || failedTest.Match(b)
 	s.panic = s.panic || panicLine.Match(b)

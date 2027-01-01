@@ -1,0 +1,10 @@
+  step 1 panic: runtime error: invalid memory address or nil pointer dereference
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x104e1f0f0]
+
+goroutine 33 [running]:
+w/indented.TestB.func1()
+	w/indented/w_test.go:24 +0x60
+created by w/indented.TestB in goroutine 6
+	w/indented/w_test.go:19 +0x28
+exit status 2
+FAIL	w/indented	0.376s

@@ -1,0 +1,16 @@
+{"Time":"2026-12-31T18:51:38.542981+01:00","Action":"start","Package":"w/indentedmain"}
+{"Time":"2026-12-31T18:51:38.608293+01:00","Action":"run","Package":"w/indentedmain","Test":"TestZ"}
+{"Time":"2026-12-31T18:51:38.608337+01:00","Action":"output","Package":"w/indentedmain","Test":"TestZ","Output":"=== RUN   TestZ\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:38.608371+01:00","Action":"output","Package":"w/indentedmain","Test":"TestZ","Output":"--- PASS: TestZ (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:38.608377+01:00","Action":"pass","Package":"w/indentedmain","Test":"TestZ","Elapsed":0}
+{"Time":"2026-12-31T18:51:38.608384+01:00","Action":"output","Package":"w/indentedmain","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:38.61135+01:00","Action":"output","Package":"w/indentedmain","Output":"  teardown panic: boom after the last test\n"}
+{"Time":"2026-12-31T18:51:38.611363+01:00","Action":"output","Package":"w/indentedmain","Output":"\n"}
+{"Time":"2026-12-31T18:51:38.611365+01:00","Action":"output","Package":"w/indentedmain","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T18:51:38.611371+01:00","Action":"output","Package":"w/indentedmain","Output":"w/indentedmain.TestMain(0x10116c4c8?)\n"}
+{"Time":"2026-12-31T18:51:38.611373+01:00","Action":"output","Package":"w/indentedmain","Output":"\tw/indentedmain/w_test.go:12 +0x64\n"}
+{"Time":"2026-12-31T18:51:38.611375+01:00","Action":"output","Package":"w/indentedmain","Output":"main.main()\n"}
+{"Time":"2026-12-31T18:51:38.611381+01:00","Action":"output","Package":"w/indentedmain","Output":"\t_testmain.go:48 +0x88\n"}
+{"Time":"2026-12-31T18:51:38.611724+01:00","Action":"output","Package":"w/indentedmain","Output":"exit status 2\n"}
+{"Time":"2026-12-31T18:51:38.611729+01:00","Action":"output","Package":"w/indentedmain","Output":"FAIL\tw/indentedmain\t0.069s\n","OutputType":"frame"}
+{"Time":"2026-12-31T18:51:38.611732+01:00","Action":"fail","Package":"w/indentedmain","Elapsed":0.069}

@@ -1,0 +1,13 @@
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== NAME  
+PASS
+fatal error: only words
+ok  	w/a	0.057s
+=== RUN   TestB
+    w_test.go:12: no
+--- FAIL: TestB (0.00s)
+=== NAME  
+FAIL
+FAIL	w/b	0.058s
+FAIL

@@ -1,0 +1,7 @@
+=== RUN   TestA
+    w_test.go:12: no
+--- FAIL: TestA (0.00s)
+FAIL
+panic: after
+exit status 2
+FAIL	w/testmain	0.061s

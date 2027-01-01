@@ -1,0 +1,9 @@
+--- FAIL: TestC (0.00s)
+    w_test.go:23: wrong
+  panic: recovered earlier
+
+  goroutine 1 [running]:
+  w.f()
+FAIL
+exit status 1
+FAIL	w/dumped	0.386s

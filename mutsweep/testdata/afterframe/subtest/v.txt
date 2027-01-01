@@ -1,0 +1,14 @@
+=== RUN   TestP
+=== RUN   TestP/s
+--- FAIL: TestP (0.00s)
+    --- PASS: TestP/s (0.00s)
+FAIL
+panic: boom
+
+goroutine 22 [running]:
+w/subtest.TestP.func2()
+	w/subtest/w_test.go:20 +0x38
+created by w/subtest.TestP in goroutine 20
+	w/subtest/w_test.go:18 +0x40
+exit status 2
+FAIL	w/subtest	0.275s

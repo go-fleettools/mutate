@@ -1,0 +1,11 @@
+{"Time":"2027-01-01T03:14:57.468053+01:00","Action":"start","Package":"w/printed"}
+{"Time":"2027-01-01T03:14:57.526905+01:00","Action":"run","Package":"w/printed","Test":"TestA"}
+{"Time":"2027-01-01T03:14:57.526956+01:00","Action":"output","Package":"w/printed","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:57.52698+01:00","Action":"output","Package":"w/printed","Test":"TestA","Output":"panic: only words\n"}
+{"Time":"2027-01-01T03:14:57.526988+01:00","Action":"output","Package":"w/printed","Test":"TestA","Output":"    w_test.go:14: no\n","OutputType":"error"}
+{"Time":"2027-01-01T03:14:57.526994+01:00","Action":"output","Package":"w/printed","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:57.526996+01:00","Action":"fail","Package":"w/printed","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T03:14:57.527006+01:00","Action":"output","Package":"w/printed","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:57.527233+01:00","Action":"output","Package":"w/printed","Output":"exit status 1\n"}
+{"Time":"2027-01-01T03:14:57.527239+01:00","Action":"output","Package":"w/printed","Output":"FAIL\tw/printed\t0.059s\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:57.527244+01:00","Action":"fail","Package":"w/printed","Elapsed":0.059}

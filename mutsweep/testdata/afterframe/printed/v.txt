@@ -1,0 +1,12 @@
+=== RUN   TestPrints
+panic: the text of a golden file
+
+goroutine 1 [running]:
+main.main()
+--- PASS: TestPrints (0.00s)
+=== RUN   TestFails
+    w_test.go:18: want 1, got 2
+--- FAIL: TestFails (0.00s)
+FAIL
+exit status 1
+FAIL	w/printed	0.058s

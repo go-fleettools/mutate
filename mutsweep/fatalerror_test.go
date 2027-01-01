@@ -47,7 +47,9 @@ func TestAFatalErrorOfTheRuntimeIsReadAsAPanic(t *testing.T) {
 		{"after the assertion of a test that finished",
 			"--- FAIL: TestA (0.00s)\n    g_test.go:5: wrong\n" + fatalTrace + "FAIL\tg\t0.3s\n", caught},
 		{"the words, with no trace",
-			"--- FAIL: TestA (0.00s)\n    g_test.go:5: wrong\nfatal error: said by the code\nFAIL\tg\t0.3s\n", caught},
+			"--- FAIL: TestA (0.00s)\n    g_test.go:5: wrong\nfatal error: said by the code\nFAIL\nFAIL\tg\t0.3s\n", caught},
+		{"the words, with no trace and no end of the binary",
+			"--- FAIL: TestA (0.00s)\n    g_test.go:5: wrong\nfatal error: said by the code\nFAIL\tg\t0.3s\n", caughtByPanic},
 		{"the words inside a line",
 			"--- FAIL: TestA (0.00s)\n    g_test.go:5: got fatal error: x\ngoroutine 7 [running]:\nFAIL\tg\t0.3s\n", caught},
 	} {

@@ -1,0 +1,12 @@
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== RUN   TestA
+panic: boom
+
+goroutine 7 [running]:
+w/again.TestA.func1()
+	w/again/w_test.go:20 +0x38
+created by w/again.TestA in goroutine 6
+	w/again/w_test.go:18 +0x4c
+exit status 2
+FAIL	w/again	0.305s

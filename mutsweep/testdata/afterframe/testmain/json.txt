@@ -1,0 +1,16 @@
+{"Time":"2026-12-31T15:37:40.830116+01:00","Action":"start","Package":"w/testmain"}
+{"Time":"2026-12-31T15:37:40.895331+01:00","Action":"run","Package":"w/testmain","Test":"TestZ"}
+{"Time":"2026-12-31T15:37:40.895382+01:00","Action":"output","Package":"w/testmain","Test":"TestZ","Output":"=== RUN   TestZ\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:40.895415+01:00","Action":"output","Package":"w/testmain","Test":"TestZ","Output":"--- PASS: TestZ (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:40.895422+01:00","Action":"pass","Package":"w/testmain","Test":"TestZ","Elapsed":0}
+{"Time":"2026-12-31T15:37:40.895427+01:00","Action":"output","Package":"w/testmain","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:40.898412+01:00","Action":"output","Package":"w/testmain","Output":"panic: boom after the last test\n"}
+{"Time":"2026-12-31T15:37:40.898425+01:00","Action":"output","Package":"w/testmain","Output":"\n"}
+{"Time":"2026-12-31T15:37:40.898426+01:00","Action":"output","Package":"w/testmain","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T15:37:40.898427+01:00","Action":"output","Package":"w/testmain","Output":"w/testmain.TestMain(...)\n"}
+{"Time":"2026-12-31T15:37:40.898429+01:00","Action":"output","Package":"w/testmain","Output":"\tw/testmain/w_test.go:10\n"}
+{"Time":"2026-12-31T15:37:40.898431+01:00","Action":"output","Package":"w/testmain","Output":"main.main()\n"}
+{"Time":"2026-12-31T15:37:40.898432+01:00","Action":"output","Package":"w/testmain","Output":"\t_testmain.go:48 +0x98\n"}
+{"Time":"2026-12-31T15:37:40.898755+01:00","Action":"output","Package":"w/testmain","Output":"exit status 2\n"}
+{"Time":"2026-12-31T15:37:40.898766+01:00","Action":"output","Package":"w/testmain","Output":"FAIL\tw/testmain\t0.068s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:40.898773+01:00","Action":"fail","Package":"w/testmain","Elapsed":0.069}

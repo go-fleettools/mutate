@@ -1,0 +1,6 @@
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== RUN   TestB
+panic: x
+exit status 2
+FAIL	w/goroutine	0.061s

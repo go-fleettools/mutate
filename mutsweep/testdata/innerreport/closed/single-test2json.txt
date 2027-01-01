@@ -1,0 +1,31 @@
+=== RUN   TestInner
+--- PASS: TestInner (0.00s)
+=== NAME  
+=== RUN   TestA
+--- PASS: TestA (0.00s)
+=== NAME  
+=== RUN   TestB
+--- FAIL: TestInner (0.00s)
+    z_test.go:25: inner assertion
+FAIL
+exit status 1
+FAIL	z	0.054s
+--- FAIL: TestB (0.16s)
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x10020e710]
+
+goroutine 21 [running]:
+testing.tRunner.func1.2({0x10036bfb8, 0x1003a5020})
+	testing/testing.go:2125 +0x1a0
+testing.tRunner.func1()
+	testing/testing.go:2128 +0x2c8
+panic({0x10036bfb8?, 0x1003a5020?})
+	runtime/panic.go:859 +0x120
+z.TestB(0x10dedc2da6c8?)
+	z/z_test.go:43 +0x70
+testing.tRunner(0x10dedc2da6c8, 0x10038a348)
+	testing/testing.go:2195 +0xc4
+created by testing.(*T).Run in goroutine 1
+	testing/testing.go:2260 +0x3b8
+FAIL	z	0.221s
+FAIL

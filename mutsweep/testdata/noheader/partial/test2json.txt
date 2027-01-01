@@ -1,0 +1,5 @@
+=== RUN   TestA
+  --- FAIL: TestA (0.00s)
+panic: x [recovered, repanicked]
+FAIL	w	0.061s
+FAIL
