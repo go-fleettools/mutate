@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"io/fs"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +253,108 @@ func TestAFunctionWhoseFileCannotBeReadIsNotSaidGone(t *testing.T) {
 		if left, err := ask(in[0], in[1]); left || err == nil || err.Error() != "n.go could not be read" {
 			t.Errorf("%s: left behind %v (%v), want the file that could not be read", name, left, err)
 		}
+	}
+}
+
+// A file of the package that does not parse, and that the push does not touch, may hold
+// the function that lost the guard: the push is not judged without it.
+func TestAPackageNotReadForTheAnswerLeavesTheLedgerUnread(t *testing.T) {
+	const (
+		head    = "package g\n\nimport \"errors\"\n\nvar _ = errors.New\n\n"
+		refuses = "\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n"
+	)
+	fn := func(name, body string) string {
+		return "func " + name + "(x int) error {\n" + body + "\treturn nil\n}\n\n"
+	}
+	work := removalRepo(t, map[string]string{"n.go": head + fn("K", ""), "c.go": "package g\n\nfunc {\n"}, map[string]string{"h.go": "package g\n"})
+	for _, files := range []map[string]string{
+		{"n.go": head + fn("F", refuses+"\tprintln(x)\n") + fn("K", "")},
+		{"n.go": head + fn("K", refuses), "m.go": "package g\n\n" + fn("F", "\tprintln(x)\n")},
+	} {
+		for name, src := range files {
+			ciPut(t, work, name, src)
+			if strings.Contains(src, "\tif ") {
+				ciSweep(t, work, name, src)
+			}
+			ciClean(t, name, src)
+		}
+		gitIn(t, work, "add", "-A")
+		gitIn(t, work, "commit", "-q", "-m", "edit")
+	}
+	root, base, err := hookBaseOf(work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := sweptRemovals(root, base, false)
+	if err == nil || !strings.Contains(err.Error(), "c.go:3:6") {
+		t.Errorf("removals %v, error %v; want the error of the file that does not parse", gone, err)
+	}
+}
+
+// What the head declares under the name of a function that lost a guard is read once,
+// however many functions gained that guard: reading it for each of them would multiply
+// the functions of a wide push by one another.
+func TestTheNamesakesOfAFunctionAreReadOnce(t *testing.T) {
+	const (
+		head    = "package g\n\nimport \"errors\"\n\nvar _ = errors.New\n\n"
+		refuses = "\tif x < 0 {\n\t\treturn errors.New(\"neg\")\n\t}\n"
+		gainers = 100
+	)
+	fn := func(name, body string) string {
+		return "func " + name + "(x int) error {\n" + body + "\treturn nil\n}\n\n"
+	}
+	// The gainers the tree always had; guarded says how many hold the guard.
+	ks := func(guarded int) string {
+		var b strings.Builder
+		for i := range gainers {
+			body := ""
+			if i < guarded {
+				body = refuses
+			}
+			b.WriteString(fn(fmt.Sprintf("K%d", i), body))
+		}
+		return b.String()
+	}
+	var many strings.Builder
+	many.WriteString("package g\n\n")
+	for i := range 8000 { // enough for one more reading per gainer to outweigh the rest
+		fmt.Fprintf(&many, "func New%d() {}\n", i)
+	}
+	// The bytes allocated by one reading of a push where n functions gained the guard.
+	cost := func(n int) uint64 {
+		work := removalRepo(t, map[string]string{"n.go": head + ks(0)}, map[string]string{"h.go": "package g\n"})
+		for _, files := range []map[string]string{
+			{"n.go": head + fn("F", refuses) + ks(0)},
+			{"n.go": head + ks(n), "m.go": many.String()},
+		} {
+			for name, src := range files {
+				ciPut(t, work, name, src)
+				if strings.Contains(src, "\tif ") {
+					ciSweep(t, work, name, src)
+				}
+				ciClean(t, name, src)
+			}
+			gitIn(t, work, "add", "-A")
+			gitIn(t, work, "commit", "-q", "-m", "edit")
+		}
+		root, base, err := hookBaseOf(work, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err = sweptRemovals(root, base, false)
+		runtime.ReadMemStats(&after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	one, all := cost(1), cost(gainers)
+	t.Logf("one gainer: %d bytes, %d gainers: %d bytes", one, gainers, all)
+	// Measured: 1.8 times when it is read once, 4.3 times when each gainer reads it.
+	if all > 3*one {
+		t.Errorf("%d bytes for %d gainers, %d for one: the head is read again for each", all, gainers, one)
 	}
 }
 
