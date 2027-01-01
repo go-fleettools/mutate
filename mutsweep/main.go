@@ -226,7 +226,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	}
 	whole := guards
 	if cfg.scope != nil {
-		if guards, err = applyDiff(cfg, guards); err != nil {
+		guards, err = applyDiff(cfg, guards)
+		if err = shown(err); err != nil {
 			fmt.Fprintln(stderr, "mutsweep:", err)
 			return 2
 		}

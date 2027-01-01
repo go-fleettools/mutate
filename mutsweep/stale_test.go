@@ -363,6 +363,62 @@ func TestTheWalkShowsAControlCharacterInAFileName(t *testing.T) {
 	}
 }
 
+// The errors of -diff and of a record that could not be filed name paths too. A symbolic
+// link to a source is enough for the first: it can be committed, and is refused by name.
+func TestTheErrorsOfADiffAndOfARecordShowAControlCharacterInAPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no control character in a file name on Windows")
+	}
+	const name, shown = "a\x1b[2K\r.go", `a\x1b[2K\x0d.go`
+	check := func(what, got, says string) {
+		t.Helper()
+		if strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, shown) || !strings.Contains(got, says) {
+			t.Errorf("%s: %q, want %q and the path shown as %s", what, got, says, shown)
+		}
+	}
+
+	work := diffRepo(t)
+	if err := os.Symlink("g.go", filepath.Join(work, name)); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "a link to a source")
+	code, _, errOut := runOut("-dir", work, "-diff", "HEAD~1", "-tally")
+	if code != 2 {
+		t.Errorf("a link under -diff: exit %d, want 2", code)
+	}
+	check("a link under -diff", errOut, "is not a regular file")
+
+	// git hides the other control characters of its own messages, not a line break.
+	code, _, errOut = runOut("-dir", filepath.Join(work, "a\nb"), "-diff", "HEAD~1", "-tally")
+	if code != 2 || strings.Contains(errOut, "a\nb") || !strings.Contains(errOut, `a\x0ab`) {
+		t.Errorf("-diff in an absent directory: exit %d, %q, want 2 and the path shown as %s", code, errOut, `a\x0ab`)
+	}
+
+	// The records directory cannot be made: its parent is a file.
+	dir := t.TempDir()
+	write(t, dir, "x.go", oneGuard)
+	gs := oneGuardOf(t, dir)
+	records := t.TempDir()
+	write(t, records, name, "")
+	t.Setenv(recordsEnv, filepath.Join(records, name, "records"))
+	t.Setenv("STUB_EXIT", "0")
+	t.Setenv("STUB_OUT", "")
+	var out, stderr bytes.Buffer
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: stubMutate(t)}, gs, []string{"true"}, &out, &stderr); code == 0 {
+		t.Error("a sweep whose record was not filed exits 0")
+	}
+	check("a record that could not be filed", stderr.String(), "its record was NOT filed")
+
+	stderr.Reset()
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: filepath.Join(dir, name)}, gs, []string{"true"}, &out, &stderr); code != 2 {
+		t.Errorf("an absent mutate: exit %d, want 2", code)
+	}
+	if got := stderr.String(); strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, "exec "+filepath.Join(dir, shown)) {
+		t.Errorf("an absent mutate: %q, want its path shown as %s", got, shown)
+	}
+}
+
 // Any other verdict says nothing about temp files.
 func TestACaughtMutantSaysNothingOfTempFiles(t *testing.T) {
 	cfg, _ := fixture(t, "leaves-mutated")

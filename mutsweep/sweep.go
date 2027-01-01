@@ -76,7 +76,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
-	if err := supportsEcho(cfg.mutate); err != nil {
+	if err := shown(supportsEcho(cfg.mutate)); err != nil {
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
@@ -124,7 +124,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	// was deleted with the suite watching, and a boundary sweep answers a
 	// different question about the same lines.
 	if !cfg.boundary() {
-		if err := writeRecords(cfg, results, stderr); err != nil {
+		if err := shown(writeRecords(cfg, results, stderr)); err != nil {
 			// Said, and made to fail: a sweep whose record is missing is one
 			// the gate will refuse, and a clean exit here would send the reader
 			// looking for the fault in the gate.
