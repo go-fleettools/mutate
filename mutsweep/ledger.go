@@ -29,7 +29,10 @@ package main
 //     guard's BODY taken back (the condition unchanged), by that base guard in that
 //     function. A head guard with another condition answers neither way: an edit of
 //     a base guard's CONDITION taken back is answered only by the draft's verdict,
-//     below. Otherwise it is "refusal removed".
+//     below. Otherwise it is "refusal removed". One copy the head gained answers
+//     one copy of a tree: two copies one tree held together take two, and two that
+//     no tree held together may be answered by the same one, when every tree, taken
+//     alone, finds a copy for each it lost.
 //     A DRAFT copy (counted beyond what base has) is also answered by its own
 //     verdict: every sweep that asked it, of the very tokens of the tree that held
 //     it (a sum, comments counted, white space not), last found it CAUGHT, in each
@@ -162,6 +165,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -2056,6 +2060,17 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		why            string // what kept a swept draft from being excused
 	}
 	var gone []lost
+	// stays is how many copies of id the head still holds in fn on the platforms that
+	// built top.
+	stays := func(fn, id string, top []place) int {
+		here := 0
+		for _, p := range head[fn][id] {
+			if len(top) > 0 && covers(p.on, top[0].on) {
+				here++
+			}
+		}
+		return here
+	}
 	shas := append(commits[:len(commits):len(commits)], loose...) // of each tree of held
 	caughtDrafts := draftsCaught(l)
 	ever := map[draftCopy]bool{}
@@ -2086,13 +2101,8 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			var versions []int
 			lacks, when := 0, 0
 			for i, st := range held {
-				top, here := st[fn][id], 0
-				for _, p := range head[fn][id] {
-					if len(top) > 0 && covers(p.on, top[0].on) {
-						here++
-					}
-				}
-				n := len(top) - max(here, len(was[fn][id]))
+				top := st[fn][id]
+				n := len(top) - max(stays(fn, id, top), len(was[fn][id]))
 				if n > lacks || swept && n > 0 {
 					// A commit made before a rebase, or before the branch merged the
 					// default branch, started from the base of ITS day: what upstream held
@@ -2321,9 +2331,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		declared[at] = d
 		return d.refs, d.unread
 	}
-	edges := make([][]int, len(gone))
-	edited := make([]bool, len(gone))
-	went, same := make([]spot, len(gone)), make([]bool, len(gone))
 	// What the head holds, in order, read once: a guard that is gone asks it all, and
 	// sorting and splitting it per guard squares the work of a wide push.
 	type headID struct{ id, cond, body string }
@@ -2335,7 +2342,13 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 			headIDs[fn] = append(headIDs[fn], headID{id, cond, body})
 		}
 	}
-	for i, g := range gone {
+	// answersOf is what the head has for one copy that is gone: the slots that answer
+	// it, whether its condition is still asked, where it went, and why a helper that
+	// holds it does not answer. A package that could not be read for it is notRead: the
+	// answers then mean nothing, and the push is unread below.
+	var notRead error
+	answersOf := func(g lost) (edges []int, edited bool, went spot, silentWhy string) {
+		same := false
 		for _, fn := range headFns {
 			for _, h := range headIDs[fn] {
 				id, cond, body := h.id, h.cond, h.body
@@ -2370,15 +2383,16 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// is asked as well: the namesake may be another function.
 						alive, why := namesakes(g)
 						if why != "" {
-							gone[i].why = why
+							silentWhy = why
 							continue
 						}
 						silent, err := t.silent(packages, alive, to, worktree)
 						if err != nil {
-							return unread(err)
+							notRead = err
+							continue
 						}
 						if len(silent) > 0 {
-							gone[i].why = mayLiveOn(silent)
+							silentWhy = mayLiveOn(silent)
 							continue
 						}
 					}
@@ -2388,17 +2402,17 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						continue
 					}
 				}
-				edited[i] = edited[i] || cond == g.cond
+				edited = edited || cond == g.cond
 				// The copies this function GAINED: an older copy of the same guard is
 				// not where the one that lost its own went.
 				fresh := freshOf(head[fn][id], g.most[fn][id])
 				// Where it went, for the refusal to say: a copy ANOTHER function
 				// gained that no sweep holds, the one that answers the same thing
 				// before any other. Naming it gives it no slot below.
-				if cond == g.cond && fn != g.fn && (went[i] == spot{} || body == g.body && !same[i]) {
+				if cond == g.cond && fn != g.fn && (went == spot{} || body == g.body && !same) {
 					if at := slices.IndexFunc(fresh, func(p place) bool { return !holds(p) }); at >= 0 {
 						p := fresh[at]
-						went[i], same[i] = spot{p.file, p.fn, p.line}, body == g.body
+						went, same = spot{p.file, p.fn, p.line}, body == g.body
 					}
 				}
 				// #119: the same condition is not the same refusal: the copy must do what
@@ -2443,16 +2457,69 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					n += s.back
 				}
 				for k := range min(gained, n) {
-					edges[i] = append(edges[i], s.first+k)
+					edges = append(edges, s.first+k)
 				}
 			}
 		}
+		return edges, edited, went, silentWhy
 	}
+	edges := make([][]int, len(gone))
+	edited, went := make([]bool, len(gone)), make([]spot, len(gone))
+	for i, g := range gone {
+		var why string
+		edges[i], edited[i], went[i], why = answersOf(g)
+		gone[i].why = cmp.Or(why, g.why)
+	}
+	left := alone(edges, rights)
+
+	// The pairing above asks one slot per copy over ALL the trees at once. Two copies
+	// that no tree held together are two places of one refusal (a draft had it in one
+	// function, the draft after it in another), and the one copy the head holds
+	// answers for both. So a condition is answered as well when EACH tree, taken
+	// alone, finds a slot of its own for every copy it lost: two copies one tree held
+	// together still take two. A slot answers one condition only, so each is judged
+	// by itself. The copies are counted without what upstream held or an earlier push
+	// removed: that only asks for more, and reads nothing.
+	eachTree := func(asks string) bool {
+		for i, st := range held {
+			answer, rights = map[string]slots{}, 0
+			var needs [][]int
+			for fn, ids := range st {
+				for id, top := range ids {
+					cond, body, _ := strings.Cut(id, "\x00")
+					if cond != asks || !asked[id] {
+						continue
+					}
+					for k := range len(top) - max(stays(fn, id, top), len(was[fn][id])) {
+						slotsOf, _, _, _ := answersOf(lost{fn: fn, cond: cond, body: body, most: st, at: top[k], when: i})
+						needs = append(needs, slotsOf)
+					}
+				}
+			}
+			if len(alone(needs, rights)) > 0 {
+				return false
+			}
+		}
+		return true
+	}
+	apart := map[string]bool{}
 	var out []removal
-	for _, i := range alone(edges, rights) {
+	for _, i := range left {
+		answered, judged := apart[gone[i].cond]
+		if !judged {
+			answered = eachTree(gone[i].cond)
+			apart[gone[i].cond] = answered
+		}
+		if answered {
+			continue
+		}
 		// Its condition is still asked, by a body no sweep holds: said as a change,
 		// or, where another function asks it now, as the guard that lacks its sweep.
 		out = append(out, removal{gone[i].at.file, gone[i].at.fn, gone[i].cond, gone[i].at.clause, edited[i], went[i], editSite{}, gone[i].why})
+	}
+	// Asked once every answer has been, since a tree taken alone may ask one more.
+	if err := notRead; err != nil {
+		return unread(err)
 	}
 	return out, nil
 }

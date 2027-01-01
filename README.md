@@ -707,7 +707,11 @@ a `.<name>.atomicwrite-<n>` temp file beside it and renames it over the
 original. A sweep killed between the two leaves that file in your tree, where
 `git add -A` commits it (go-fde/veracrypt v0.8.0 shipped one). A sweep now
 looks under `-dir` and `-run-in` (not `.git`) before touching anything, names
-every such file and exits 2; delete them and run again.
+every such file and exits 2; delete them and run again. When it is `mutate`
+that the sweep had to kill, after a mutant ran past `-timeout`, the sweep
+removes the temp file that mutant left beside its source itself. When a source
+file could not be put back, it removes nothing: the report names the temp file,
+which may hold the original, so compare the two before deleting it.
 
 **Report a guard it could not address.** Two guards in one file often have
 identical text, and `mutate` rightly refuses an ambiguous replacement. Each
@@ -1166,7 +1170,14 @@ all: both are an UNREAD refusal. A helper counts as answering for a guard moved 
 it only where the function that lost the guard calls it on a path that can run: a
 call after a `return`, in a `go` statement, under a constant-false branch or
 short-circuit, whose result is discarded, or made with constants alone, answers
-nothing. A guard whose function was renamed and edited in the same commit, in a file
+nothing. An argument that takes the value of a variable this package declares is no
+constant, even when its type comes from an import the checker does not read. What may
+be a constant counts as one where that type is not read: `len`, `cap` and the
+functions of `unsafe`, and a variable of another package. A helper handed nothing
+else is then not seen to answer, and the push is refused. One helper copy answers
+one copy of a commit: two guards that one commit held together need two, while a guard that
+successive drafts held in different functions, never two at once, is answered by the
+one copy the head holds. A guard whose function was renamed and edited in the same commit, in a file
 that holds an uncalled function with no refusal of its own, is answered by a helper
 only if that function calls it; where the heir cannot be told, the push is refused.
 Known limits: a commit amended away is read only while git still has it and one

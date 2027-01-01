@@ -655,16 +655,62 @@ func droppedResults(info *types.Info, used map[types.Object]bool, body ast.Node)
 	return out
 }
 
-// allConstant says every argument is a constant (or nil), or that the checker
-// found nothing for it: a helper called with values its guard was never written
-// to refuse is not asked the caller's question.
+// allConstant says every argument is a constant (or nil), or that nothing tells it
+// is not: a helper called with values its guard was never written to refuse is not
+// asked the caller's question.
+//
+// The checker reads no import (noImports), so it has no type for an argument whose
+// type another package declares (a parameter `n ast.Node`). That is an argument it
+// could not type, not a constant: one that names a variable is none (namesVar).
 func allConstant(info *types.Info, args []ast.Expr) bool {
 	for _, a := range args {
 		if tv, ok := info.Types[a]; ok && tv.Value == nil && !tv.IsNil() {
 			return false
 		}
+		if _, typed := info.Types[a]; !typed && namesVar(info, a) {
+			return false
+		}
 	}
 	return true
+}
+
+// namesVar says e, which the checker could not type, names a variable whose value it
+// takes, so that its own is no constant: the spec builds a constant expression out of
+// constants alone, whatever the types.
+//
+// Its exceptions take an operand for its type alone, and what they name is not
+// counted: len and cap, constants of an array, and the functions of unsafe. Where the
+// checker could not read the operand's type, nothing tells an array (whose length may
+// be another package's) from a slice, so the call is not known to be a variable's. The
+// package is the one the import names, not the word written; imported under no name
+// (a dot import), its functions resolve to nothing.
+func namesVar(info *types.Info, e ast.Expr) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			switch f := ast.Unparen(x.Fun).(type) {
+			case *ast.SelectorExpr:
+				p, _ := f.X.(*ast.Ident) // nil if it is not a name: Uses[nil] holds nothing
+				if pkg, ok := info.Uses[p].(*types.PkgName); ok && pkg.Imported().Path() == "unsafe" {
+					return false
+				}
+			case *ast.Ident:
+				switch f.Name {
+				case "len", "cap", "Sizeof", "Alignof", "Offsetof":
+					obj := info.Uses[f]
+					if _, builtin := obj.(*types.Builtin); builtin || obj == nil {
+						return false
+					}
+				}
+			}
+		case *ast.Ident:
+			_, isVar := info.Uses[x].(*types.Var)
+			found = found || isVar
+		}
+		return !found
+	})
+	return found
 }
 
 // callEdges is, for the files of one directory (repo-relative path -> bytes), the
