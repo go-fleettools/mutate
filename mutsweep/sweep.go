@@ -337,7 +337,9 @@ func one(cfg config, g guard, cmd []string) result {
 // never started are what keeps an incomplete sweep from filing a record.
 func judgeMaybeProbe(g guard, r result) (result, bool) {
 	switch r.verdict {
-	case caught, restoreFail, envFail, unread, unrun:
+	case caught, restoreFail, envFail:
+		return r, true
+	case unread, unrun:
 		return r, true
 	case noBuild:
 		return r, false
