@@ -1447,17 +1447,6 @@ func (g *callGraph) heirs(file string) (out []string) {
 // fixed point, until no move names a new one. A name met twice is not followed
 // twice, so a cycle ends, and the work is at most len(moves) rounds.
 func headNames(g *callGraph, moves [][2]string, first string) (out []string) {
-	for _, n := range chained(moves, first) {
-		if g.fns[n] != nil {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-// chained is first and every name follow gave it up for, whether the head holds it
-// or not.
-func chained(moves [][2]string, first string) []string {
 	names := []string{first}
 	seen := map[string]bool{first: true}
 	for grew := true; grew; {
@@ -1470,58 +1459,9 @@ func chained(moves [][2]string, first string) []string {
 			}
 		}
 	}
-	return names
-}
-
-// packageGraph is callsOf for every built file of one directory, whether it holds a
-// refusal or not: a function that lost its last one may sit in a file callsOf never
-// reads. A file that cannot be read or parsed is an error, never a file that
-// defines nothing.
-func (t *trees) packageGraph(dir string, worktree bool) (*callGraph, error) {
-	src := source{root: t.root, ref: "HEAD"}
-	if worktree {
-		src.ref = ""
-	}
-	if t.work += 2; t.work > maxWork { // the listing and the one read of every blob
-		return nil, fmt.Errorf("its commits and files take over %d git reads", maxWork)
-	}
-	names, ids, err := src.goTree(dir)
-	if err != nil {
-		return nil, err
-	}
-	files, err := src.goBlobs(names, ids)
-	if err != nil {
-		return nil, err
-	}
-	out := &callGraph{fns: map[string]*fnRefusals{}, on: map[string][]bool{}, reach: map[string]map[string]bool{}}
-	for _, f := range names {
-		fns, err := funcsOf(path.Dir(f), path.Base(f), files[f])
-		if err != nil {
-			return nil, err
-		}
-		for name, fr := range fns {
-			out.fns[f+"\x00"+name] = fr
-		}
-		out.on[f] = builtOn(f, files[f])
-	}
-	if out.edges, err = callEdges(files); err != nil {
-		return nil, fmt.Errorf("%s: %w", dir, err)
-	}
-	return out, nil
-}
-
-// namesakes are the functions of the graph that bear the bare name of one of names,
-// in any file and under any receiver: where a function that is not under its own key
-// any more may still be.
-func (g *callGraph) namesakes(names []string) (out []string) {
-	bare := map[string]bool{}
 	for _, n := range names {
-		_, key, _ := strings.Cut(n, "\x00")
-		bare[key[strings.LastIndexByte(key, '.')+1:]] = true
-	}
-	for _, key := range slices.Sorted(maps.Keys(g.fns)) {
-		if b := g.fns[key].bare; b != packageLevel && bare[b] {
-			out = append(out, key)
+		if g.fns[n] != nil {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -1989,7 +1929,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	answer, rights := map[string]slots{}, 0
 	holds := holder()
 	var graph *callGraph
-	packages := map[string]*callGraph{} // directory -> its packageGraph, read once
 	if len(gone) > 0 {
 		if graph, err = t.callsOf(head, worktree); err != nil {
 			return unread(err)
@@ -2037,23 +1976,6 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 						// that function calls it; a file with none is a split, which waits
 						// for the sweep of its parts.
 						from = graph.heirsOf(g.fn, fn)
-						// The graph holds only the files that hold a refusal. The package may
-						// still define the function in another file or under another receiver:
-						// then it is not gone, and every function of that name must call the
-						// helper. The heir is asked as well: the namesake may be another function.
-						dir := path.Dir(fileOf(g.fn))
-						whole := packages[dir]
-						if whole == nil {
-							if whole, err = t.packageGraph(dir, worktree); err != nil {
-								return unread(err)
-							}
-							packages[dir] = whole
-						}
-						if slices.ContainsFunc(whole.namesakes(chained(moves, g.fn)), func(a string) bool {
-							return !slices.ContainsFunc(to, func(b string) bool { return whole.calls(a, b) })
-						}) {
-							continue
-						}
 					}
 					if len(from) > 0 && !slices.ContainsFunc(from, func(a string) bool {
 						return slices.ContainsFunc(to, func(b string) bool { return graph.calls(a, b) })
