@@ -185,7 +185,9 @@ func TestAHungNoteIsOneLine(t *testing.T) {
 // When a source could not be put back, its new temp file is named and kept: it
 // may be the only file with the original bytes.
 func TestAFailedRestoreNamesItsTempFileAndKeepsIt(t *testing.T) {
-	const earlier, left = ".x.go.atomicwrite-5", ".x.go.atomicwrite-77"
+	// A leading zero, which os.CreateTemp never writes: the note may also quote the
+	// random name of the write that failed, and that one may start with any other digit.
+	const earlier, left = ".x.go.atomicwrite-05", ".x.go.atomicwrite-077"
 	for _, mode := range []string{"restore-fail-repairable", "walks-away"} {
 		t.Run(mode, func(t *testing.T) {
 			if mode == "walks-away" && runtime.GOOS == "windows" {
