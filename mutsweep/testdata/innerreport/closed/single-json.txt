@@ -1,0 +1,36 @@
+{"Time":"2027-01-01T10:04:22.5404+01:00","Action":"start","Package":"z"}
+{"Time":"2027-01-01T10:04:22.602121+01:00","Action":"run","Package":"z","Test":"TestInner"}
+{"Time":"2027-01-01T10:04:22.602167+01:00","Action":"output","Package":"z","Test":"TestInner","Output":"=== RUN   TestInner\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.602202+01:00","Action":"output","Package":"z","Test":"TestInner","Output":"--- PASS: TestInner (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.602207+01:00","Action":"pass","Package":"z","Test":"TestInner","Elapsed":0}
+{"Time":"2027-01-01T10:04:22.602212+01:00","Action":"run","Package":"z","Test":"TestA"}
+{"Time":"2027-01-01T10:04:22.602213+01:00","Action":"output","Package":"z","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.602215+01:00","Action":"output","Package":"z","Test":"TestA","Output":"--- PASS: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.602216+01:00","Action":"pass","Package":"z","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T10:04:22.602217+01:00","Action":"run","Package":"z","Test":"TestB"}
+{"Time":"2027-01-01T10:04:22.602218+01:00","Action":"output","Package":"z","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.778404+01:00","Action":"output","Package":"z","Test":"TestB","Output":"--- FAIL: TestInner (0.00s)\n"}
+{"Time":"2027-01-01T10:04:22.778419+01:00","Action":"output","Package":"z","Test":"TestB","Output":"    z_test.go:25: inner assertion\n"}
+{"Time":"2027-01-01T10:04:22.778421+01:00","Action":"output","Package":"z","Test":"TestB","Output":"FAIL\n"}
+{"Time":"2027-01-01T10:04:22.778422+01:00","Action":"output","Package":"z","Test":"TestB","Output":"exit status 1\n"}
+{"Time":"2027-01-01T10:04:22.778423+01:00","Action":"output","Package":"z","Test":"TestB","Output":"FAIL\tz\t0.057s\n"}
+{"Time":"2027-01-01T10:04:22.778477+01:00","Action":"output","Package":"z","Test":"TestB","Output":"--- FAIL: TestB (0.18s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.782108+01:00","Action":"output","Package":"z","Test":"TestB","Output":"panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]\n"}
+{"Time":"2027-01-01T10:04:22.78213+01:00","Action":"output","Package":"z","Test":"TestB","Output":"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x102142710]\n"}
+{"Time":"2027-01-01T10:04:22.782137+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\n"}
+{"Time":"2027-01-01T10:04:22.782138+01:00","Action":"output","Package":"z","Test":"TestB","Output":"goroutine 7 [running]:\n"}
+{"Time":"2027-01-01T10:04:22.78214+01:00","Action":"output","Package":"z","Test":"TestB","Output":"testing.tRunner.func1.2({0x10229ffb8, 0x1022d9020})\n"}
+{"Time":"2027-01-01T10:04:22.782141+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\ttesting/testing.go:2125 +0x1a0\n"}
+{"Time":"2027-01-01T10:04:22.782142+01:00","Action":"output","Package":"z","Test":"TestB","Output":"testing.tRunner.func1()\n"}
+{"Time":"2027-01-01T10:04:22.782144+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\ttesting/testing.go:2128 +0x2c8\n"}
+{"Time":"2027-01-01T10:04:22.782144+01:00","Action":"output","Package":"z","Test":"TestB","Output":"panic({0x10229ffb8?, 0x1022d9020?})\n"}
+{"Time":"2027-01-01T10:04:22.782145+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\truntime/panic.go:859 +0x120\n"}
+{"Time":"2027-01-01T10:04:22.782146+01:00","Action":"output","Package":"z","Test":"TestB","Output":"z.TestB(0x2b2a14c746c8?)\n"}
+{"Time":"2027-01-01T10:04:22.782147+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\tz/z_test.go:43 +0x70\n"}
+{"Time":"2027-01-01T10:04:22.782148+01:00","Action":"output","Package":"z","Test":"TestB","Output":"testing.tRunner(0x2b2a14c746c8, 0x1022be348)\n"}
+{"Time":"2027-01-01T10:04:22.782155+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\ttesting/testing.go:2195 +0xc4\n"}
+{"Time":"2027-01-01T10:04:22.782156+01:00","Action":"output","Package":"z","Test":"TestB","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2027-01-01T10:04:22.782158+01:00","Action":"output","Package":"z","Test":"TestB","Output":"\ttesting/testing.go:2260 +0x3b8\n"}
+{"Time":"2027-01-01T10:04:22.782547+01:00","Action":"fail","Package":"z","Test":"TestB","Elapsed":0.18}
+{"Time":"2027-01-01T10:04:22.782552+01:00","Action":"output","Package":"z","Output":"FAIL\tz\t0.242s\n","OutputType":"frame"}
+{"Time":"2027-01-01T10:04:22.782557+01:00","Action":"fail","Package":"z","Elapsed":0.242}

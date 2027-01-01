@@ -545,9 +545,12 @@ A crash can still read `caught` when:
   line that holds `{"Time":"`;
 - a test prints the report of an inner run, failed assertion included, and then
   panics: an **unmarked** report (as `go test` or `-v` prints it) in a run in
-  plain or `-v` mode; a **marked** one (`-v=test2json`) in a run with `-json`,
-  which turns it into real events, or with `-v=test2json` and no goroutine
-  header.
+  plain or `-v` mode, or, when the report holds `go test`'s closing
+  `FAIL <package>` line, in a `-v=test2json` run, with a goroutine header or
+  without; a **marked** one (`-v=test2json`) in a run with `-json`, which turns
+  it into real events, or with no goroutine header in a `-v=test2json` run, or
+  in a plain or `-v` run whose crash prints no `--- FAIL:` of its own (a
+  goroutine the test started, a `fatal error:`, a panic in `TestMain`).
 
 So can a stream damaged in one of these ways:
 
@@ -556,9 +559,9 @@ So can a stream damaged in one of these ways:
 - events with no `Time` field behind a prefix such as `h|`;
 - the start of the stream lost up to and including the `panic:` event.
 
-In the safe direction, under `-v=test2json` with a goroutine header, a crash in
-one package outweighs an assertion in another, and a passing test's stack dump at
-column 0 may read as a PANIC.
+In the safe direction, under `-v=test2json` with a goroutine header, a crash
+outweighs an assertion of another test, in its own package or another, and a
+passing test's stack dump at column 0 may read as a PANIC.
 
 ⚠ Before this rule, events were read only when the command was literally
 `go test` with `-json`. A sweep made with `-json` behind a wrapper (`offload test`,
