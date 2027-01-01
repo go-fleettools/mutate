@@ -2150,14 +2150,17 @@ func mergeSwept(gone, swept []removal) []removal {
 	return gone
 }
 
-// bothReasons says a, then b unless a says it already: two guards that read the same in
-// a refusal may each be kept for a reason of its own.
+// bothReasons says a, then the parts of b that a does not say already: two guards that
+// read the same in a refusal may each be kept for a reason of its own, and share one.
 func bothReasons(a, b string) string {
-	switch {
-	case a == "":
-		a = b
-	case b != "" && !strings.Contains("; "+a+"; ", "; "+b+"; "):
-		a += "; " + b
+	if a == "" {
+		return b
+	}
+	said := strings.Split(a, "; ")
+	for _, part := range strings.Split(b, "; ") {
+		if part != "" && !slices.Contains(said, part) {
+			a += "; " + part
+		}
 	}
 	return a
 }

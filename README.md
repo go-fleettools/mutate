@@ -973,7 +973,9 @@ are no part of it.
   in its place keeps it removed. The refusal says what is missing: a verdict for
   the removed guard, or sweeps that all plainly catch it; a sweep of the head,
   with the guards that wait for one; a new guard, a platform it is not built on,
-  or a sweep that plainly catches it. A `caught` recorded under an exit status a
+  or a sweep that plainly catches it. While guards of the head wait for a sweep,
+  it names those, and not yet a new guard whose own sweep does not plainly catch
+  it. A `caught` recorded under an exit status a
   runner uses for something else (64-78, or 126 and above), or by a newer
   mutsweep, counts as no verdict.
 * **Which bytes to sweep.** A guard only counts here once some sweep has asked

@@ -36,6 +36,10 @@ func TestADraftRefusalNamesTheHeadGuardsNoSweepHolds(t *testing.T) {
 			ciOne(guard("*with < 4") + "\n\t" + guard("*with < 3") + "\n\t" + guard("*with < 2") + "\n\t" + guard("*with < 1")),
 			"no sweep of the head holds n.go:8 if *with < 4, n.go:11 if *with < 3, n.go:14 if *with < 2 and 1 more)",
 		},
+		"a switch": {
+			ciOne("switch {\n\tcase *with < 0:\n\t\treturn none\n\tdefault:\n\t\treturn none\n\t}"),
+			"no sweep of the head holds n.go:9 case *with < 0, n.go:11 default (taken when !(*with < 0)))",
+		},
 		"no guard": {ciNone, noNewGuard + ")"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -119,6 +123,24 @@ func TestTwoLostGuardsOfOneConditionSayBothReasons(t *testing.T) {
 	}
 }
 
+// Two versions of one lost guard may share a reason: the one line says it once.
+func TestTwoLostVersionsOfAGuardSayASharedReasonOnce(t *testing.T) {
+	const kept = "if *with < 0 {\n\t\treturn none\n\t}"
+	const waits = "no sweep of the head holds n.go:8 if *with < 0"
+	first := ciOne("if with == nil {\n\t\treturn errors.New(\"a\")\n\t}")
+	second := ciOne("if with == nil {\n\t\treturn none\n\t}\n\t" + kept)
+	work := ciRepo(t)
+	for _, src := range []string{first, second} {
+		ciCommit(t, work, "n.go", src)
+		dvSweep(t, work, "n.go", src, caught)
+	}
+	ciCommit(t, work, "n.go", ciOne(kept))
+	got := removedOf(judged(t, work))
+	if len(got) != 1 || strings.Count(got[0], waits) != 1 || strings.Count(got[0], noNewGuard) != 1 {
+		t.Fatalf("removed %q, want one line that says %q and %q once each", got, waits, noNewGuard)
+	}
+}
+
 func TestBothReasonsSaysEachOnce(t *testing.T) {
 	for _, tc := range [][3]string{
 		{"", "", ""},
@@ -129,6 +151,8 @@ func TestBothReasonsSaysEachOnce(t *testing.T) {
 		{"a; b", "b", "a; b"},
 		{"a; b; c", "b", "a; b; c"},
 		{"ab", "b", "ab; b"},
+		{"b", "a; b", "b; a"},
+		{"a; c", "b; c", "a; c; b"},
 	} {
 		if got := bothReasons(tc[0], tc[1]); got != tc[2] {
 			t.Errorf("bothReasons(%q, %q) = %q, want %q", tc[0], tc[1], got, tc[2])
@@ -142,6 +166,7 @@ func TestTheReasonsReadAsWritten(t *testing.T) {
 		neverCaught:       "its sweeps do not all plainly catch it: a survivor, a PANIC or an unread answer excuses nothing",
 		neverJudged:       "no sweep has a verdict for it: the same condition and body were swept in another function or file, or by a mutsweep too old to say which copy",
 		noNewGuard:        "the function stays and no new guard stands in its place",
+		newGuardNarrower:  "a new guard stands in its place, and is built on fewer platforms",
 		newGuardNotCaught: "a new guard stands in its place, and its sweep does not plainly catch it",
 	} {
 		if got != want {
@@ -190,6 +215,9 @@ func TestTheHeadGuardsNoSweepHoldsCompleteAnotherReason(t *testing.T) {
 	head := state{"n.go:One": {
 		"b\x00return": {{file: "n.go", line: 20}, {file: "n.go", line: 9}},
 		"a\x00return": {{file: "n.go", line: 12}},
+	}, "n.go:Switch": {
+		"c\x00return": {{file: "n.go", line: 31, clause: "case"}},
+		"d\x00return": {{file: "n.go", line: 33, clause: "default"}},
 	}}
 	none := func(place) bool { return false }
 	all := func(place) bool { return true }
@@ -201,6 +229,7 @@ func TestTheHeadGuardsNoSweepHoldsCompleteAnotherReason(t *testing.T) {
 		"both":                      {"it may live on", "n.go:One", none, "it may live on; no sweep of the head holds n.go:9 if b, n.go:12 if a, n.go:20 if b"},
 		"alone":                     {"", "n.go:One", none, "no sweep of the head holds n.go:9 if b, n.go:12 if a, n.go:20 if b"},
 		"only those that wait":      {"", "n.go:One", func(p place) bool { return p.line != 12 }, "no sweep of the head holds n.go:12 if a"},
+		"the clauses of a switch":   {"", "n.go:Switch", none, "no sweep of the head holds n.go:31 case c, n.go:33 default (taken when d)"},
 		"a function with no guard":  {"", "n.go:Two", none, noNewGuard},
 		"a function that is absent": {"it may live on", "n.go:Two", none, "it may live on"},
 		"everything held":           {"it may live on", "n.go:One", all, "it may live on"},

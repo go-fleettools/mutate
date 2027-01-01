@@ -340,7 +340,14 @@ func headUnswept(why string, head state, fn string, holds func(place) bool) stri
 	})
 	names := make([]string, len(left))
 	for i, w := range left {
-		names[i] = fmt.Sprintf("%s:%d if %s", w.at.file, w.at.line, w.cond)
+		guard := "if " + w.cond
+		switch w.at.clause {
+		case "case":
+			guard = "case " + w.cond
+		case "default":
+			guard = "default (taken when " + w.cond + ")"
+		}
+		names[i] = fmt.Sprintf("%s:%d %s", w.at.file, w.at.line, guard)
 	}
 	missing := "no sweep of the head holds " + someOf(names)
 	if why == "" {
