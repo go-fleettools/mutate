@@ -138,6 +138,8 @@ type ref struct {
 	// function literal the guard sits in, as printed: what tells where a signature
 	// inserted a result (#87). Nil when the guard is in none (not part of id).
 	results []string
+	// numbers is numbersOf the file the guard is in (not part of id).
+	numbers map[string]string
 }
 
 // nestingsOf is, for every `if` of fd, the kinds of the statements of fd that
@@ -637,6 +639,9 @@ func inserted(base, head ref) bool {
 			}
 		}
 		for j := range now {
+			if h.zeros[j] && stdNumber(base, head, now[j]) {
+				continue
+			}
 			if skippable(was, now, j) && !(h.zeros[j] && zeroOfType(h.toks[j], now[j])) {
 				return false
 			}
@@ -676,6 +681,39 @@ func zeroOfType(tok, typ string) bool {
 		return true
 	}
 	return false
+}
+
+// stdNumbers are types of the standard library that are numbers on every system, by
+// import path: 0 is their zero, as it is not of an interface or a type not read here.
+var stdNumbers = map[string][]string{
+	"io/fs":   {"FileMode"},
+	"os":      {"FileMode"},
+	"reflect": {"Kind"},
+	"time":    {"Duration", "Month", "Weekday"},
+}
+
+// numbersOf is the stdNumbers f can name, from how f spells each ("fs.FileMode") to
+// the path and name it stands for. A dot import is not followed.
+func numbersOf(f *ast.File) map[string]string {
+	out := map[string]string{}
+	for _, i := range f.Imports {
+		from, _ := strconv.Unquote(i.Path.Value) // parsed, so it is quoted
+		as := path.Base(from)
+		if i.Name != nil {
+			as = i.Name.Name
+		}
+		for _, name := range stdNumbers[from] {
+			out[as+"."+name] = from + "." + name
+		}
+	}
+	return out
+}
+
+// stdNumber says whether the type head spells typ is one of stdNumbers, and the same
+// one in base if an old result is spelled so too.
+func stdNumber(base, head ref, typ string) bool {
+	is := head.numbers[typ]
+	return is != "" && (!slices.Contains(base.results, typ) || base.numbers[typ] == is)
 }
 
 // carries says whether the return h still returns what b returned: it has at least
@@ -1215,7 +1253,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 		}
 	}
 	nest := map[*ast.FuncDecl]map[ast.Node]string{}
-	signatures := signaturesOf(fset, f)
+	signatures, numbers := signaturesOf(fset, f), numbersOf(f)
 	for _, g := range guardsOfFile(dir, name, fset, f, src, false, false, false) {
 		// guardsOfIf names an `if` by where it starts and what it asks, so the
 		// statement is always found; a guard that is no `if` is a clause (#90).
@@ -1258,7 +1296,7 @@ func funcsIn(dir, name string, src []byte, res *resolver) (map[string]*fnRefusal
 			}
 		}
 		sh := bodyShape(fset, bsrc, body)
-		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause, signatures.resultsAt(node.Pos())})
+		fr.refs = append(fr.refs, ref{g.cond, bodyTokens(fset, bsrc, body), ors, g.line, in, sh.skel, sh.rets, sh.reassigns, clause, signatures.resultsAt(node.Pos()), numbers})
 	}
 	return out, nil
 }
