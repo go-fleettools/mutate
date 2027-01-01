@@ -420,6 +420,14 @@ hand:
   panic in a subtest, in a goroutine the code started, and the expiry of
   `go test -timeout`. A panic that no test can be blamed for taints the package it
   killed: none of that package's lines count.
+- **⛔ No header is not no crash.** With `GOTRACEBACK=none` or `0` the runtime
+  prints its crash line and no goroutine header, and the variable can be set
+  where the sweep cannot reach it: by the command (`env GOTRACEBACK=none …`), by
+  `offload test --env`, on a remote host. So without a header the line is still a
+  crash, unless the bare `FAIL` a test binary prints on reaching its end comes
+  after it in the same package. Before this rule, a mutant killed only by such a
+  panic read `caught` and the sweep exited 0: sweep again whatever was swept
+  with that variable set.
 - **Nothing is attributed across packages.** Tests are keyed by package, so
   `a.TestParse`'s assertion is not hidden behind `b.TestParse/edge`'s panic.
 - **Two readings, and either one's panic stands.** The output is read as text,
@@ -504,6 +512,9 @@ point of the tool. A PANIC from plain output carries the note *re-run with
 - **A test still running that prints `panic:` and a stack after another test's
   PASS frame** (`-v` or `-json` with parallel tests): nothing says which test
   printed it.
+- **Output that holds `panic:`, `fatal error:` or `PC=0x`, no goroutine header,
+  and no bare `FAIL` line after it**: a test that prints the word and calls
+  `os.Exit`, a runner that is not `go test`, or one that prefixes every line.
 
 #### Known false certificates (not yet closed)
 
@@ -513,7 +524,12 @@ A crash can still read `caught` when:
   (indented, then `a.go:1:`), which no crash line is taken from;
 - another test's PASS frame lands between the crash line and its goroutine
   header;
-- a runner prefixes or indents plain text, so that no header is at column 0.
+- there is no goroutine header (`GOTRACEBACK=none` or `0`) and a bare `FAIL`
+  line still follows in what reads as the same package: one a message or a
+  goroutine printed, a wrapper added, or, when a script runs several compiled
+  test binaries with no `ok`/`FAIL` line between them, the next binary's own;
+- there is no goroutine header and the crash is written after an indented partial
+  line that holds `{"Time":"`.
 
 So can a stream damaged in one of these ways:
 

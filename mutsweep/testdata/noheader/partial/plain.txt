@@ -1,0 +1,4 @@
+  --- FAIL: TestA (0.00s)
+panic: x [recovered, repanicked]
+exit status 2
+FAIL	w/partial	0.165s

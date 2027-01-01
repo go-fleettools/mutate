@@ -1,0 +1,10 @@
+{"Time":"2027-01-01T03:14:57.975561+01:00","Action":"start","Package":"w/nilderef"}
+{"Time":"2027-01-01T03:14:58.036753+01:00","Action":"run","Package":"w/nilderef","Test":"TestA"}
+{"Time":"2027-01-01T03:14:58.036806+01:00","Action":"output","Package":"w/nilderef","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:58.036838+01:00","Action":"output","Package":"w/nilderef","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:58.039813+01:00","Action":"output","Package":"w/nilderef","Test":"TestA","Output":"panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]\n"}
+{"Time":"2027-01-01T03:14:58.039834+01:00","Action":"output","Package":"w/nilderef","Test":"TestA","Output":"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x10256acb4]\n"}
+{"Time":"2027-01-01T03:14:58.040122+01:00","Action":"output","Package":"w/nilderef","Test":"TestA","Output":"exit status 2\n"}
+{"Time":"2027-01-01T03:14:58.040126+01:00","Action":"fail","Package":"w/nilderef","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T03:14:58.040132+01:00","Action":"output","Package":"w/nilderef","Output":"FAIL\tw/nilderef\t0.064s\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:58.040137+01:00","Action":"fail","Package":"w/nilderef","Elapsed":0.065}

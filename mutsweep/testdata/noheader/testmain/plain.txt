@@ -1,0 +1,6 @@
+--- FAIL: TestA (0.00s)
+    w_test.go:12: no
+FAIL
+panic: after
+exit status 2
+FAIL	w/testmain	0.166s

@@ -1,0 +1,11 @@
+{"Time":"2027-01-01T03:15:00.205885+01:00","Action":"start","Package":"w/testmain"}
+{"Time":"2027-01-01T03:15:00.264559+01:00","Action":"run","Package":"w/testmain","Test":"TestA"}
+{"Time":"2027-01-01T03:15:00.2646+01:00","Action":"output","Package":"w/testmain","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:15:00.264623+01:00","Action":"output","Package":"w/testmain","Test":"TestA","Output":"    w_test.go:12: no\n","OutputType":"error"}
+{"Time":"2027-01-01T03:15:00.264633+01:00","Action":"output","Package":"w/testmain","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:15:00.264635+01:00","Action":"fail","Package":"w/testmain","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T03:15:00.26464+01:00","Action":"output","Package":"w/testmain","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:15:00.267105+01:00","Action":"output","Package":"w/testmain","Output":"panic: after\n"}
+{"Time":"2027-01-01T03:15:00.267418+01:00","Action":"output","Package":"w/testmain","Output":"exit status 2\n"}
+{"Time":"2027-01-01T03:15:00.267424+01:00","Action":"output","Package":"w/testmain","Output":"FAIL\tw/testmain\t0.061s\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:15:00.267432+01:00","Action":"fail","Package":"w/testmain","Elapsed":0.062}

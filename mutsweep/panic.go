@@ -245,8 +245,8 @@ func opensCrash(text string) bool {
 // panicked finds the panics in the output, from tests not known to have passed.
 //
 // A panic is a line holding one of crashWords followed, at any distance, by the runtime's
-// `goroutine N [state]:` header. The header is the evidence; a fixed distance to
-// it is not, because a panic message can run to any number of lines. A passing
+// `goroutine N [state]:` header, or by no normal end of its binary (normalEnds).
+// A fixed distance to the header is no evidence, because a panic message can run to any number of lines. A passing
 // test that prints the word, or a stack dump, is not a panic of the suite: it did
 // not fail by it.
 //
@@ -265,6 +265,7 @@ func opensCrash(text string) bool {
 // test, and whether there was a panic at all.
 func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]bool, killed map[string]bool, found bool) {
 	tainted, killed = map[testKey]bool{}, map[string]bool{}
+	ends := normalEnds(lines)
 	for i, l := range lines {
 		if l.after {
 			l.test = ""
@@ -290,7 +291,13 @@ func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]boo
 		if assertionLine.MatchString(l.text) {
 			continue
 		}
-		if !traceFollows(lines[i+1:]) {
+		// ⛔ NO HEADER IS NOT NO CRASH. With GOTRACEBACK=none or 0 the runtime
+		// prints its crash line and no trace, and the variable can be set where the
+		// sweep cannot reach it: by the command, by the code, on a remote host. A
+		// crash cannot let the binary reach its own end, so without a header the
+		// line is a crash unless the bare FAIL of that end comes after it, in its
+		// package. An event line is not read so: the event reader reads what it holds.
+		if !traceFollows(lines[i+1:]) && (holdsEvent(l.text) || ends[l.pkg] > i) {
 			continue
 		}
 		found = true
@@ -309,6 +316,18 @@ func panicked(lines []outLine, passed map[testKey]bool) (tainted map[testKey]boo
 		}
 	}
 	return tainted, killed, found
+}
+
+// normalEnds is, for each package, the index of its last bare FAIL line: what
+// testing prints at column 0 when a binary whose tests failed gets to its end.
+func normalEnds(lines []outLine) map[string]int {
+	ends := map[string]int{}
+	for i, l := range lines {
+		if strings.TrimRight(l.text, "\r") == "FAIL" {
+			ends[l.pkg] = i
+		}
+	}
+	return ends
 }
 
 // traceFollows is whether a `goroutine N [state]:` header comes after.
