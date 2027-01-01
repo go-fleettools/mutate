@@ -1,0 +1,5 @@
+--- FAIL: TestA (0.00s)
+panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]
+[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x1047bacb4]
+exit status 2
+FAIL	w/nilderef	0.061s

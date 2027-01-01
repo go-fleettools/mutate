@@ -1,0 +1,10 @@
+PASS
+  teardown panic: boom after the last test
+
+goroutine 1 [running]:
+w/indentedmain.TestMain(0x10069c4c8?)
+	w/indentedmain/w_test.go:12 +0x64
+main.main()
+	_testmain.go:48 +0x88
+exit status 2
+FAIL	w/indentedmain	0.167s

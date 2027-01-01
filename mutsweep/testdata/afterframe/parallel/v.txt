@@ -1,0 +1,16 @@
+=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+=== PAUSE TestB
+=== CONT  TestA
+=== CONT  TestB
+--- PASS: TestA (0.02s)
+panic: boom
+
+goroutine 19 [running]:
+w/parallel.TestB.func1()
+	w/parallel/w_test.go:19 +0x38
+created by w/parallel.TestB in goroutine 6
+	w/parallel/w_test.go:17 +0x28
+exit status 2
+FAIL	w/parallel	0.276s

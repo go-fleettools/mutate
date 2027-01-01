@@ -1,0 +1,3 @@
+panic: x
+exit status 2
+FAIL	w/goroutine	0.165s

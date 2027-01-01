@@ -1,0 +1,6 @@
+ok  	w/a	0.061s
+--- FAIL: TestB (0.00s)
+    w_test.go:12: no
+FAIL
+FAIL	w/b	0.060s
+FAIL

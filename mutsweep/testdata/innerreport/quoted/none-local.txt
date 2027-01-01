@@ -1,0 +1,11 @@
+=== RUN   TestA
+    w_test.go:11: got:
+        panic: x
+        
+        goroutine 1 [running]:
+        main.x()
+--- FAIL: TestA (0.00s)
+=== NAME  
+FAIL
+exit status 1
+FAIL	w	0.058s

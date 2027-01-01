@@ -413,7 +413,7 @@ func looksLikeBuildFailure(out string) bool {
 	if strings.Contains(out, "[build failed]") {
 		return true
 	}
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(exitset.Unmark(out), "\n") {
 		if !compilerCouldHaveWritten(line) {
 			continue
 		}

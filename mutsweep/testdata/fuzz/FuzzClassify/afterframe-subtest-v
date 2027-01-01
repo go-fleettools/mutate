@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("=== RUN   TestP\n=== RUN   TestP/s\n--- FAIL: TestP (0.00s)\n    --- PASS: TestP/s (0.00s)\nFAIL\npanic: boom\n\ngoroutine 22 [running]:\nw/subtest.TestP.func2()\n\tw/subtest/w_test.go:20 +0x38\ncreated by w/subtest.TestP in goroutine 20\n\tw/subtest/w_test.go:18 +0x40\nexit status 2\nFAIL\tw/subtest\t0.275s\n")

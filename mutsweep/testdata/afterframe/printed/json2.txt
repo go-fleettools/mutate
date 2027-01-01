@@ -1,0 +1,31 @@
+{"Time":"2026-12-31T15:37:44.479518+01:00","Action":"start","Package":"w/printed"}
+{"Time":"2026-12-31T15:37:44.545001+01:00","Action":"run","Package":"w/printed","Test":"TestPrints"}
+{"Time":"2026-12-31T15:37:44.545053+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"=== RUN   TestPrints\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545079+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"panic: the text of a golden file\n"}
+{"Time":"2026-12-31T15:37:44.545082+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"\n"}
+{"Time":"2026-12-31T15:37:44.545084+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T15:37:44.545085+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"main.main()\n"}
+{"Time":"2026-12-31T15:37:44.545091+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"--- PASS: TestPrints (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545094+01:00","Action":"pass","Package":"w/printed","Test":"TestPrints","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.545098+01:00","Action":"run","Package":"w/printed","Test":"TestFails"}
+{"Time":"2026-12-31T15:37:44.5451+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"=== RUN   TestFails\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545101+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"    w_test.go:18: want 1, got 2\n","OutputType":"error"}
+{"Time":"2026-12-31T15:37:44.545102+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"--- FAIL: TestFails (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545103+01:00","Action":"fail","Package":"w/printed","Test":"TestFails","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.545109+01:00","Action":"run","Package":"w/printed","Test":"TestPrints"}
+{"Time":"2026-12-31T15:37:44.54511+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"=== RUN   TestPrints\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545111+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"panic: the text of a golden file\n"}
+{"Time":"2026-12-31T15:37:44.545113+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"\n"}
+{"Time":"2026-12-31T15:37:44.545114+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"goroutine 1 [running]:\n"}
+{"Time":"2026-12-31T15:37:44.545119+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"main.main()\n"}
+{"Time":"2026-12-31T15:37:44.545122+01:00","Action":"output","Package":"w/printed","Test":"TestPrints","Output":"--- PASS: TestPrints (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545123+01:00","Action":"pass","Package":"w/printed","Test":"TestPrints","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.545126+01:00","Action":"run","Package":"w/printed","Test":"TestFails"}
+{"Time":"2026-12-31T15:37:44.545128+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"=== RUN   TestFails\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545129+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"    w_test.go:18: want 1, got 2\n","OutputType":"error"}
+{"Time":"2026-12-31T15:37:44.54513+01:00","Action":"output","Package":"w/printed","Test":"TestFails","Output":"--- FAIL: TestFails (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545131+01:00","Action":"fail","Package":"w/printed","Test":"TestFails","Elapsed":0}
+{"Time":"2026-12-31T15:37:44.545134+01:00","Action":"output","Package":"w/printed","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.545406+01:00","Action":"output","Package":"w/printed","Output":"exit status 1\n"}
+{"Time":"2026-12-31T15:37:44.545412+01:00","Action":"output","Package":"w/printed","Output":"FAIL\tw/printed\t0.066s\n","OutputType":"frame"}
+{"Time":"2026-12-31T15:37:44.54542+01:00","Action":"fail","Package":"w/printed","Elapsed":0.066}

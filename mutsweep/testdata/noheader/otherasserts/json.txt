@@ -1,0 +1,18 @@
+{"Time":"2027-01-01T06:00:22.944679+01:00","Action":"start","Package":"w/a"}
+{"Time":"2027-01-01T06:00:23.00341+01:00","Action":"run","Package":"w/a","Test":"TestA"}
+{"Time":"2027-01-01T06:00:23.003477+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.00352+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"--- FAIL: TestA (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.006458+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"panic: runtime error: invalid memory address or nil pointer dereference [recovered, repanicked]\n"}
+{"Time":"2027-01-01T06:00:23.006472+01:00","Action":"output","Package":"w/a","Test":"TestA","Output":"[signal SIGSEGV: segmentation violation code=0x2 addr=0x0 pc=0x1028f2cb4]\n"}
+{"Time":"2027-01-01T06:00:23.00678+01:00","Action":"fail","Package":"w/a","Test":"TestA","Elapsed":0}
+{"Time":"2027-01-01T06:00:23.006789+01:00","Action":"output","Package":"w/a","Output":"FAIL\tw/a\t0.062s\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.006797+01:00","Action":"fail","Package":"w/a","Elapsed":0.062}
+{"Time":"2027-01-01T06:00:23.059089+01:00","Action":"start","Package":"w/b"}
+{"Time":"2027-01-01T06:00:23.117246+01:00","Action":"run","Package":"w/b","Test":"TestB"}
+{"Time":"2027-01-01T06:00:23.117285+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"=== RUN   TestB\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.117298+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"    w_test.go:12: no\n","OutputType":"error"}
+{"Time":"2027-01-01T06:00:23.117316+01:00","Action":"output","Package":"w/b","Test":"TestB","Output":"--- FAIL: TestB (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.11732+01:00","Action":"fail","Package":"w/b","Test":"TestB","Elapsed":0}
+{"Time":"2027-01-01T06:00:23.117322+01:00","Action":"output","Package":"w/b","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.117567+01:00","Action":"output","Package":"w/b","Output":"FAIL\tw/b\t0.058s\n","OutputType":"frame"}
+{"Time":"2027-01-01T06:00:23.117573+01:00","Action":"fail","Package":"w/b","Elapsed":0.058}

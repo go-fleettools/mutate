@@ -119,7 +119,8 @@ func TestClassifyCorners(t *testing.T) {
 		{"plain: a panic with a trace and no assertion", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\nFAIL\n", false, caughtByPanic},
 		{"plain: red and nothing to point at", "FAIL\tx\t0.1s\nFAIL\n", false, caught},
 		{"plain: a panic outside any test", trace + "FAIL\tx\t0.1s\nFAIL\n", false, caughtByPanic},
-		{"plain: panic: with no trace is only text", "--- FAIL: TestA (0.00s)\npanic: boom\nFAIL\tx\t0.1s\nFAIL\n", false, caught},
+		{"plain: panic: with no trace is only text", "--- FAIL: TestA (0.00s)\npanic: boom\nFAIL\nFAIL\tx\t0.1s\nFAIL\n", false, caught},
+		{"plain: panic: with no trace and no end of the binary", "--- FAIL: TestA (0.00s)\npanic: boom\nFAIL\tx\t0.1s\nFAIL\n", false, caughtByPanic},
 		{"plain: another test's assertion", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n--- FAIL: TestB (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", false, caught},
 		{"plain: the test that panicked printed it", "--- FAIL: TestA (0.00s)\n    x_test.go:7: bad\n" + trace + "FAIL\tx\t0.1s\n", false, caughtByPanic},
 		{"plain: a panic message of twenty lines", "--- FAIL: TestA (0.00s)\npanic: " + long + "\ngoroutine 7 [running]:\nFAIL\tx\t0.1s\n", false, caughtByPanic},
@@ -145,10 +146,11 @@ func TestClassifyCorners(t *testing.T) {
 			"=== RUN   TestP\n    a_test.go:5: logged by a green package\n--- PASS: TestP (0.00s)\nok  \ta\t0.1s\n--- FAIL: TestP (0.00s)\n" + trace + "FAIL\tb\t0.1s\n", false, caughtByPanic},
 
 		// The trace header is a goroutine line with a state in brackets, ending ]:.
-		{"header: no bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7\nFAIL\tx\t0.1s\n", false, caught},
-		{"header: not a goroutine line", "--- FAIL: TestA (0.00s)\npanic: boom\nother [running]:\nFAIL\tx\t0.1s\n", false, caught},
-		{"header: no colon", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [running]\nFAIL\tx\t0.1s\n", false, caught},
-		{"header: a state without its opening bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 running]:\nFAIL\tx\t0.1s\n", false, caught},
+		// The binary reached its end, so only a header can make these a crash.
+		{"header: no bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7\nFAIL\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: not a goroutine line", "--- FAIL: TestA (0.00s)\npanic: boom\nother [running]:\nFAIL\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: no colon", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [running]\nFAIL\nFAIL\tx\t0.1s\n", false, caught},
+		{"header: a state without its opening bracket", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 running]:\nFAIL\nFAIL\tx\t0.1s\n", false, caught},
 		{"header: a goroutine state other than running", "--- FAIL: TestA (0.00s)\npanic: boom\ngoroutine 7 [chan receive]:\nFAIL\tx\t0.1s\n", false, caughtByPanic},
 
 		{"json: no event answers, the text does", "--- FAIL: TestA (0.00s)\n" + trace + "FAIL\tx\t0.1s\n", true, caughtByPanic},

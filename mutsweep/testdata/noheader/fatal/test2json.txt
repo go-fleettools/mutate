@@ -1,0 +1,4 @@
+=== RUN   TestA
+fatal error: sync: unlock of unlocked mutex
+FAIL	w	0.061s
+FAIL

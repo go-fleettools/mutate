@@ -1,0 +1,7 @@
+{"Time":"2027-01-01T03:14:58.841147+01:00","Action":"start","Package":"w/fatal"}
+{"Time":"2027-01-01T03:14:58.900565+01:00","Action":"run","Package":"w/fatal","Test":"TestA"}
+{"Time":"2027-01-01T03:14:58.900621+01:00","Action":"output","Package":"w/fatal","Test":"TestA","Output":"=== RUN   TestA\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:58.900646+01:00","Action":"output","Package":"w/fatal","Test":"TestA","Output":"fatal error: sync: unlock of unlocked mutex\n"}
+{"Time":"2027-01-01T03:14:58.903875+01:00","Action":"output","Package":"w/fatal","Test":"TestA","Output":"exit status 2\n"}
+{"Time":"2027-01-01T03:14:58.9039+01:00","Action":"output","Package":"w/fatal","Output":"FAIL\tw/fatal\t0.063s\n","OutputType":"frame"}
+{"Time":"2027-01-01T03:14:58.903911+01:00","Action":"fail","Package":"w/fatal","Elapsed":0.063}

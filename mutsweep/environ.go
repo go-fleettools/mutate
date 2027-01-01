@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/go-fleettools/mutate/internal/exitset"
 )
 
 // ⛔ A FULL DISK IS NOT A MUTANT THAT DID NOT COMPILE.
@@ -64,7 +66,7 @@ var environmentSigns = []string{
 // into an abort because of it; so a line that is indented, a test marker, or a
 // `go test -json` event other than build output is skipped.
 func environmentCause(out string) string {
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range strings.Split(exitset.Unmark(out), "\n") {
 		if !toolchainCouldHaveWritten(line) {
 			continue
 		}

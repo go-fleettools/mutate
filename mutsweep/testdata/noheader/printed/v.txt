@@ -1,0 +1,7 @@
+=== RUN   TestA
+panic: only words
+    w_test.go:14: no
+--- FAIL: TestA (0.00s)
+FAIL
+exit status 1
+FAIL	w/printed	0.061s
