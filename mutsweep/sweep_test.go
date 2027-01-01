@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -481,16 +482,18 @@ func TestARestoreOfLastResortThatCannotWriteSaysSo(t *testing.T) {
 }
 
 // buildStubborn compiles a stand-in for mutate that applies the replacement,
-// refuses to be asked to stop, and then sleeps.
-func buildStubborn(t *testing.T) string {
+// refuses to be asked to stop, and then sleeps. It first creates the files named
+// by leaves beside the source, as a restore killed before its rename would.
+func buildStubborn(t *testing.T, leaves ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	const prog = `package main
+	prog := `package main
 
 import (
 	"flag"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -503,6 +506,11 @@ func main() {
 	flag.String("name", "", "")
 	flag.Bool("echo", false, "")
 	flag.Parse()
+	for _, name := range ` + fmt.Sprintf("%#v", append([]string{}, leaves...)) + ` {
+		at := filepath.Join(filepath.Dir(*file), name)
+		_ = os.MkdirAll(filepath.Dir(at), 0o755)
+		_ = os.WriteFile(at, nil, 0o600)
+	}
 	b, err := os.ReadFile(*file)
 	if err != nil {
 		os.Exit(2)

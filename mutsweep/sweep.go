@@ -347,7 +347,7 @@ func judgeMaybeProbe(g guard, r result) (result, bool) {
 	return r, true
 }
 
-func oneMutation(cfg config, g guard, cmd []string) result {
+func oneMutation(cfg config, g guard, cmd []string) (answer result) {
 	// The zero value must be safe: a config built by hand with no run-in once
 	// ran the command in THIS tool's directory, where `go test ./...` is this
 	// tool's own suite, and the mutant was reported HUNG after two minutes of
@@ -396,6 +396,13 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		return result{guard: g, verdict: envFail, note: fmt.Sprintf("cannot read %s: %v", path, readErr)}
 	}
 
+	held, heldErr := tempsOf(path)
+	defer func() {
+		if answer.verdict == restoreFail {
+			answer.note += leftTemps(path, held, heldErr)
+		}
+	}()
+
 	start := time.Now()
 	c := exec.Command(cfg.mutate, argv...)
 	c.Env = append(os.Environ(), active+"=1")
@@ -443,6 +450,14 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		r.verdict, r.note = hung, fmt.Sprintf("no answer in %v", cfg.timeout)
 		if restoreErr != nil {
 			r.note += "; " + restoreErr.Error()
+		}
+		// Only here, where this sweep did the killing: a mutate that ended by itself
+		// removed its own temp file. One killed by something else (the kernel, out
+		// of memory) is not cleaned up after: the next sweep names its temp file
+		// and refuses to start.
+		if dropErr := dropNewTemps(path, held, heldErr); dropErr != nil {
+			// A note is one line; joined errors are one per line.
+			r.note += "; " + strings.ReplaceAll(dropErr.Error(), "\n", "; ")
 		}
 	case err == nil:
 		var by how
