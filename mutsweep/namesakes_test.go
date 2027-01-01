@@ -207,6 +207,10 @@ func TestAPackageThatCannotBeReadIsNoAbsence(t *testing.T) {
 	if _, err := tr.packageGraph("p", true); err == nil {
 		t.Error("a file that does not parse was read as one that defines nothing")
 	}
+	// The helper itself answers without a call, yet its package has to be read.
+	if _, err := tr.silent(map[string]*callGraph{}, refs[2:3], []string{"p/b.go\x00G"}, true); err == nil {
+		t.Fatal("the helper of a package that does not parse answered")
+	}
 	if _, err := tr.silent(map[string]*callGraph{}, refs, []string{"p/b.go\x00G"}, true); err == nil {
 		t.Error("a package that does not parse was asked and answered")
 	}
