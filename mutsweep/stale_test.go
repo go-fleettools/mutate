@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +78,87 @@ func TestAKilledMutationLeavesNoTempFile(t *testing.T) {
 		t.Fatalf("verdict %q (%s), want %q", got.verdict, got.note, hung)
 	}
 	noTemps(t, dir)
+	intact(t, dir)
+}
+
+// A mutate shot in the middle of its restore cannot remove its own temp file.
+// The sweep removes that one, and no other: not one that was there before the
+// mutant, not one of another source file.
+func TestATempFileOfAShotRestoreIsRemoved(t *testing.T) {
+	dir, g := hangFixture(t)
+	const earlier, shot, other = ".x.go.atomicwrite-5", ".x.go.atomicwrite-77", ".y.go.atomicwrite-78"
+	write(t, dir, earlier, "there before the mutant")
+	// 10 s, not 2: the stand-in must have started before the deadline.
+	got := one(config{dir: dir, timeout: 10 * time.Second, mutate: buildStubborn(t, shot, other)}, g, []string{"true"})
+	if got.verdict != hung {
+		t.Fatalf("verdict %q (%s), want %q", got.verdict, got.note, hung)
+	}
+	left, err := staleTemps(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(dir, earlier), filepath.Join(dir, other)}
+	if !slices.Equal(left, want) {
+		t.Fatalf("temp files left: %v, want %v", left, want)
+	}
+	intact(t, dir)
+}
+
+func TestTempsOfOneSourceFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.go")
+	for _, name := range []string{"x.go", ".x.go.atomicwrite-12", ".x.go.atomicwrite-", ".x.go.atomicwrite-1a",
+		"x.go.atomicwrite-1", ".ax.go.atomicwrite-1", ".x.go.atomicwrite-1.atomicwrite-2"} {
+		write(t, dir, name, "")
+	}
+	got, err := tempsOf(path)
+	if want := []string{filepath.Join(dir, ".x.go.atomicwrite-12")}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("tempsOf = %v, %v, want %v", got, err, want)
+	}
+}
+
+// What could not be listed or removed is said, and a listing that failed before
+// the mutant removes nothing: every file would look new.
+func TestATempFileThatCannotBeRemovedIsReported(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.go")
+	temp := filepath.Join(dir, ".x.go.atomicwrite-1")
+	write(t, dir, filepath.Base(temp), "")
+
+	boom := errors.New("not listed")
+	if err := dropNewTemps(path, nil, boom); !errors.Is(err, boom) {
+		t.Errorf("err = %v, want the listing's error", err)
+	}
+	if _, err := os.Stat(temp); err != nil {
+		t.Errorf("a file was removed without knowing whether it is new: %v", err)
+	}
+	if err := dropNewTemps(filepath.Join(dir, "absent", "x.go"), nil, nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want the second listing's error", err)
+	}
+
+	// A directory that is not empty cannot be removed, on every platform.
+	stuck := filepath.Join(dir, ".x.go.atomicwrite-2")
+	if err := os.Mkdir(stuck, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, stuck, "keep", "")
+	err := dropNewTemps(path, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), stuck) {
+		t.Errorf("err = %v, want it to name %s", err, stuck)
+	}
+	if _, err := os.Stat(temp); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the other temp file was not removed: %v", err)
+	}
+}
+
+// The note of a hung mutant says what was left behind.
+func TestAHungNoteNamesATempFileLeftBehind(t *testing.T) {
+	dir, g := hangFixture(t)
+	const stuck = ".x.go.atomicwrite-9"
+	got := one(config{dir: dir, timeout: 10 * time.Second, mutate: buildStubborn(t, stuck+"/keep")}, g, []string{"true"})
+	if got.verdict != hung || !strings.Contains(got.note, stuck) {
+		t.Fatalf("verdict %q (%s), want %q and a note naming %s", got.verdict, got.note, hung, stuck)
+	}
 	intact(t, dir)
 }
 

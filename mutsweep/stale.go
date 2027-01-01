@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -54,6 +57,41 @@ func isAtomicTemp(name string) bool {
 	}
 	i := strings.LastIndex(name, ".atomicwrite-")
 	return i > 0 && i+len(".atomicwrite-") < len(name)
+}
+
+// tempsOf lists the atomicwrite temp files of ONE source file, beside it.
+func tempsOf(path string) ([]string, error) {
+	dir := filepath.Dir(path)
+	entries, err := os.ReadDir(dir)
+	var found []string
+	for _, e := range entries {
+		n, ok := strings.CutPrefix(e.Name(), "."+filepath.Base(path)+".atomicwrite-")
+		if ok && n != "" && strings.Trim(n, "0123456789") == "" {
+			found = append(found, filepath.Join(dir, e.Name()))
+		}
+	}
+	return found, err
+}
+
+// dropNewTemps removes the temp files of path that are not in held, which is
+// what tempsOf answered before the mutant started.
+//
+// A mutate killed outright between its temp file and the rename cannot remove
+// it, and the next sweep of the tree is then refused. Called only once that
+// mutate is dead, so nothing is about to rename what is removed here. The temp
+// files of other source files are not this mutant's and stay.
+func dropNewTemps(path string, held []string, heldErr error) error {
+	if heldErr != nil {
+		return fmt.Errorf("the temp files of %s were not listed before the mutant, none removed: %w", path, heldErr)
+	}
+	now, err := tempsOf(path)
+	errs := []error{err}
+	for _, p := range now {
+		if !slices.Contains(held, p) {
+			errs = append(errs, os.Remove(p))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // refuseStale is the gate: nil when the tree holds no stale temp file.

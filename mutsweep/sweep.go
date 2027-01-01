@@ -396,6 +396,8 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		return result{guard: g, verdict: envFail, note: fmt.Sprintf("cannot read %s: %v", path, readErr)}
 	}
 
+	held, heldErr := tempsOf(path)
+
 	start := time.Now()
 	c := exec.Command(cfg.mutate, argv...)
 	c.Env = append(os.Environ(), active+"=1")
@@ -443,6 +445,10 @@ func oneMutation(cfg config, g guard, cmd []string) result {
 		r.verdict, r.note = hung, fmt.Sprintf("no answer in %v", cfg.timeout)
 		if restoreErr != nil {
 			r.note += "; " + restoreErr.Error()
+		}
+		// Only here: a mutate that ended by itself removed its own temp file.
+		if dropErr := dropNewTemps(path, held, heldErr); dropErr != nil {
+			r.note += "; temp file left behind: " + dropErr.Error()
 		}
 	case err == nil:
 		var by how

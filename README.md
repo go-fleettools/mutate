@@ -707,7 +707,9 @@ a `.<name>.atomicwrite-<n>` temp file beside it and renames it over the
 original. A sweep killed between the two leaves that file in your tree, where
 `git add -A` commits it (go-fde/veracrypt v0.8.0 shipped one). A sweep now
 looks under `-dir` and `-run-in` (not `.git`) before touching anything, names
-every such file and exits 2; delete them and run again.
+every such file and exits 2; delete them and run again. When it is `mutate`
+that the sweep had to kill, after a mutant ran past `-timeout`, the sweep
+removes the temp file that mutant left beside its source itself.
 
 **Report a guard it could not address.** Two guards in one file often have
 identical text, and `mutate` rightly refuses an ambiguous replacement. Each
