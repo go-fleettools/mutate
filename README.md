@@ -556,6 +556,10 @@ So can a stream damaged in one of these ways:
 - events with no `Time` field behind a prefix such as `h|`;
 - the start of the stream lost up to and including the `panic:` event.
 
+In the safe direction, under `-v=test2json` with a goroutine header, a crash in
+one package outweighs an assertion in another, and a passing test's stack dump at
+column 0 may read as a PANIC.
+
 ⚠ Before this rule, events were read only when the command was literally
 `go test` with `-json`. A sweep made with `-json` behind a wrapper (`offload test`,
 a script, `make`) may hold `caught` verdicts that were panics: sweep those
