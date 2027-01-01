@@ -88,7 +88,8 @@ func C(n int) { Gen(n) }
 // The checker reads no import, so it types no argument whose type another package
 // declares. A variable is no constant all the same: the call is a call. What names no
 // variable (an imported constant), or takes one for its type alone (len, cap,
-// unsafe.Sizeof of an array of an imported type), stays a constant.
+// unsafe.Sizeof), stays a constant: of a type nobody read, it may be one. A function
+// of this package that bears one of those names takes its argument for its value.
 func TestCallEdgesFollowAnArgumentOfAnImportedType(t *testing.T) {
 	const src = `package g
 
@@ -117,16 +118,22 @@ func Cap(a [3]ast.Node) bool { return size((cap)(a)) }
 func Size(n ast.Node) bool  { return size(int(unsafe.Sizeof(n))) }
 func LenOf(s *ast.BlockStmt) bool { return size(len(s.List)) }
 func CapOf(s *ast.BlockStmt) bool { return size(cap(s.List)) }
+
+func Sizeof(n ast.Node) ast.Node { return n }
+func Own(n ast.Node) bool        { return panics(ast.Node(Sizeof(n))) }
+func Shadow(s *ast.BlockStmt) bool {
+	len := func(n ast.Node) ast.Node { return n }
+	return panics(len(s))
+}
+func Word(n ast.Node, unsafe *ast.IfStmt) bool { return panics(unsafe.Body.At(n)) }
 `
 	got := edgesOf(map[string]string{"a.go": src})
-	for _, caller := range []string{"Param", "Field", "Deep", "Paren", "Among"} {
+	for _, caller := range []string{"Param", "Field", "Deep", "Paren", "Among", "Shadow", "Word"} {
 		wantEdges(t, got, k("a.go", caller), k("a.go", "panics"))
 	}
 	wantEdges(t, got, k("a.go", "Method"), k("a.go", "W.text"))
-	for _, caller := range []string{"LenOf", "CapOf"} {
-		wantEdges(t, got, k("a.go", caller), k("a.go", "size"))
-	}
-	for _, caller := range []string{"Imported", "Nil", "Len", "Cap", "Size"} {
+	wantEdges(t, got, k("a.go", "Own"), k("a.go", "Sizeof"), k("a.go", "panics"))
+	for _, caller := range []string{"Imported", "Nil", "Len", "Cap", "Size", "LenOf", "CapOf"} {
 		wantEdges(t, got, k("a.go", caller))
 	}
 }

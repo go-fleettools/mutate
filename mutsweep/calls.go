@@ -674,21 +674,17 @@ func allConstant(info *types.Info, args []ast.Expr) bool {
 	return true
 }
 
-// namesVar says e names a variable, so that its value is no constant: the spec
-// builds a constant expression out of constants alone, whatever the types. Its
-// exceptions take an operand for its type, not its value: the functions of unsafe,
-// whose operands are not read, and len and cap of an array. The checker types those
-// two itself for an array written here, so one it could not type is of a value whose
-// own type is another package's, nearly always a slice: a variable's.
+// namesVar says e, which the checker could not type, names a variable whose value it
+// takes, so that its own is no constant: the spec builds a constant expression out of
+// constants alone, whatever the types. Its exceptions take an operand for its type
+// (ofTypeAlone), and what those name is not counted.
 func namesVar(info *types.Info, e ast.Expr) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if f, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok {
-				if id, ok := f.X.(*ast.Ident); ok && id.Name == "unsafe" {
-					return false
-				}
+			if ofTypeAlone(info, x.Fun) {
+				return false
 			}
 		case *ast.Ident:
 			_, isVar := info.Uses[x].(*types.Var)
@@ -697,6 +693,29 @@ func namesVar(info *types.Info, e ast.Expr) bool {
 		return !found
 	})
 	return found
+}
+
+// ofTypeAlone says a call of fun may be a constant whatever variable it is handed:
+// len and cap, constants of an array, and the functions of unsafe. Where the checker
+// could not read the operand's type, nothing tells an array (whose length may be
+// another package's) from a slice, so the call is not known to be a variable's. The
+// package is the one the import names, not the word written; imported under no name
+// (a dot import), its functions resolve to nothing.
+func ofTypeAlone(info *types.Info, fun ast.Expr) bool {
+	switch f := ast.Unparen(fun).(type) {
+	case *ast.SelectorExpr:
+		x, _ := f.X.(*ast.Ident) // nil if it is not a name: Uses[nil] holds nothing
+		pkg, ok := info.Uses[x].(*types.PkgName)
+		return ok && pkg.Imported().Path() == "unsafe"
+	case *ast.Ident:
+		switch f.Name {
+		case "len", "cap", "Sizeof", "Alignof", "Offsetof":
+			obj := info.Uses[f]
+			_, builtin := obj.(*types.Builtin)
+			return builtin || obj == nil
+		}
+	}
+	return false
 }
 
 // callEdges is, for the files of one directory (repo-relative path -> bytes), the
