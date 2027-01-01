@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -303,25 +304,26 @@ func TestTheZeroInPlaceOfAMaybeZeroDefaultIsJudgedBeforeTheDeletion(t *testing.T
 	t.Setenv("STUB_EXIT", "7")
 	t.Setenv("STUB_OUT", "something unexpected\n")
 	got = one(cfg, g, []string{"true"})
-	if got.verdict != noVerdict || !strings.Contains(got.note, "gave "+string(unread)) || got.guard.maybeTo != "maybe-to" || got.mfrom != "maybe-from" {
-		t.Errorf("an unread status is no proof: verdict %q, note %q, mutation %q, guard %+v", got.verdict, got.note, got.mfrom, got.guard)
+	if got.verdict != unread || strings.Contains(got.note, "NOT JUDGED") || got.guard.maybeTo != "maybe-to" || got.mfrom != "maybe-from" {
+		t.Errorf("an unread status is not kept: verdict %q, note %q, mutation %q, guard %+v", got.verdict, got.note, got.mfrom, got.guard)
 	}
 }
 
-// Only a kill by an assertion is kept: every other answer of the zero probe is NOT JUDGED
-// with the remedy and the name of the verdict, and a verdict this code does not know yet
-// is one of them. A build error is the one answer that goes on to the deletion.
+// Of the verdicts on the guard only a kill by an assertion is kept: every other one is NOT
+// JUDGED with the remedy and the name of the verdict, and a verdict this code does not know
+// yet is one of them. A build error is the one answer that goes on to the deletion.
 func TestOnlyAKillByAnAssertionIsKeptFromTheZeroOfAMaybeZeroDefault(t *testing.T) {
 	g := guard{remedy: "spell the zero"}
-	for _, v := range []verdict{survived, caughtByPanic, hung, unread, unrun, noVerdict, "a verdict of the future"} {
+	for _, v := range []verdict{survived, caughtByPanic, hung, noVerdict, "a verdict of the future"} {
 		got, final := judgeMaybeProbe(g, result{verdict: v, note: "the note"})
 		want := "NOT JUDGED: spell the zero (the zero value in place of its default gave " + string(v) + ": the note)"
 		if !final || got.verdict != noVerdict || got.note != want {
 			t.Errorf("%q: final %v, verdict %q, note %q, want NOT JUDGED %q", v, final, got.verdict, got.note, want)
 		}
 	}
-	// The last two are no verdict on the guard: they stop the sweep, so they must reach it.
-	for _, v := range []verdict{caught, restoreFail, envFail} {
+	// The last four are no verdict on the guard: two stop the sweep and two keep it from
+	// filing a record, so they must reach it.
+	for _, v := range []verdict{caught, restoreFail, envFail, unread, unrun} {
 		if got, final := judgeMaybeProbe(g, result{verdict: v, note: "n"}); !final || got.verdict != v || got.note != "n" {
 			t.Errorf("%q is changed: %v %+v", v, final, got)
 		}
@@ -357,6 +359,58 @@ func TestAFailureDuringTheZeroProbeStopsTheSweep(t *testing.T) {
 			}
 			if !strings.Contains(errOut.String(), "STOPPED at 1/2") {
 				t.Errorf("stderr does not say where it stopped:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
+// A probe whose command gave no answer leaves the sweep incomplete, as any other mutant
+// does: it answers 5 (1 when mutate could not be started) and files no record.
+func TestAZeroProbeWithoutAnAnswerFilesNoRecord(t *testing.T) {
+	stub := stubMutate(t)
+	for _, tt := range []struct {
+		name, exit, out string
+		want            int
+	}{
+		{"unread", "7", "something unexpected\n", exitUnread},
+		{"never started", "", "", 1},
+		// The control: a survivor of the same probe is NOT JUDGED, and that is on record.
+		{"survived", "1", "", 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			records := t.TempDir()
+			t.Setenv(recordsEnv, records)
+			t.Setenv("STUB_EXIT", tt.exit)
+			t.Setenv("STUB_OUT", tt.out)
+			dir := t.TempDir()
+			write(t, dir, "x.go", oneGuard)
+			gs := oneGuardOf(t, dir)
+			gs[0].mustJudge, gs[0].remedy = true, "spell the zero"
+			gs[0].maybeFrom, gs[0].maybeTo = gs[0].from, "/* zero */"
+			cfg := config{dir: dir, timeout: time.Minute, mutate: stub}
+			var out, errOut strings.Builder
+			var code int
+			if tt.exit == "" {
+				// A mutate that cannot be started is refused before the first mutant, so the
+				// probe's answer is handed to what reads it.
+				cfg.mutate = filepath.Join(dir, "no-such-mutate")
+				rs := []result{one(cfg, gs[0], []string{"go", "version"})}
+				code = report(rs, cfg.timeout, &out, &errOut)
+				if err := writeRecords(cfg, rs, &errOut); err == nil {
+					t.Error("a record was filed for a probe that never ran")
+				}
+			} else {
+				code = sweep(cfg, gs, []string{"go", "version"}, &out, &errOut)
+			}
+			if code != tt.want {
+				t.Errorf("exit %d, want %d\nstdout:\n%s\nstderr:\n%s", code, tt.want, out.String(), errOut.String())
+			}
+			filed, err := filepath.Glob(filepath.Join(records, "*.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := tt.name == "survived"; (len(filed) > 0) != want {
+				t.Errorf("records filed: %v, want one: %v\nstderr:\n%s", filed, want, errOut.String())
 			}
 		})
 	}

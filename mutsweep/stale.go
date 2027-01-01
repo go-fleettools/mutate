@@ -26,7 +26,7 @@ func staleTemps(roots ...string) ([]string, error) {
 		if root == "" {
 			continue
 		}
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		err := shown(filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -41,7 +41,7 @@ func staleTemps(roots ...string) ([]string, error) {
 				found = append(found, path)
 			}
 			return nil
-		})
+		}))
 		if err != nil {
 			return nil, err
 		}
@@ -130,6 +130,9 @@ func refuseStale(cfg config) error {
 	}
 	if len(found) == 0 {
 		return nil
+	}
+	for i, p := range found {
+		found[i] = visible(p)
 	}
 	return fmt.Errorf("%d stale atomicwrite temp file(s) in the tree, left by a sweep that did not finish "+
 		"(or one still running here); inspect and delete them, then run again:\n  %s",

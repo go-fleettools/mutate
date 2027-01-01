@@ -134,6 +134,7 @@ func checkFreeSpace(cfg config) error {
 		if err != nil {
 			continue
 		}
+		dir := visible(dir) // printed from here on
 		if free < want {
 			return fmt.Errorf("only %d MiB free on the file system of %s, under the %d MiB -min-free-mb threshold: "+
 				"a build that cannot write its cache reads as a mutant that does not compile, so no verdict would mean anything",
@@ -183,7 +184,7 @@ func (s snapshot) leftMutated() []string {
 // abort says why a sweep stopped, and what it left behind, and returns its exit
 // code. The record is never filed: it would certify a sweep that did not run.
 func abort(r result, done, total int, snap snapshot, stderr io.Writer) int {
-	fmt.Fprintf(stderr, "\nmutsweep: STOPPED at %d/%d, %s:%d -- %s: %s\n", done, total, r.file, r.line, r.verdict, r.note)
+	fmt.Fprintf(stderr, "\nmutsweep: STOPPED at %d/%d, %s:%d -- %s: %s\n", done, total, visible(r.file), r.line, r.verdict, r.note)
 	if r.verdict == restoreFail {
 		fmt.Fprintln(stderr, "mutsweep: these files may still hold a deliberate defect; restore them (git diff, git checkout -- <file>) BEFORE anything else:")
 	} else {
@@ -191,7 +192,7 @@ func abort(r result, done, total int, snap snapshot, stderr io.Writer) int {
 	}
 	left := snap.leftMutated()
 	for _, p := range left {
-		fmt.Fprintf(stderr, "mutsweep: LEFT MUTATED: %s\n", p)
+		fmt.Fprintf(stderr, "mutsweep: LEFT MUTATED: %s\n", visible(p))
 	}
 	if len(left) == 0 {
 		fmt.Fprintln(stderr, "mutsweep: every file the sweep touches holds its original bytes")

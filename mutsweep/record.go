@@ -310,7 +310,7 @@ func writeRecords(cfg config, results []result, stderr io.Writer) error {
 		}
 		if !ok {
 			fmt.Fprintf(stderr, "mutsweep: %s had no record at this content; filed one for the %d "+
-				"line(s) asked about, which is not a sweep of the file\n", p, len(rs))
+				"line(s) asked about, which is not a sweep of the file\n", visible(p), len(rs))
 			rec = record{SHA256: key, File: p}
 		}
 		rerun := map[int]result{}
