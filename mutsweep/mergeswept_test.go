@@ -11,6 +11,8 @@ func TestMergeSweptSaysOneRemovalOnceWithWhereItWent(t *testing.T) {
 	other := spot{file: "a.go", fn: "k", line: 9}
 	why, late := plain, plain
 	why.kept, late.kept = "the first reason", "a later reason"
+	both := plain
+	both.kept = "the first reason; a later reason"
 
 	cases := []struct {
 		name        string
@@ -22,7 +24,8 @@ func TestMergeSweptSaysOneRemovalOnceWithWhereItWent(t *testing.T) {
 		{"the sweep does not know where", []removal{where}, []removal{plain}, []removal{where}},
 		{"a refusal only the sweep says", nil, []removal{where}, []removal{where}},
 		{"only the sweep knows why it was kept", []removal{plain}, []removal{why}, []removal{why}},
-		{"a reason already there is not overwritten", []removal{why}, []removal{late}, []removal{why}},
+		{"a later reason is said after the one already there", []removal{why}, []removal{late}, []removal{both}},
+		{"the same reason is said once", []removal{why}, []removal{why}, []removal{why}},
 		{"a new refusal brings its own reason", nil, []removal{why}, []removal{why}},
 	}
 	for _, c := range cases {
