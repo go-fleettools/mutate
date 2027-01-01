@@ -368,6 +368,14 @@ func refOf(file, key string) funcRef {
 	return funcRef{file, strings.TrimSuffix(strings.TrimSuffix(key, name), "."), name}
 }
 
+// key is the function key ("file\x00funcKey") refOf made r from.
+func (r funcRef) key() string {
+	if r.recv == "" {
+		return r.file + "\x00" + r.name
+	}
+	return r.file + "\x00" + r.recv + "." + r.name
+}
+
 func (r funcRef) String() string {
 	if r.recv == "" {
 		return r.file + ":" + r.name
@@ -451,10 +459,34 @@ func (t *trees) standing(reads *headRead, names []string) (s survival) {
 }
 
 // funcGone looks in the head for the function fn ("file\x00key") of the tree old,
-// under any name moves gave it, and for anything new that could be it (heirs). h
-// holds the head and the base.
+// under any name moves gave it, for anything new that could be it (heirs), and, when
+// there is neither, for what still names it (stillNamed). h holds the head and the base.
 func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) (s survival) {
 	names := aliases(moves, fn)
+	if s = t.declared(h, old, names); !s.gone() {
+		return s
+	}
+	on, err := t.heldOn(old, names)
+	if err != nil {
+		s.unread = err.Error()
+		return s
+	}
+	key := fmt.Sprint(old, "\x01", strings.Join(names, "\x01"), on)
+	n, read := h.named[key]
+	if !read {
+		n.why, n.err = t.stillNamed(h, old, names, on)
+		h.named[key] = n
+	}
+	if n.err != nil {
+		s.unread = n.err.Error()
+	}
+	s.named = n.why
+	return s
+}
+
+// declared is what the head declares that may be the function of the tree old known
+// by names ("file\x00key"): the function where it was, and the arrivals (heirs).
+func (t *trees) declared(h *headRead, old string, names []string) (s survival) {
 	if !t.absentUnder(h, names) {
 		s = t.standing(h, names)
 	}
@@ -477,24 +509,6 @@ func (t *trees) funcGone(h *headRead, old string, moves [][2]string, fn string) 
 		}
 	}
 	s.renamed = renamed
-	if !s.gone() {
-		return s
-	}
-	on, err := t.heldOn(old, names)
-	if err != nil {
-		s.unread = err.Error()
-		return s
-	}
-	key := fmt.Sprint(old, "\x01", strings.Join(names, "\x01"), on)
-	n, read := h.named[key]
-	if !read {
-		n.why, n.err = t.stillNamed(h, old, names, on)
-		h.named[key] = n
-	}
-	if n.err != nil {
-		s.unread = n.err.Error()
-	}
-	s.named = n.why
 	return s
 }
 

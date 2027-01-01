@@ -1045,7 +1045,9 @@ are no part of it.
   stand for it: not in another function, not in a file the build leaves out
   (`//go:build ignore`, a foreign `_GOOS` suffix, a tag nobody sets), not in a
   file built on fewer platforms. A function that moves whole, under another name
-  or into another file built at least where the old one was, keeps its guards.
+  or into another file built at least where the old one was, keeps its guards. A
+  function the package still declares, in any of its files, has not moved under
+  another name.
 * It is **answered** only by a guard the head gained since, with the same
   condition or the same body, that a sweep of the head's own bytes holds (a body
   extended, a condition tightened, and swept again), or, when the push edited a
