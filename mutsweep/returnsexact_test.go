@@ -25,8 +25,9 @@ const (
 )
 
 // What the hook says of a guard whose condition is still asked, by a body no sweep holds.
+// rxChain files every guard as a survivor.
 const (
-	rxChanged    = "  (its returned value or error changed)"
+	rxChanged    = "  (its returned value or error changed)" + huNotCaught
 	rxErrChanged = "n.go:Run  if err != nil" + rxChanged
 )
 
@@ -80,10 +81,10 @@ func TestAGuardThatKeepsOnlyItsZeroReturnIsNotTheReturnItWas(t *testing.T) {
 // it with; naming only the inner one let one trailer for it carry the outer loss.
 func TestANestedLossNamesTheOuterGuardToo(t *testing.T) {
 	work, v := rxChain(t, rxTwoRets, rxNilOnly)
-	rxRefused(t, work, v, rxErrChanged, "n.go:Run  if x > 0")
+	rxRefused(t, work, v, rxErrChanged, "n.go:Run  if x > 0"+huNotCaught)
 	work, v = rxChain(t, rxTwoRets, rxInner)
 	// The outer block no longer ends in a return: it is no guard, and is lost outright.
-	rxRefused(t, work, v, "n.go:Run  if err != nil")
+	rxRefused(t, work, v, "n.go:Run  if err != nil"+huNotCaught)
 }
 
 // F3-d: the base holding a weak copy of the condition in that function must not

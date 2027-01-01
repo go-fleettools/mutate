@@ -73,10 +73,13 @@ func TestADraftGuardIsReplacedOnlyInTheFunctionThatLostIt(t *testing.T) {
 		}, changed},
 		"no caller": {[]map[string]string{
 			{"n.go": top + fn("One", isNil)}, {"n.go": reused},
-		}, changed},
+		}, moved + "n.go:Live" + callersChanged},
 		"no caller but itself": {[]map[string]string{
 			{"n.go": top + fn("One", "_ = One\n\t"+isNil)}, {"n.go": top + fn("Live", none) + fn("One", "_ = One\n\t"+isNeg)},
 		}, changed},
+		"itself, and the callers as they were": {[]map[string]string{
+			{"n.go": top + fn("One", "_ = One\n\t"+isNil), "c.go": calls}, {"n.go": top + fn("Live", none) + fn("One", "_ = One\n\t"+isNeg)},
+		}, ""},
 		"no caller but a test": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "n_test.go": test}, {"n.go": reused},
 		}, changed},
@@ -86,6 +89,20 @@ func TestADraftGuardIsReplacedOnlyInTheFunctionThatLostIt(t *testing.T) {
 		"one of two callers changed": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "c.go": calls, "d.go": "package g\n\nvar Also = One\n"},
 			{"n.go": reused, "c.go": live},
+		}, changed},
+		"one of two callers of the same text changed": {[]map[string]string{
+			{"n.go": top + fn("One", isNil), "b.go": "package g\n\nvar _ = One\n", "c.go": "package g\n\nvar _ = One\n"},
+			{"n.go": reused, "b.go": "package g\n\n// Said.\nvar _ = One\n", "c.go": "package g\n\nvar _ = Live\n"},
+		}, changed},
+		"one of two callers of the same text in one file gone": {[]map[string]string{
+			{"n.go": top + fn("One", isNil), "c.go": "package g\n\nvar _ = One\nvar _ = One\n"},
+			{"n.go": reused, "c.go": "package g\n\nvar _ = One\n"},
+		}, changed},
+		"the caller left in another directory": {[]map[string]string{
+			one, {"n.go": reused, "c.go": live, "p/c.go": "package g\n\nimport . \"example.com/q\"\n\nfunc Run(with *int) error { return One(with) }\n"},
+		}, changed},
+		"the caller left under another package name": {[]map[string]string{
+			one, {"n.go": "package h" + strings.TrimPrefix(reused, "package g"), "c.go": "package h" + strings.TrimPrefix(calls, "package g")},
 		}, changed},
 		"one of two calls in one file changed": {[]map[string]string{
 			{"n.go": top + fn("One", isNil), "c.go": calls + "\nvar Also = One\n"},

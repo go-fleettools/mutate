@@ -1924,7 +1924,7 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 		at             place
 		when           int    // the index of most in held
 		versions       []int  // for a guard some sweep caught, every tree that lost it
-		why            string // what kept a caught draft from being excused
+		why            string // what kept a swept draft from being excused
 	}
 	var gone []lost
 	// stays is how many copies of id the head still holds in fn on the platforms that
@@ -1941,9 +1941,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 	shas := append(commits[:len(commits):len(commits)], loose...) // of each tree of held
 	caughtDrafts := draftsCaught(l)
 	ever := map[draftCopy]bool{}
+	judgedAt := map[draftCopy]bool{} // whatever the verdict: it only words a refusal
 	for c, ok := range caughtDrafts {
+		at := draftCopy{file: c.file, fn: c.fn, cond: c.cond, body: c.body}
+		judgedAt[at] = true
 		if ok {
-			ever[draftCopy{file: c.file, fn: c.fn, cond: c.cond, body: c.body}] = true
+			ever[at] = true
 		}
 	}
 	every := state{}
@@ -1993,9 +1996,15 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 					most, lacks, when = st, n, i
 				}
 			}
+			// Said here and not where the excuse is asked: that is skipped when no sweep of
+			// the push ever caught anything.
+			why := ""
+			if !swept && lacks > 0 {
+				why = notCaught(judgedAt, every[fn][id], cond, body)
+			}
 			// None when this push never committed it, or when it is still there.
 			for k := range lacks {
-				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when, versions: versions})
+				gone = append(gone, lost{fn: fn, cond: cond, body: body, most: most, at: most[fn][id][k], when: when, versions: versions, why: why})
 			}
 		}
 	}
@@ -2111,6 +2120,12 @@ func sweptRemovals(root, base string, worktree bool) ([]removal, error) {
 							a.ok, a.why = false, other
 						}
 					}
+				} else if !a.ok {
+					// What a sweep of the head alone would not answer is said first.
+					if missing, _ := headReplaces(head, held, g.fn, id, was, plain); a.why == "" && missing != newGuardNotCaught {
+						a.why = missing
+					}
+					a.why = headUnswept(a.why, head, g.fn, holds)
 				}
 				excused[at] = a
 			}
