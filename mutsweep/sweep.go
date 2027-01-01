@@ -76,7 +76,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
-	if err := supportsEcho(cfg.mutate); err != nil {
+	if err := shown(supportsEcho(cfg.mutate)); err != nil {
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
@@ -107,9 +107,9 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 			r = one(cfg, g, cmd)
 		}
 		fmt.Fprintf(stdout, "[%d/%d] %-12s %s:%d  %s  %s\n",
-			i+1, len(guards), r.verdict, g.file, g.line, trim(g.cond, 60), r.note)
+			i+1, len(guards), r.verdict, visible(g.file), g.line, trim(g.cond, 60), r.note)
 		if r.verdict == survived {
-			r.triage = tri.triage(r)
+			r.triage = visible(tri.triage(r))
 			fmt.Fprintf(stdout, "    triage: %s\n", r.triage)
 		}
 		if r.verdict == envFail || r.verdict == restoreFail {
@@ -124,7 +124,7 @@ func sweep(cfg config, guards []guard, cmd []string, stdout, stderr io.Writer) i
 	// was deleted with the suite watching, and a boundary sweep answers a
 	// different question about the same lines.
 	if !cfg.boundary() {
-		if err := writeRecords(cfg, results, stderr); err != nil {
+		if err := shown(writeRecords(cfg, results, stderr)); err != nil {
 			// Said, and made to fail: a sweep whose record is missing is one
 			// the gate will refuse, and a clean exit here would send the reader
 			// looking for the fault in the gate.
@@ -202,6 +202,7 @@ func baseline(cfg config, cmd []string, stderr io.Writer) (time.Duration, int) {
 	start := time.Now()
 	out, err := runBounded(ctx, c)
 	took := time.Since(start)
+	err = shown(err) // a command that cannot be started is named by its path
 
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -282,9 +283,9 @@ func one(cfg config, g guard, cmd []string) result {
 	if g.maybeTo != "" {
 		// A default that may already return the zero: the zero in place of its body is
 		// run first. A kill proves a value a test asserts; a survivor says nothing (the
-		// two programs may be one), so it is NOT JUDGED, never SURVIVED. Only a kill
-		// by an assertion is kept as it is; any other answer is NOT JUDGED too, and a build
-		// error goes on to the deletion below, as before.
+		// two programs may be one), so it is NOT JUDGED, never SURVIVED. Of the verdicts on
+		// the guard only a kill by an assertion is kept as it is; a build error goes on to
+		// the deletion below, and an answer that is no verdict on it is kept (judgeMaybeProbe).
 		probe := g
 		probe.from, probe.to, probe.maybeFrom, probe.maybeTo = g.maybeFrom, g.maybeTo, "", ""
 		r := oneMutation(cfg, probe, cmd)
@@ -327,13 +328,19 @@ func one(cfg config, g guard, cmd []string) result {
 
 // judgeMaybeProbe reads the answer of the zero in place of a default that may be the
 // zero. final is false only for a build error, which goes on to the deletion. The ONE
-// answer kept as it is is a kill by an assertion (caught): any other (a survivor, a
-// PANIC of any kind -- a nil dereference in a test that asserts nothing proves no
-// value --, a hang, an unread status, or a verdict not known yet) is NOT JUDGED, so a
-// new kind of verdict fails closed.
+// verdict on the guard kept as it is is a kill by an assertion (caught): any other (a
+// survivor, a PANIC of any kind -- a nil dereference in a test that asserts nothing proves
+// no value --, a hang, or a verdict not known yet) is NOT JUDGED, so a new kind of verdict
+// fails closed.
+//
+// Four answers are no verdict on the guard, and are kept too: a restore that failed and a
+// machine that failed are what stops the sweep, and an unread status and a mutate that
+// never started are what keeps an incomplete sweep from filing a record.
 func judgeMaybeProbe(g guard, r result) (result, bool) {
 	switch r.verdict {
-	case caught:
+	case caught, restoreFail, envFail:
+		return r, true
+	case unread, unrun:
 		return r, true
 	case noBuild:
 		return r, false
@@ -344,6 +351,10 @@ func judgeMaybeProbe(g guard, r result) (result, bool) {
 }
 
 func oneMutation(cfg config, g guard, cmd []string) (answer result) {
+	// A note names paths, and a path can hold a line break or an ESC. Deferred first, so
+	// it runs last, over every note returned below.
+	defer func() { answer.note = visible(answer.note) }()
+
 	// The zero value must be safe: a config built by hand with no run-in once
 	// ran the command in THIS tool's directory, where `go test ./...` is this
 	// tool's own suite, and the mutant was reported HUNG after two minutes of
@@ -532,7 +543,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 		if r.verdict == noVerdict {
 			needed = append(needed, r)
 			notJudged = append(notJudged, r)
-			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", r.file, r.line, r.note)
+			fmt.Fprintf(stderr, "::error::%s:%d is NOT JUDGED, no mutation of it compiles: %s\n", visible(r.file), r.line, r.note)
 		}
 		if r.verdict == survived || r.verdict == hung || r.verdict == caughtByPanic {
 			needed = append(needed, r)
@@ -544,7 +555,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 			"this sweep is INCOMPLETE, is not a pass and files no record\n", counts[unread])
 		for _, r := range rs {
 			if r.verdict == unread {
-				fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n      %s\n", r.verdict, r.file, r.line, trim(r.cond, 70), r.note)
+				fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n      %s\n", r.verdict, visible(r.file), r.line, trim(r.cond, 70), r.note)
 			}
 		}
 	}
@@ -565,7 +576,7 @@ func report(rs []result, timeout time.Duration, stdout, stderr io.Writer) int {
 	sort.Slice(needed, func(i, j int) bool { return needed[i].verdict < needed[j].verdict })
 	fmt.Fprintln(stderr, "\nwhat nothing holds:")
 	for _, r := range needed {
-		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, r.file, r.line, trim(r.cond, 70))
+		fmt.Fprintf(stderr, "  %-16s %s:%d  %s\n", r.verdict, visible(r.file), r.line, trim(r.cond, 70))
 		if r.triage != "" {
 			fmt.Fprintf(stderr, "      %s\n", r.triage)
 		}
@@ -655,6 +666,20 @@ func firstBuildError(out string) string {
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	return lines[len(lines)-1]
+}
+
+// shownError is an error whose text is visible: one of the file system names a path.
+type shownError struct{ error }
+
+func (e shownError) Error() string { return visible(e.error.Error()) }
+func (e shownError) Unwrap() error { return e.error }
+
+// shown makes the text of err visible, and leaves no error as none.
+func shown(err error) error {
+	if err == nil {
+		return nil
+	}
+	return shownError{err}
 }
 
 // visible replaces every control character (C0, DEL, C1) with its escape.
@@ -910,5 +935,5 @@ func onlyList(rs []result) string {
 			at = append(at, fmt.Sprintf("%s:%d", r.file, r.line))
 		}
 	}
-	return strings.Join(at, ",")
+	return visible(strings.Join(at, ","))
 }

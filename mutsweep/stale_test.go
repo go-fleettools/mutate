@@ -215,6 +215,216 @@ func TestAFailedRestoreNamesItsTempFileAndKeepsIt(t *testing.T) {
 	}
 }
 
+// A control character in a path cannot break or redraw the note that names it.
+func TestTheNoteOfAFailedRestoreShowsAControlCharacterInAPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no control character in a file name on Windows")
+	}
+	cfg, _ := fixture(t, "restore-fail-repairable")
+	cfg.dir = filepath.Join(t.TempDir(), "a\nb\x1b[2K")
+	cfg.runIn = cfg.dir
+	if err := os.Mkdir(cfg.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, cfg.dir, "x.go", twoGuards)
+	const left = ".x.go.atomicwrite-077"
+	t.Setenv("STANDIN_LEAVES", left)
+	gs, _, err := collect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := one(cfg, gs[0], []string{"true"})
+	if got.verdict != restoreFail || strings.ContainsAny(got.note, "\n\x1b") || !strings.Contains(got.note, `a\x0ab\x1b[2K/`+left) {
+		t.Errorf("verdict %q (%q), want %q and one line naming %s", got.verdict, got.note, restoreFail, left)
+	}
+}
+
+// A path is printed as escaped text wherever a sweep stops for the machine: a source
+// that cannot be read, a full disk, and a file left mutated.
+func TestAStoppedSweepShowsAControlCharacterInAPath(t *testing.T) {
+	const shown = `a\x0ab\x1b[2K`
+	dir := filepath.Join(t.TempDir(), "a\nb\x1b[2K")
+	check := func(what, got string) {
+		t.Helper()
+		if strings.Contains(got, "\x1b") || strings.Contains(got, "a\nb") || !strings.Contains(got, shown) {
+			t.Errorf("%s: %q, want the path shown as %s", what, got, shown)
+		}
+	}
+
+	cfg, _ := fixture(t, "leaves-mutated")
+	gs, _, err := collect(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.dir, cfg.runIn = dir, dir // absent: its source cannot be read
+	g := gs[0]
+	g.dir = dir
+	got := one(cfg, g, []string{"true"})
+	if got.verdict != envFail {
+		t.Errorf("verdict %q (%q), want %q", got.verdict, got.note, envFail)
+	}
+	check("a source that cannot be read", got.note)
+
+	old := freeBytes
+	t.Cleanup(func() { freeBytes = old })
+	freeBytes = func(string) (uint64, error) { return 0, nil }
+	cfg.minFreeMB = 1
+	if err := checkFreeSpace(cfg); err == nil {
+		t.Error("a full disk was not refused")
+	} else {
+		check("a full disk", err.Error())
+	}
+
+	var stderr bytes.Buffer
+	abort(result{verdict: restoreFail}, 1, 1, snapshot{filepath.Join(dir, "x.go"): []byte("package x\n")}, &stderr)
+	check("a file left mutated", stderr.String())
+}
+
+// A source file's own name is printed as escaped text on every line that names it, and so
+// are the paths of the check that runs before the first mutant.
+func TestASweepShowsAControlCharacterInAFileName(t *testing.T) {
+	const name, shown = "a\x1b[2K\r.go", `a\x1b[2K\x0d.go`
+	check := func(what, got string) {
+		t.Helper()
+		if strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, shown) {
+			t.Errorf("%s: %q, want the file shown as %s", what, got, shown)
+		}
+	}
+	at := func(v verdict) result {
+		return result{guard: guard{file: name, line: 3, cond: "n <= 0"}, verdict: v, note: "n"}
+	}
+	var out, errOut bytes.Buffer
+
+	abort(at(envFail), 1, 2, snapshot{}, &errOut)
+	check("where the sweep stopped", errOut.String())
+
+	for _, v := range []verdict{noVerdict, unread, survived} {
+		errOut.Reset()
+		report([]result{at(v)}, time.Minute, &out, &errOut)
+		check("the report of "+string(v), errOut.String())
+	}
+	check("the hung ones to run again", onlyList([]result{at(hung)}))
+
+	out.Reset()
+	tally([]guard{at(survived).guard}, ".", "refusals", &out)
+	check("the tally", out.String())
+	out.Reset()
+	tallyDiff([]guard{at(survived).guard}, nil, config{scope: &diffScope{}}, &out)
+	check("the tally of a diff", out.String())
+
+	if runtime.GOOS == "windows" {
+		return // no control character in a file name on Windows
+	}
+	t.Setenv(recordsEnv, t.TempDir())
+	t.Setenv("STUB_EXIT", "1")
+	t.Setenv("STUB_OUT", "")
+	dir := t.TempDir()
+	write(t, dir, name, oneGuard)
+	gs := oneGuardOf(t, dir)
+	out.Reset()
+	errOut.Reset()
+	cfg := config{dir: dir, timeout: time.Minute, mutate: stubMutate(t), only: []target{{file: name, line: gs[0].line}}}
+	sweep(cfg, gs, []string{"true"}, &out, &errOut)
+	check("the line of a mutant and its triage", out.String())
+	check("the record of a few lines", errOut.String())
+
+	write(t, dir, "."+name+".atomicwrite-1", "")
+	if err := refuseStale(config{dir: dir}); err == nil {
+		t.Error("a stale temp file was not refused")
+	} else {
+		check("a stale temp file", err.Error())
+	}
+	err := refuseStale(config{dir: filepath.Join(dir, "absent", name)})
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want the walk's error", err)
+	}
+	check("a tree that cannot be read", err.Error())
+}
+
+// What the walk of the sources says names files too.
+func TestTheWalkShowsAControlCharacterInAFileName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no control character in a file name on Windows")
+	}
+	const shown = `a\x1b[2K\x0d.go`
+	for what, src := range map[string]string{
+		"generated":      "// Code generated by x. DO NOT EDIT.\n\npackage x\n",
+		"excluded":       "//go:build never\n\npackage x\n",
+		"does not parse": "package x\n\nfunc {\n",
+	} {
+		dir := t.TempDir()
+		write(t, dir, "x.go", oneGuard)
+		write(t, dir, "a\x1b[2K\r.go", src)
+		var out, errOut bytes.Buffer
+		run([]string{"-dir", dir, "-tally", "--", "true"}, &out, &errOut)
+		if got := errOut.String(); strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, shown) {
+			t.Errorf("%s: %q, want the file shown as %s", what, got, shown)
+		}
+	}
+}
+
+// The errors of -diff and of a record that could not be filed name paths too. A symbolic
+// link to a source is enough for the first: it can be committed, and is refused by name.
+func TestTheErrorsOfADiffAndOfARecordShowAControlCharacterInAPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no control character in a file name on Windows")
+	}
+	const name, shown = "a\x1b[2K\r.go", `a\x1b[2K\x0d.go`
+	check := func(what, got, says string) {
+		t.Helper()
+		if strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, shown) || !strings.Contains(got, says) {
+			t.Errorf("%s: %q, want %q and the path shown as %s", what, got, says, shown)
+		}
+	}
+
+	work := diffRepo(t)
+	if err := os.Symlink("g.go", filepath.Join(work, name)); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, work, "add", ".")
+	gitIn(t, work, "commit", "-m", "a link to a source")
+	code, _, errOut := runOut("-dir", work, "-diff", "HEAD~1", "-tally")
+	if code != 2 {
+		t.Errorf("a link under -diff: exit %d, want 2", code)
+	}
+	check("a link under -diff", errOut, "is not a regular file")
+
+	// git hides the other control characters of its own messages, not a line break.
+	code, _, errOut = runOut("-dir", filepath.Join(work, "a\nb"), "-diff", "HEAD~1", "-tally")
+	if code != 2 || strings.Contains(errOut, "a\nb") || !strings.Contains(errOut, `a\x0ab`) {
+		t.Errorf("-diff in an absent directory: exit %d, %q, want 2 and the path shown as %s", code, errOut, `a\x0ab`)
+	}
+
+	// The records directory cannot be made: its parent is a file.
+	dir := t.TempDir()
+	write(t, dir, "x.go", oneGuard)
+	gs := oneGuardOf(t, dir)
+	records := t.TempDir()
+	write(t, records, name, "")
+	t.Setenv(recordsEnv, filepath.Join(records, name, "records"))
+	t.Setenv("STUB_EXIT", "0")
+	t.Setenv("STUB_OUT", "")
+	var out, stderr bytes.Buffer
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: stubMutate(t)}, gs, []string{"true"}, &out, &stderr); code == 0 {
+		t.Error("a sweep whose record was not filed exits 0")
+	}
+	check("a record that could not be filed", stderr.String(), "its record was NOT filed")
+
+	stderr.Reset()
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: filepath.Join(dir, name)}, gs, []string{"true"}, &out, &stderr); code != 2 {
+		t.Errorf("an absent mutate: exit %d, want 2", code)
+	}
+	if got := stderr.String(); strings.ContainsAny(got, "\x1b\r") || !strings.Contains(got, "exec "+filepath.Join(dir, shown)) {
+		t.Errorf("an absent mutate: %q, want its path shown as %s", got, shown)
+	}
+
+	stderr.Reset()
+	if code := sweep(config{dir: dir, timeout: time.Minute, mutate: stubMutate(t)}, gs, []string{filepath.Join(dir, name)}, &out, &stderr); code != exitUnread {
+		t.Errorf("an absent command: exit %d, want %d", code, exitUnread)
+	}
+	check("an absent command", stderr.String(), "infrastructure, not a red suite")
+}
+
 // Any other verdict says nothing about temp files.
 func TestACaughtMutantSaysNothingOfTempFiles(t *testing.T) {
 	cfg, _ := fixture(t, "leaves-mutated")

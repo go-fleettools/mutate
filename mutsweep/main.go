@@ -202,19 +202,20 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	guards, excluded, generated, err := collectGen(cfg)
+	err = shown(err)
 	if err != nil {
 		fmt.Fprintln(stderr, "mutsweep:", err)
 		return 2
 	}
 	for _, g := range generated {
-		fmt.Fprintf(stderr, "mutsweep: skipped (generated): %s\n", g)
+		fmt.Fprintf(stderr, "mutsweep: skipped (generated): %s\n", visible(g))
 	}
 	if len(excluded) > 0 {
 		// Said rather than skipped quietly. A file the build leaves out is the
 		// one case where a sweep can report a clean package it never compiled,
 		// and the only defence is a report that names what it did not read.
 		fmt.Fprintf(stderr, "mutsweep: not swept, the %s/%s build excludes them: %s\n",
-			build.Default.GOOS, build.Default.GOARCH, strings.Join(excluded, ", "))
+			build.Default.GOOS, build.Default.GOARCH, visible(strings.Join(excluded, ", ")))
 	}
 	if len(guards) == 0 {
 		// A sweep that found nothing to do is not a clean sweep. A changed
@@ -225,7 +226,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	}
 	whole := guards
 	if cfg.scope != nil {
-		if guards, err = applyDiff(cfg, guards); err != nil {
+		guards, err = applyDiff(cfg, guards)
+		if err = shown(err); err != nil {
 			fmt.Fprintln(stderr, "mutsweep:", err)
 			return 2
 		}
@@ -314,9 +316,9 @@ func tally(guards []guard, dir, noun string, stdout io.Writer) int {
 		}
 		return names[i] < names[j]
 	})
-	fmt.Fprintf(stdout, "%d %s in %d file(s) of %s\n", len(guards), noun, len(names), dir)
+	fmt.Fprintf(stdout, "%d %s in %d file(s) of %s\n", len(guards), noun, len(names), visible(dir))
 	for _, f := range names {
-		fmt.Fprintf(stdout, "  %5d  %s\n", perFile[f], f)
+		fmt.Fprintf(stdout, "  %5d  %s\n", perFile[f], visible(f))
 	}
 	return 0
 }

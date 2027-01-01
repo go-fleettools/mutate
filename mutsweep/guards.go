@@ -245,6 +245,7 @@ func parse(argv []string, stderr io.Writer) (config, []string, int) {
 			return cfg, nil, 2
 		}
 		scope, err := resolveDiff(cfg.dir, *diff)
+		err = shown(err)
 		if err != nil {
 			fmt.Fprintln(stderr, "mutsweep:", err)
 			return cfg, nil, 2

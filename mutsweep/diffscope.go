@@ -254,10 +254,10 @@ func tallyDiff(all, kept []guard, cfg config, stdout io.Writer) {
 		}
 		return names[i] < names[j]
 	})
-	fmt.Fprintf(stdout, "%d %s in the diff, of %d in %d file(s) of %s\n", len(kept), cfg.noun(), len(all), len(names), cfg.dir)
+	fmt.Fprintf(stdout, "%d %s in the diff, of %d in %d file(s) of %s\n", len(kept), cfg.noun(), len(all), len(names), visible(cfg.dir))
 	fmt.Fprintln(stdout, cfg.scope.line(cfg.noun()))
 	for _, f := range names {
-		fmt.Fprintf(stdout, "  %5d of %5d  %s\n", in[f], whole[f], f)
+		fmt.Fprintf(stdout, "  %5d of %5d  %s\n", in[f], whole[f], visible(f))
 	}
 }
 
