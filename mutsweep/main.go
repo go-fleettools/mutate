@@ -195,6 +195,9 @@ func main() {
 }
 
 func run(argv []string, stdout, stderr io.Writer) int {
+	if len(argv) > 0 && argv[0] == "evidence" {
+		return evidenceCmd(argv[1:], stdout, stderr)
+	}
 	cfg, cmd, code := parse(argv, stderr)
 	if code != 0 {
 		return code
